@@ -15,6 +15,7 @@ fn cleanup_uses_only_metadata_and_prior_policy()
     };
     let mut snapshot = InventorySnapshot {
         schema_version: INVENTORY_SCHEMA.into(),
+        middleware_topology_digest: None,
         generation: "previous".into(),
         resources: vec![],
     };

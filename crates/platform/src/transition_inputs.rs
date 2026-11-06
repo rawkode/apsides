@@ -34,6 +34,8 @@ pub struct TransitionInputs {
     pub plan_digest: String,
     pub policy_digest: String,
     pub ownership_intents: Vec<deploy::FrozenOwnershipIntent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub middleware_ids: Vec<String>,
 }
 
 impl TransitionInputs {
@@ -95,6 +97,19 @@ impl TransitionInputs {
             plan_digest: plan.plan_digest.clone(),
             policy_digest: compiler_core::digest(policy)?,
             ownership_intents: deploy::freeze_ownership_intents(&plan.request)?,
+            middleware_ids: {
+                let mut ids: Vec<_> = plan
+                    .request
+                    .next
+                    .compiled
+                    .ir
+                    .middlewares
+                    .iter()
+                    .map(|middleware| middleware.id.clone())
+                    .collect();
+                ids.sort();
+                ids
+            },
         })
     }
 
@@ -104,6 +119,15 @@ impl TransitionInputs {
         scope: &coordination::ClaimScope,
     ) -> Result<()> {
         self.registry.claim_snapshot.validate()?;
+        if self.middleware_ids.len() > 16
+            || self
+                .middleware_ids
+                .iter()
+                .any(|id| !crate::valid_namespace(id))
+            || !self.middleware_ids.windows(2).all(|pair| pair[0] < pair[1])
+        {
+            return Err(invalid("compact middleware identity catalog invalid"));
+        }
         deploy::validate_frozen_ownership_intents(&self.ownership_intents)?;
         deploy::validate_allocation(&self.allocation)?;
         let history = &self.registry.generation_history;

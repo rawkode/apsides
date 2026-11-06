@@ -90,6 +90,8 @@ fn risk(value: &str) -> bool {
             | "secret-read-authority"
             | "rollout-key-read-authority"
             | "opaque-custom-resource-effects"
+            | "middleware-uncontrolled-routing"
+            | "middleware-external-selector-writers"
     ) {
         return true;
     }

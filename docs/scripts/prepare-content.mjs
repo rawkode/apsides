@@ -14,6 +14,7 @@ const pages = [
   ["guides/custom-resources.md", "guides/custom-resources.md"],
   ["guides/surface-diff.md", "guides/surface-diff.md"],
   ["guides/event-handlers.md", "guides/event-handlers.md"],
+  ["guides/deployment-middleware.md", "guides/deployment-middleware.md"],
   ["reference/index.md", "reference/index.md"],
 ];
 

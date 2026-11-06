@@ -138,7 +138,9 @@ establish narrower properties.
   conflict. Operational failures replace those with a pending cache state and
   their own reason, clearing the per-target list and conflict count. `/readyz` stays unavailable while
   degraded; a clean cycle restores readiness. These probes describe the
-  controller, not application workload health.
+  controller, not application workload health. Middleware advancing or waiting
+  reports a `progressing` phase and `middleware-pending` condition while
+  `/readyz` remains available; it does not mean the rollout has finished.
 - The field-manager conflict cases `aps test --cluster` generates check that
   a competing manager's field is reported as a conflict and not forcibly taken
   over. They check controller diagnostics for the fixture, not workload health.

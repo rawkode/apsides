@@ -46,6 +46,8 @@ pub struct ActivationState {
     pub status: ActivationStatus,
     pub approved_claims: Vec<ApprovedClaim>,
     pub rollout_key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub middleware_state_uids: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

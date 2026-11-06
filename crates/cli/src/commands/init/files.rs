@@ -42,4 +42,8 @@ pub(super) const SDK_FILES: &[(&str, &str)] = &[
         "handler.ts",
         include_str!("../../../../../packages/kubernetes/src/handler.ts"),
     ),
+    (
+        "middleware.ts",
+        include_str!("../../../../../packages/kubernetes/src/middleware.ts"),
+    ),
 ];

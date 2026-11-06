@@ -38,6 +38,7 @@ tempfile = "3"
 # crate's graph (through `test-cluster` -> `runtime`); `test-util` only adds
 # the fixture server.
 engine = { path = "../engine", features = ["test-util"] }
+workflow = { path = "../workflow" }
 
 [lints]
 workspace = true

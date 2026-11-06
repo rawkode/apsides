@@ -36,6 +36,8 @@ CRATES = (
     "release",
     "runtime",
     "test-cluster",
+    "test-sigstore",
+    "workflow",
 )
 STATIC_SOURCES = (
     "Cargo.lock",
@@ -50,6 +52,7 @@ STATIC_SOURCES = (
     "packages/compiler/src/compiler.ts",
     "packages/compiler/src/crds.ts",
     "packages/compiler/src/fixtures.ts",
+    "packages/compiler/src/middleware.ts",
     "packages/compiler/src/source-lock.ts",
     "packages/kubernetes/deno.json",
     "packages/kubernetes/src/compiler.ts",
@@ -58,6 +61,7 @@ STATIC_SOURCES = (
     "packages/kubernetes/src/jsx-dev-runtime.ts",
     "packages/kubernetes/src/jsx-runtime.ts",
     "packages/kubernetes/src/model.ts",
+    "packages/kubernetes/src/middleware.ts",
     "packages/kubernetes/src/runtime.ts",
 )
 

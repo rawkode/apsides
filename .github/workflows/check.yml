@@ -50,6 +50,8 @@ jobs:
           cuenv task authorTest
           cuenv task authorCompilerTest
           cuenv task authorCompilerCheck
+          cuenv task blueGreenExampleTest
+          cuenv task packageCliTest
       - name: Check CNPG editor completion
         run: cuenv task authoringEditorCheck
       - name: Check aps diff against the CNPG examples
@@ -62,6 +64,8 @@ jobs:
           cuenv task coordinationTest
           cuenv task inventoryTest
           cuenv task compilerCoreTest
+          cuenv task workflowTest
+          cuenv task engineTest
           cuenv task containerTest
           cuenv task packagingTest
           cuenv task testClusterTest
@@ -73,6 +77,8 @@ jobs:
           cuenv task coordinationCheck
           cuenv task inventoryCheck
           cuenv task compilerCoreCheck
+          cuenv task workflowCheck
+          cuenv task engineCheck
           cuenv task containerCheck
           cuenv task packagingCheck
           cuenv task testClusterCheck

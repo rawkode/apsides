@@ -201,6 +201,21 @@ mod tests {
             format!("{:x}", Sha256::digest(program))
         );
         assert!(project.join(".aps/sdk/index.ts").is_file());
+        assert!(project.join(".aps/sdk/middleware.ts").is_file());
+        let config: Value = serde_json::from_slice(&fs::read(project.join("deno.json"))?)?;
+        assert_eq!(
+            config["imports"]["@apsides/kubernetes/middleware"],
+            "./.aps/sdk/middleware.ts"
+        );
+        let config: Value = serde_json::from_slice(&fs::read(project.join("tsconfig.json"))?)?;
+        assert_eq!(
+            config["compilerOptions"]["paths"]["@apsides/kubernetes/middleware"][0],
+            "./.aps/sdk/middleware.ts"
+        );
+        fs::write(
+            project.join("middleware.ts"),
+            "import type { MiddlewareContext, DeploymentResource } from '@apsides/kubernetes/middleware';\nexport default async function rollout(ctx: MiddlewareContext<DeploymentResource, {replicas:number}>) { const [candidate] = ctx.target.variants('candidate'); await candidate.apply({replicas:ctx.config.replicas}); await candidate.ready(); }\n",
+        )?;
         assert_eq!(fs::read_to_string(project.join(".gitignore"))?, ".aps/\n");
 
         let status = Command::new("deno")
@@ -213,6 +228,7 @@ mod tests {
                 "--no-remote",
                 "--deny-import",
                 "program.tsx",
+                "middleware.ts",
             ])
             .current_dir(&project)
             .status()?;

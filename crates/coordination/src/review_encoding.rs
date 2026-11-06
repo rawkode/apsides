@@ -21,6 +21,7 @@ pub(super) fn validate_size(value: &ReviewMetadata) -> Result<()> {
         value.inputs.len(),
         value.reactions.len(),
         value.handlers.len(),
+        value.middlewares.len(),
         value.egress.len(),
         value.outputs.len(),
         value.runtime_permissions.len(),
@@ -58,6 +59,22 @@ pub(super) fn validate_size(value: &ReviewMetadata) -> Result<()> {
                 .flat_map(|h| [h.inputs.len(), h.outputs.len()]),
         )
         .chain(value.runtime_permissions.iter().map(|c| c.names.len()))
+        .chain(value.middlewares.iter().flat_map(|m| {
+            [
+                m.variants.len(),
+                m.services.len(),
+                m.service_reads.len(),
+                m.apply_fields.len(),
+                m.apply_effect_fields.len(),
+                m.egress.len(),
+            ]
+        }))
+        .chain(
+            value
+                .middlewares
+                .iter()
+                .flat_map(|m| m.services.iter().map(|s| s.fields.len())),
+        )
         .chain(value.cleanup_permissions.iter().map(|c| c.names.len()))
         .chain(e.runtime_ceiling.capabilities.iter().map(|c| c.names.len()))
         .chain(e.cleanup_ceiling.capabilities.iter().map(|c| c.names.len()))

@@ -39,10 +39,14 @@ impl PlatformClient {
         capacity.inventory_bytes = capacity
             .inventory_bytes
             .max(stored.capacity.inventory_bytes);
+        capacity.middleware_bytes = capacity
+            .middleware_bytes
+            .max(stored.capacity.middleware_bytes);
         if capacity.profile == stored.capacity.profile
             && capacity.domain_bytes == stored.capacity.domain_bytes
             && capacity.activation_bytes == stored.capacity.activation_bytes
             && capacity.inventory_bytes == stored.capacity.inventory_bytes
+            && capacity.middleware_bytes == stored.capacity.middleware_bytes
         {
             return Ok(registry);
         }
@@ -124,6 +128,7 @@ fn require_expansion(old: &CapacityAdmission, next: &CapacityAdmission) -> Resul
         || next.domain_bytes < old.domain_bytes
         || next.activation_bytes < old.activation_bytes
         || next.inventory_bytes < old.inventory_bytes
+        || next.middleware_bytes < old.middleware_bytes
     {
         return Err(invalid(
             "capacity resize cannot shrink protected obligations",
@@ -145,6 +150,7 @@ mod tests {
             domain_bytes: 300_000,
             activation_bytes: 20_000,
             inventory_bytes: 200_000,
+            middleware_bytes: 0,
         }
     }
 

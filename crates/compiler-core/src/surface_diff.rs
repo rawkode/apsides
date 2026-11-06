@@ -15,8 +15,8 @@
 use crate::model::{DeletionPolicy, InputMode};
 use crate::surface::{
     Surface, SurfaceDomain, SurfaceEgress, SurfaceHandler, SurfaceImage, SurfaceInput,
-    SurfaceKubernetes, SurfaceOutput, SurfacePermission, SurfaceReaction, SurfaceResource,
-    SurfaceSecretRead, SurfaceVerb,
+    SurfaceKubernetes, SurfaceMiddleware, SurfaceOutput, SurfacePermission, SurfaceReaction,
+    SurfaceResource, SurfaceSecretRead, SurfaceVerb,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -269,6 +269,24 @@ impl HandlersDiff {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MiddlewaresDiff {
+    /// The head contains custom code, even when reviewed authority is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub present: bool,
+    pub added: Vec<SurfaceMiddleware>,
+    pub removed: Vec<SurfaceMiddleware>,
+    pub changed: Vec<ValueChange<SurfaceMiddleware>>,
+}
+
+impl MiddlewaresDiff {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        !self.present && self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+    }
+}
+
 /// Egress is a set of (host, port, handler) edges: an edge either exists or
 /// it does not, so there is no `changed` row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Default)]
@@ -364,6 +382,8 @@ pub struct SurfaceDiff {
     pub reactions: ReactionsDiff,
     pub images: ImagesDiff,
     pub handlers: HandlersDiff,
+    #[serde(skip_serializing_if = "MiddlewaresDiff::is_empty")]
+    pub middlewares: MiddlewaresDiff,
     pub egress: EgressDiff,
     pub outputs: OutputsDiff,
     pub risks: StringSetDiff,
@@ -760,6 +780,24 @@ fn diff_egress(base: &[SurfaceEgress], head: &[SurfaceEgress]) -> EgressDiff {
     }
 }
 
+fn diff_middlewares(base: &[SurfaceMiddleware], head: &[SurfaceMiddleware]) -> MiddlewaresDiff {
+    let base: BTreeMap<_, _> = base.iter().map(|row| (row.id.as_str(), row)).collect();
+    let head: BTreeMap<_, _> = head.iter().map(|row| (row.id.as_str(), row)).collect();
+    let mut diff = MiddlewaresDiff {
+        present: !head.is_empty(),
+        ..MiddlewaresDiff::default()
+    };
+    for key in union_keys(&base, &head) {
+        match (base.get(key), head.get(key)) {
+            (None, Some(row)) => diff.added.push((*row).clone()),
+            (Some(row), None) => diff.removed.push((*row).clone()),
+            (Some(base), Some(head)) => diff.changed.extend(value_change(*base, *head)),
+            (None, None) => {}
+        }
+    }
+    diff
+}
+
 fn diff_output(base: &SurfaceOutput, head: &SurfaceOutput) -> Option<OutputChange> {
     let name = value_change(&base.name, &head.name);
     let namespace = value_change(&base.namespace, &head.namespace);
@@ -823,6 +861,7 @@ pub fn diff_surfaces(base: &Surface, head: &Surface) -> SurfaceDiff {
         reactions: diff_reactions(&base.reactions, &head.reactions),
         images: diff_images(&base.images, &head.images),
         handlers: diff_handlers(&base.handlers, &head.handlers),
+        middlewares: diff_middlewares(&base.middlewares, &head.middlewares),
         egress: diff_egress(&base.egress, &head.egress),
         outputs: diff_outputs(&base.outputs, &head.outputs),
         risks: diff_string_set(&base.risks, &head.risks),

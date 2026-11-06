@@ -26,7 +26,10 @@ class PackageCliTests(unittest.TestCase):
         self.assertIn("packages/compiler/src/compiler.ts", files)
         self.assertIn("packages/compiler/src/crds.ts", files)
         self.assertIn("packages/compiler/src/source-lock.ts", files)
+        self.assertIn("packages/compiler/src/middleware.ts", files)
         self.assertIn("packages/kubernetes/src/model.ts", files)
+        self.assertIn("packages/kubernetes/src/middleware.ts", files)
+        self.assertIn("crates/workflow/src/lib.rs", files)
         self.assertIn("scripts/runtime-base/reference", files)
         self.assertIn("crates/packaging/build.rs", files)
         self.assertFalse(any(path.startswith("scripts/") and path.endswith(".py") for path in files))
@@ -40,6 +43,26 @@ class PackageCliTests(unittest.TestCase):
         self.assertFalse(
             any(path.startswith(f"crates/{crate}/tests/") for crate in package_cli.CRATES for path in files)
         )
+
+    def test_distribution_lists_cover_every_sdk_module_and_workspace_crate(self):
+        expected = set(package_cli.STATIC_SOURCES)
+        for package in ("compiler", "kubernetes"):
+            for path in (ROOT / "packages" / package / "src").glob("*.ts"):
+                if not path.name.endswith(".test.ts"):
+                    self.assertIn(path.relative_to(ROOT).as_posix(), expected)
+        members = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["members"]
+        self.assertEqual(set(members), {f"crates/{crate}" for crate in package_cli.CRATES})
+
+    def test_middleware_assets_cannot_be_silently_untracked(self):
+        required = "packages/kubernetes/src/middleware.ts"
+        expected = [*package_cli.STATIC_SOURCES, *(f"crates/{crate}/Cargo.toml" for crate in package_cli.CRATES)]
+        def inventory(arguments):
+            if arguments == expected:
+                return [path for path in expected if path != required]
+            return [f"crates/{crate}/src/lib.rs" for crate in package_cli.CRATES]
+        with mock.patch.object(package_cli, "_git_files", side_effect=inventory):
+            with self.assertRaisesRegex(package_cli.PackagingError, f"not tracked: {required}"):
+                package_cli.source_files()
 
     def test_manifest_records_regular_files_and_internal_symlinks(self):
         with tempfile.TemporaryDirectory() as temporary:

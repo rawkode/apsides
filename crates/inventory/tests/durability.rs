@@ -34,11 +34,14 @@ fn snapshot(generation: &str, count: usize) -> InventorySnapshot {
             lifecycle: Lifecycle { deletion_policy: DeletionPolicy::Delete }, force: false,
             source: SourceLocation { file: "private-source-canary.tsx".into(), line: 1, column: 1 },
             handler_output: false,
+            middleware_owner: None,
+            middleware_selector_owner: None,
         };
         TrackedResource::from_resource(&resource, "configmaps".into(), Some(format!("uid-{index}")))
     }).collect();
     InventorySnapshot {
         schema_version: INVENTORY_SCHEMA.into(),
+        middleware_topology_digest: None,
         generation: generation.into(),
         resources,
     }

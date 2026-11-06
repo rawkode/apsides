@@ -34,7 +34,7 @@ pub const CONTEXT_DIRECTORIES: [&str; 5] =
 /// Points cargo at the vendored crates instead of crates.io.
 pub const CARGO_CONFIG: &str = "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n";
 /// The Apsides crates a controller may depend on by path.
-pub const ALLOWED_CRATES: [&str; 7] = [
+pub const ALLOWED_CRATES: [&str; 8] = [
     "compiler-core",
     "coordination",
     "deploy",
@@ -42,6 +42,7 @@ pub const ALLOWED_CRATES: [&str; 7] = [
     "inventory",
     "platform",
     "runtime",
+    "workflow",
 ];
 /// The suffix appended to the artifact's name for its context directory.
 pub const SUFFIX: &str = ".native-context";

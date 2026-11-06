@@ -77,7 +77,7 @@ fn review(names: &deploy::AllocationNames, sequence: u64) -> ReviewMetadata {
         resources: Vec::new(),
         inputs: Vec::new(),
         reactions: Vec::new(),
-        handlers: Vec::new(),
+        handlers: Vec::new(), middlewares: Vec::new(),
         egress: Vec::new(),
         outputs: Vec::new(),
         runtime_permissions: Vec::new(),

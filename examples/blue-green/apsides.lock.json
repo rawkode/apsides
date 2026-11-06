@@ -1,0 +1,18 @@
+{
+  "entry": "program.tsx",
+  "inputs": [
+    {
+      "path": "blue-green.ts",
+      "sha256": "11916054b1beb02c7f5a946bb0c997a3871ba669c29baf8fdd54a1ef75ef69ad"
+    },
+    {
+      "path": "metrics.ts",
+      "sha256": "b8959df865cb946ef0e4c84ea8e6f1f1463a48ac292e9d789322c4d12d15a447"
+    },
+    {
+      "path": "program.tsx",
+      "sha256": "9aaae7b58493a49e6031b6b0e4841b396df5613861713351b97f8511e3284542"
+    }
+  ],
+  "schemaVersion": "apsides.dev/source-lock/v1"
+}

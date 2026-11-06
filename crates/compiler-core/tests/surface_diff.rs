@@ -34,6 +34,7 @@ fn empty_surface() -> Surface {
         reactions: Vec::new(),
         images: Vec::new(),
         handlers: Vec::new(),
+        middlewares: Vec::new(),
         egress: Vec::new(),
         outputs: Vec::new(),
         risks: Vec::new(),

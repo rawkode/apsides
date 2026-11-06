@@ -113,6 +113,12 @@ pub(crate) fn staged_keys(stored: &StoredTransition) -> Vec<String> {
             stored.domain_id()
         ),
     ];
+    for middleware in &stored.inputs.middleware_ids {
+        keys.push(format!(
+            "v1/Secret/{control}/{}",
+            compiler_core::middleware_state_name(stored.domain_id(), middleware)
+        ));
+    }
     for namespace in [control, &scope.workload_namespace] {
         for kind in ["Role", "RoleBinding"] {
             keys.push(format!(

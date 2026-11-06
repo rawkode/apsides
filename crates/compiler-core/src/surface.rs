@@ -140,6 +140,43 @@ pub struct SurfaceHandler {
     pub outputs: Vec<String>,
 }
 
+/// Runtime authority granted to one user-authored resource middleware.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SurfaceMiddleware {
+    pub id: String,
+    pub target: SurfaceResource,
+    pub variants: Vec<SurfaceMiddlewareVariant>,
+    pub services: Vec<SurfaceMiddlewareService>,
+    pub service_reads: Vec<SurfaceResource>,
+    pub apply_fields: Vec<String>,
+    pub apply_effect_fields: Vec<String>,
+    pub egress: Vec<SurfaceMiddlewareEgress>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SurfaceMiddlewareVariant {
+    pub key: String,
+    pub resource: SurfaceResource,
+    pub selector: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SurfaceMiddlewareService {
+    pub resource: SurfaceResource,
+    pub fields: Vec<String>,
+}
+
+/// Kept separate from handler egress so equal authored IDs cannot collide.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SurfaceMiddlewareEgress {
+    pub host: String,
+    pub port: u16,
+}
+
 /// One egress host a handler's `fetch` op may reach, always over HTTPS.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -173,6 +210,8 @@ pub struct Surface {
     pub reactions: Vec<SurfaceReaction>,
     pub images: Vec<SurfaceImage>,
     pub handlers: Vec<SurfaceHandler>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub middlewares: Vec<SurfaceMiddleware>,
     pub egress: Vec<SurfaceEgress>,
     pub outputs: Vec<SurfaceOutput>,
     pub risks: Vec<String>,
@@ -268,21 +307,20 @@ fn secrets_read(plan: &CompiledPlan) -> Vec<SurfaceSecretRead> {
     rows
 }
 
+fn resource_row(resource: &crate::Resource) -> SurfaceResource {
+    SurfaceResource {
+        id: resource.id.clone(),
+        api_version: resource.api_version.clone(),
+        kind: resource.kind.clone(),
+        namespace: resource.namespace.clone(),
+        name: resource.name.clone(),
+        deletion_policy: resource.lifecycle.deletion_policy,
+        force: resource.force,
+    }
+}
+
 fn resources(plan: &CompiledPlan) -> Vec<SurfaceResource> {
-    let mut rows: Vec<SurfaceResource> = plan
-        .ir
-        .resources
-        .iter()
-        .map(|resource| SurfaceResource {
-            id: resource.id.clone(),
-            api_version: resource.api_version.clone(),
-            kind: resource.kind.clone(),
-            namespace: resource.namespace.clone(),
-            name: resource.name.clone(),
-            deletion_policy: resource.lifecycle.deletion_policy,
-            force: resource.force,
-        })
-        .collect();
+    let mut rows: Vec<SurfaceResource> = plan.ir.resources.iter().map(resource_row).collect();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     rows
 }
@@ -374,6 +412,100 @@ fn handlers(plan: &CompiledPlan) -> Vec<SurfaceHandler> {
     rows
 }
 
+fn middlewares(plan: &CompiledPlan) -> Vec<SurfaceMiddleware> {
+    let resources: std::collections::BTreeMap<_, _> = plan
+        .ir
+        .resources
+        .iter()
+        .map(|resource| (resource.id.as_str(), resource))
+        .collect();
+    let mut rows: Vec<_> = plan
+        .ir
+        .middlewares
+        .iter()
+        .map(|middleware| {
+            let mut variants: Vec<_> = middleware
+                .variants
+                .iter()
+                .filter_map(|variant| {
+                    let resource = resources.get(variant.resource.as_str())?;
+                    Some(SurfaceMiddlewareVariant {
+                        key: variant.key.clone(),
+                        resource: resource_row(resource),
+                        selector: resource
+                            .desired
+                            .pointer("/spec/selector")
+                            .cloned()
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect();
+            variants.sort_by(|a, b| a.key.cmp(&b.key));
+            let mut services: Vec<_> = middleware
+                .services
+                .iter()
+                .filter_map(|id| {
+                    let resource = resources.get(id.as_str())?;
+                    Some(SurfaceMiddlewareService {
+                        resource: resource_row(resource),
+                        fields: vec!["/spec/selector".into()],
+                    })
+                })
+                .collect();
+            services.sort_by(|a, b| a.resource.id.cmp(&b.resource.id));
+            let mut service_reads: Vec<_> = middleware
+                .service_reads
+                .iter()
+                .filter_map(|id| {
+                    resources
+                        .get(id.as_str())
+                        .map(|resource| resource_row(resource))
+                })
+                .collect();
+            service_reads.sort_by(|a, b| a.id.cmp(&b.id));
+            let mut apply_fields = middleware.apply_fields.clone();
+            apply_fields.sort();
+            apply_fields.dedup();
+            let mut apply_effect_fields: Vec<_> = plan
+                .effects
+                .iter()
+                .filter(|effect| {
+                    effect.operation == "middleware-apply"
+                        && middleware
+                            .variants
+                            .iter()
+                            .any(|variant| variant.resource == effect.target)
+                })
+                .flat_map(|effect| effect.field_paths.iter().cloned())
+                .collect();
+            apply_effect_fields.sort();
+            apply_effect_fields.dedup();
+            let mut egress: Vec<_> = middleware
+                .egress
+                .iter()
+                .map(|host| SurfaceMiddlewareEgress {
+                    host: host.host.clone(),
+                    port: host.port,
+                })
+                .collect();
+            egress.sort();
+            egress.dedup();
+            SurfaceMiddleware {
+                id: middleware.id.clone(),
+                target: resource_row(&middleware.target),
+                variants,
+                services,
+                service_reads,
+                apply_fields,
+                apply_effect_fields,
+                egress,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    rows
+}
+
 fn egress(plan: &CompiledPlan) -> Vec<SurfaceEgress> {
     let mut rows: Vec<SurfaceEgress> = plan
         .ir
@@ -432,6 +564,7 @@ pub fn derive_surface(plan: &CompiledPlan) -> Surface {
         reactions: reactions(plan),
         images: images(plan),
         handlers: handlers(plan),
+        middlewares: middlewares(plan),
         egress: egress(plan),
         outputs: outputs(plan),
         risks: plan.indirect_risks.clone(),

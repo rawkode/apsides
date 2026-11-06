@@ -9,6 +9,8 @@ import { transform } from "oxc-transform";
 import { rolldown } from "rolldown";
 import { parseAst } from "rolldown/parseAst";
 import { buildFixtureOutputs, canonicalString, type ProductionIr } from "./fixtures.ts";
+import { extractMiddlewareReferences, lowerMiddlewares, rejectMiddlewareGlobals, type MiddlewareExtraction, type MiddlewareReference } from "./middleware.ts";
+import type { ApsidesIR } from "../../kubernetes/src/model.ts";
 
 const OXC_VERSION = "0.58.0";
 const ROLLDOWN_VERSION = "1.0.0-beta.35";
@@ -20,11 +22,12 @@ const MAX_MODULE_BYTES = 1024 * 1024;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const executionEnvironment = Object.freeze({ TZ: "UTC", LANG: "C", LC_ALL: "C" });
 const SDK_PACKAGE = "@apsides/kubernetes";
-const SDK_FILES = ["index.ts", "model.ts", "runtime.ts", "compiler.ts", "jsx-runtime.ts", "jsx-dev-runtime.ts", "handler.ts"] as const;
+const SDK_FILES = ["index.ts", "model.ts", "runtime.ts", "compiler.ts", "jsx-runtime.ts", "jsx-dev-runtime.ts", "handler.ts", "middleware.ts"] as const;
 const SDK_PUBLIC_IMPORTS = new Map<string, string>([
   [SDK_PACKAGE, "index.ts"],
   [`${SDK_PACKAGE}/jsx-runtime`, "jsx-runtime.ts"],
   [`${SDK_PACKAGE}/jsx-dev-runtime`, "jsx-dev-runtime.ts"],
+  [`${SDK_PACKAGE}/middleware`, "middleware.ts"],
 ]);
 const SDK_COMPILER_IMPORT = `${SDK_PACKAGE}/compiler`;
 /** Type-only declarations a handler module may `import type`; erased before bundling. */
@@ -113,8 +116,10 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const installedTools = await installedToolIdentity();
 
   await typecheckSnapshot(author, sdk, entryLogical, deno);
-  const first = await bundleSnapshot(author, sdk, entryLogical);
-  const second = await bundleSnapshot(author, sdk, entryLogical);
+  const middleware = extractMiddlewareReferences(new Map([...author].map(([path, snapshot]) => [path, snapshot.text])));
+  const evaluationAuthor = lowerAuthorImports(author, middleware);
+  const first = await bundleSnapshot(evaluationAuthor, sdk, entryLogical);
+  const second = await bundleSnapshot(evaluationAuthor, sdk, entryLogical);
   const firstMap = normalizeSourceMap(first.map);
   const secondMap = normalizeSourceMap(second.map);
   if (first.bundle !== second.bundle || first.evaluationBundle !== second.evaluationBundle || canonicalString(firstMap) !== canonicalString(secondMap)) throw new Error("independent Oxc/Rolldown builds were not byte-identical");
@@ -128,13 +133,14 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const runTwo = await run(deno, evaluationArgs, evaluateSource, { ...executionEnvironment });
   if (runOne.stderr !== runTwo.stderr || runOne.stdout !== runTwo.stdout) throw new Error("isolated source evaluations were not byte-identical");
   const evaluated = parseEvaluation(runOne.stdout);
-  const ir = evaluated.productionIR;
+  const preparedMiddleware = await finalizeMiddlewareIr(evaluated.productionIR, middleware, author, sdk, deno);
+  const ir = preparedMiddleware.ir;
   ir.provenance = { compiler: "apsides/0.1", inputs: provenanceInputs };
   validateSourceLocations(ir, author);
   await typecheckHandlers(author, sdk, ir, deno);
   const handlerBundles = await bundleHandlers(author, ir);
   ir.handlers = handlerBundles.handlers;
-  const reachable = new Set([...first.loaded, ...handlerBundles.loaded, ...handlerImportClosure(author, ir.handlers.map(handler => handler.module))]);
+  const reachable = new Set([...first.loaded, ...handlerBundles.loaded, ...handlerImportClosure(author, [...ir.handlers.map(handler => handler.module), ...ir.middlewares?.map(handler => handler.module) ?? []])]);
   for (const item of author.values()) if (!reachable.has(item.virtual)) throw new Error(`source lock contains unreachable module: ${item.logical}`);
   const fixture = buildFixtureOutputs(ir);
   validateSourceLocations(fixture.fixtureIr, author);
@@ -180,9 +186,10 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
       scope: "Canonical author payload from the digest-locked TypeScript closure evaluated in a pinned SES Compartment with only the hardened declared build input, hosted by the recorded denied-permission Deno runtime.",
       limitation: "This is a bounded source-build contract, not a proof that arbitrary JavaScript is deterministic across unrecorded toolchains or architectures.",
     },
-    typecheck: { engine: "deno", status: "passed", remote: false, npm: false, config: { jsx: "react-jsxdev", jsxImportSource: SDK_PACKAGE, importMap: "generated-local-sdk-only" }, handlers: { ...HANDLER_COMPILER_OPTIONS, declarations: SDK_HANDLER_IMPORT, unavailableGlobals: [...UNAVAILABLE_HANDLER_GLOBALS], eventContracts: true, outputIds: true } },
+    typecheck: { engine: "deno", status: "passed", remote: false, npm: false, config: { jsx: "react-jsxdev", jsxImportSource: SDK_PACKAGE, importMap: "generated-local-sdk-only" }, handlers: { ...HANDLER_COMPILER_OPTIONS, declarations: SDK_HANDLER_IMPORT, unavailableGlobals: [...UNAVAILABLE_HANDLER_GLOBALS], eventContracts: true, outputIds: true }, ...(preparedMiddleware.bundles.size ? { middlewares: { ...HANDLER_COMPILER_OPTIONS, declarations: `${SDK_PACKAGE}/middleware`, configContracts: true, staticCapabilities: true, ambientNondeterminism: "rejected" } } : {}) },
     bundleSha256: sha256(emittedProgram), evaluationBundleSha256: sha256(first.evaluationBundle), evaluationSourceSha256: sha256(evaluateSource), bundleMapSha256: sha256(canonicalString(bundleMap)),
     handlers: [...handlerBundles.files.entries()].map(([id, code]) => ({ id, path: `handlers/${id}.js`, sha256: sha256(code) })).sort((a,b) => order(a.id,b.id)),
+    ...(preparedMiddleware.bundles.size ? { middlewares: [...preparedMiddleware.bundles.entries()].map(([id, bundle]) => ({ id, path: `middlewares/${id}.js`, sha256: bundle.sha256 })).sort((a,b) => order(a.id,b.id)) } : {}),
   };
 
   for (const snapshot of author.values()) if (sha256(await readFile(snapshot.physical)) !== snapshot.sha256) throw new Error(`source input changed during build: ${snapshot.logical}`);
@@ -196,6 +203,10 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   if (handlerBundles.files.size > 0) {
     await mkdir(join(destination, "handlers"));
     await Promise.all([...handlerBundles.files.entries()].map(([id, code]) => writeFile(join(destination, "handlers", `${id}.js`), code)));
+  }
+  if (preparedMiddleware.bundles.size) {
+    await mkdir(join(destination, "middlewares"));
+    await Promise.all([...preparedMiddleware.bundles].map(([id, bundle]) => writeFile(join(destination, "middlewares", `${id}.js`), bundle.code)));
   }
   await Promise.all([
     writeJson(join(destination, "ir.json"), ir),
@@ -514,6 +525,109 @@ const bundleHandlers = async (author: Map<string, Snapshot>, ir: ProductionIr): 
   return { handlers, files, loaded };
 };
 
+/**
+ * Compile runtime middleware independently of author evaluation. This does not
+ * authorize middleware deployment: the native lifecycle, authority and recovery
+ * gates remain independent of source preparation.
+ */
+export const prepareMiddlewareBundles = async (sources: ReadonlyMap<string, string>, references: readonly MiddlewareReference[]): Promise<ReadonlyMap<string, { readonly code: string; readonly sha256: string }>> => {
+  if (sources.size > MAX_MODULES) throw new Error(`middleware source closure exceeds ${MAX_MODULES} module budget`);
+  for (const [logical, text] of sources) {
+    if (normalizeLogical(logical, "middleware source") !== logical || Buffer.byteLength(text) > MAX_MODULE_BYTES) throw new Error("middleware source paths or module bytes exceed the closed-source contract");
+  }
+  for (const reference of references) if (!sources.has(reference.module)) throw new Error("middleware module is absent from the locked source closure");
+  const author = new Map([...sources].map(([logical, text]) => [logical, { logical, virtual: `apsides:/source/${logical}`, physical: logical, text, sha256: sha256(text) }]));
+  const sdk = await snapshotSdk();
+  return prepareMiddlewareBundlesFromSnapshot(author, sdk, references, await realpath(process.execPath));
+};
+
+const prepareMiddlewareBundlesFromSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, references: readonly MiddlewareReference[], deno: string): Promise<ReadonlyMap<string, { readonly code: string; readonly sha256: string }>> => {
+  const sources = new Map([...author].map(([path, snapshot]) => [path, snapshot.text]));
+  const modules = [...new Set(references.map(reference => reference.module))].sort(order);
+  if (!modules.length) return new Map();
+  rejectMiddlewareGlobals(sources, modules);
+  const stage = await mkdtemp(join(tmpdir(), "apsides-middleware-typecheck-"));
+  try {
+    const sourceDir = join(stage, "source");
+    const sdkDir = join(stage, "sdk");
+    for (const snapshot of author.values()) {
+      const target = join(sourceDir, snapshot.logical);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, snapshot.text);
+    }
+    await mkdir(sdkDir, { recursive: true });
+    for (const snapshot of sdk.values()) await writeFile(join(sdkDir, snapshot.logical), snapshot.text);
+    const imports = Object.fromEntries([...SDK_PUBLIC_IMPORTS].map(([specifier, logical]) => [specifier, pathToFileURL(join(sdkDir, logical)).href]));
+    const config = join(stage, "deno.json");
+    await writeFile(config, JSON.stringify({ compilerOptions: HANDLER_COMPILER_OPTIONS, imports }));
+    await run(deno, ["check", "--config", config, "--no-lock", "--no-npm", "--no-remote", "--deny-import", ...modules.map(module => join(sourceDir, module))], "", { ...executionEnvironment });
+  } finally { await rm(stage, { recursive: true, force: true }); }
+  rejectUnavailableGlobals(author, modules);
+  const bundles = new Map<string, { readonly code: string; readonly sha256: string }>();
+  for (const module of modules) {
+    const first = await bundleHandlerModule(author, module);
+    const second = await bundleHandlerModule(author, module);
+    if (first.code !== second.code) throw new Error(`independent middleware bundles for ${module} were not byte-identical`);
+    if (Buffer.byteLength(first.code) > MAX_OUTPUT_BYTES) throw new Error(`middleware ${module} bundle exceeds its output budget`);
+    bundles.set(module, { code: first.code, sha256: sha256(first.code) });
+  }
+  return bundles;
+};
+
+function lowerAuthorImports(author: Map<string, Snapshot>, extraction: MiddlewareExtraction): Map<string, Snapshot> {
+  return new Map([...author].map(([path, snapshot]) => [path, { ...snapshot, text: extraction.sources.get(path) ?? snapshot.text }]));
+}
+
+const finalizeMiddlewareIr = async (ir: ProductionIr, extraction: MiddlewareExtraction, author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, deno: string): Promise<{ ir: ProductionIr; bundles: ReadonlyMap<string, { readonly code: string; readonly sha256: string }> }> => {
+  const drafts = ir.middlewareDrafts ?? [];
+  delete ir.middlewareDrafts;
+  for (const draft of drafts) if (!extraction.references.some(reference => canonicalString(reference) === canonicalString(draft.reference))) throw new Error("source emitted a middleware reference not resolved from a locked import");
+  const lowered = lowerMiddlewares(ir as unknown as ApsidesIR, drafts) as unknown as ProductionIr;
+  const modules = await prepareMiddlewareBundlesFromSnapshot(author, sdk, drafts.map(draft => draft.reference), deno);
+  const bundles = new Map<string, { readonly code: string; readonly sha256: string }>();
+  for (const middleware of lowered.middlewares ?? []) {
+    const bundle = modules.get(middleware.module);
+    if (!bundle) throw new Error("middleware bundle is absent from the locked runtime closure");
+    middleware.bundleSha256 = bundle.sha256;
+    bundles.set(middleware.id, bundle);
+  }
+  return { ir: lowered, bundles };
+};
+
+/**
+ * Prepare in-memory source for independent review/tests without producing a
+ * controller artifact or granting any deployment authority.
+ * Uses the same immutable-snapshot lowering, evaluator and bundle finalizer.
+ */
+export const prepareMiddlewareSource = async (sources: ReadonlyMap<string, string>, entry: string): Promise<{ ir: ProductionIr; bundles: ReadonlyMap<string, { readonly code: string; readonly sha256: string }> }> => {
+  if (sources.size > MAX_MODULES || !sources.has(entry)) throw new Error("middleware source entry or closure budget is invalid");
+  const author = new Map<string, Snapshot>();
+  for (const [logical, text] of sources) {
+    if (normalizeLogical(logical, "middleware source") !== logical || Buffer.byteLength(text) > MAX_MODULE_BYTES) throw new Error("middleware source paths or module bytes exceed the closed-source contract");
+    author.set(logical, { logical, virtual: `apsides:/source/${logical}`, physical: logical, text, sha256: sha256(text) });
+  }
+  const sdk = await snapshotSdk();
+  const deno = await realpath(process.execPath);
+  await typecheckSnapshot(author, sdk, entry, deno);
+  const extraction = extractMiddlewareReferences(new Map([...author].map(([path, snapshot]) => [path, snapshot.text])));
+  const evaluated = lowerAuthorImports(author, extraction);
+  const first = await bundleSnapshot(evaluated, sdk, entry);
+  const second = await bundleSnapshot(evaluated, sdk, entry);
+  if (first.bundle !== second.bundle || first.evaluationBundle !== second.evaluationBundle) throw new Error("independent middleware author builds were not byte-identical");
+  if (Buffer.byteLength(first.bundle) > MAX_OUTPUT_BYTES) throw new Error("closed middleware author bundle exceeds 8 MiB budget");
+  const sesRoot = await findPackageRoot(fileURLToPath(import.meta.resolve("ses")));
+  const ses = await readFile(join(sesRoot, "dist", "ses.umd.min.js"), "utf8");
+  const inputs = [...author.values()].map(snapshot => ({ path: snapshot.logical, sha256: snapshot.sha256 })).sort((a,b) => order(a.path,b.path));
+  const script = evaluator(ses, first.evaluationBundle, { sourceDigest: author.get(entry)!.sha256, provenance: { inputs } });
+  const one = await run(deno, denoEvaluationArgs(), script, { ...executionEnvironment });
+  const two = await run(deno, denoEvaluationArgs(), script, { ...executionEnvironment });
+  if (one.stdout !== two.stdout || one.stderr !== two.stderr) throw new Error("isolated middleware source evaluations were not byte-identical");
+  const prepared = await finalizeMiddlewareIr(parseEvaluation(one.stdout).productionIR, extraction, author, sdk, deno);
+  validateSourceLocations(prepared.ir, author);
+  buildFixtureOutputs(prepared.ir);
+  return prepared;
+};
+
 const bundleHandlerModule = async (author: Map<string, Snapshot>, entry: string): Promise<{ code: string; loaded: Set<string> }> => {
   const entrySnapshot = author.get(entry)!;
   const loaded = new Set<string>();
@@ -556,7 +670,7 @@ const bundleHandlerModule = async (author: Map<string, Snapshot>, entry: string)
 };
 
 const validateSourceLocations = (ir: ProductionIr, author: Map<string, Snapshot>): void => {
-  for (const declaration of [...ir.resources, ...ir.inputs, ...ir.reactions, ...ir.handlers]) {
+  for (const declaration of [...ir.resources, ...ir.inputs, ...ir.reactions, ...ir.handlers, ...ir.middlewares ?? [], ...ir.middlewares?.map(middleware => middleware.target) ?? []]) {
     const source = declaration.source;
     const file = author.get(source?.file);
     if (!file) throw new Error(`declaration ${declaration.id} source is not in the locked source closure: ${source?.file}`);
@@ -572,6 +686,7 @@ const buildDeclarationMap = (ir: ProductionIr, fixtures: {inputs:{inputId:string
     declarations: [
       ...ir.resources.map(value => entry("resource", value.id, value.source)), ...ir.inputs.map(value => entry("input", value.id, value.source)),
       ...ir.reactions.map(value => entry("reaction", value.id, value.source)), ...ir.handlers.map(value => entry("handler", value.id, value.source)),
+      ...ir.middlewares?.map(value => entry("middleware", value.id, value.source)) ?? [],
       ...fixtures.inputs.map(value => entry("fixture-input", value.inputId, value.source)),
       ...fixtures.workloadSubstitutions.map(value => entry("fixture-workload", value.targetResourceId, value.source)),
     ].sort((a,b) => order(`${a.category}/${a.id}`, `${b.category}/${b.id}`)),
@@ -642,7 +757,7 @@ const assertSnapshotUnchanged = async (snapshot: Snapshot, message: string): Pro
 
 const compilerIdentity = async (): Promise<{path:string;sha256:string}[]> => {
   const base = dirname(fileURLToPath(import.meta.url));
-  const paths = [fileURLToPath(import.meta.url), fileURLToPath(new URL("./fixtures.ts", import.meta.url))];
+  const paths = [fileURLToPath(import.meta.url), fileURLToPath(new URL("./fixtures.ts", import.meta.url)), fileURLToPath(new URL("./middleware.ts", import.meta.url))];
   return Promise.all(paths.map(async path => ({ path: `@apsides/compiler/${relative(base, path)}`, sha256: sha256(await readFile(path)) })));
 };
 
@@ -660,6 +775,7 @@ const installedToolIdentity = async (): Promise<{path:string;sha256:string}[]> =
     ["node_modules/oxc-transform", oxcRoot],
     ["node_modules/rolldown", rolldownRoot],
     ["node_modules/ses", sesRoot],
+    ["node_modules/typescript", await findPackageRoot(fileURLToPath(import.meta.resolve("typescript")))],
     [`node_modules/@oxc-transform/binding-${binding}`, await findPackageRoot(oxcRequire.resolve(`@oxc-transform/binding-${binding}`))],
     [`node_modules/@rolldown/binding-${binding}`, await findPackageRoot(rolldownRequire.resolve(`@rolldown/binding-${binding}`))],
     ["node_modules/@rolldown/pluginutils", await findPackageRoot(rolldownRequire.resolve("@rolldown/pluginutils"))],

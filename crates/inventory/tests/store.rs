@@ -14,6 +14,7 @@ fn scope() -> InventoryScope {
 fn snapshot(generation: &str, count: usize) -> InventorySnapshot {
     InventorySnapshot {
         schema_version: INVENTORY_SCHEMA.into(),
+        middleware_topology_digest: None,
         generation: generation.into(),
         resources: (0..count)
             .map(|i| TrackedResource {
@@ -133,6 +134,8 @@ fn projection_excludes_private_values_and_rejects_unknown_fields() -> TestResult
             column: 1,
         },
         handler_output: false,
+        middleware_owner: None,
+        middleware_selector_owner: None,
     };
     let tracked = TrackedResource::from_resource(&resource, "secrets".into(), Some("uid".into()));
     let serialized = serde_json::to_string(&tracked)?;

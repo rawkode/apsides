@@ -9,6 +9,10 @@ use compiler_core::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+#[path = "middleware_transition_tests.rs"]
+mod middleware_transition_tests;
+
 /// Project a compiler resource into its canonical lifecycle identity.
 ///
 /// # Errors
@@ -117,6 +121,47 @@ fn valid_request(request: &DeploymentRequest) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Middleware changes alter resource identity and field ownership. Until a
+/// migration protocol exists, preserve the authenticated topology and never
+/// reinterpret an already managed object as a newly installed middleware.
+fn validate_middleware_transition(
+    previous: Option<&inventory::InventorySnapshot>,
+    ir: &compiler_core::Ir,
+) -> Result<()> {
+    let Some(previous) = previous else {
+        return Ok(());
+    };
+    let next_digest = crate::inventory::middleware_topology_digest(ir)?;
+    match (&previous.middleware_topology_digest, next_digest) {
+        (Some(previous), Some(next)) if previous == &next => Ok(()),
+        (Some(_), _) => Err(Error::Plan(
+            "middleware topology change or removal requires a supported migration".into(),
+        )),
+        (None, None) => Ok(()),
+        (None, Some(_)) => {
+            let previous_resources = inventory_resources(previous);
+            for middleware in &ir.middlewares {
+                if previous_resources.contains_key(&resource_identity(&middleware.target)?) {
+                    return Err(Error::Plan(
+                        "adding middleware to an existing Deployment requires a supported migration".into(),
+                    ));
+                }
+                for resource in ir.resources.iter().filter(|resource| {
+                    resource.middleware_owner.as_deref() == Some(&middleware.id)
+                        || resource.middleware_selector_owner.as_deref() == Some(&middleware.id)
+                }) {
+                    if previous_resources.contains_key(&resource_identity(resource)?) {
+                        return Err(Error::Plan(
+                            "adding middleware to an existing variant or Service requires a supported migration".into(),
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 fn allocation(request: &DeploymentRequest) -> Result<GenerationAllocation> {
@@ -331,6 +376,10 @@ fn cleanup_allowed(capabilities: &[Capability], ceiling: &PermissionCeiling) -> 
 /// migrations, or permissions outside independently supplied platform ceilings.
 pub fn plan_transition(request: &DeploymentRequest) -> Result<TransitionPlan> {
     valid_request(request)?;
+    validate_middleware_transition(
+        request.predecessor().map(|previous| &previous.inventory),
+        &request.next.compiled.ir,
+    )?;
     let predecessor = request.predecessor();
     let previous = predecessor
         .map(|previous| inventory_resources(&previous.inventory))

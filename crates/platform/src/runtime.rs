@@ -12,9 +12,9 @@ use std::collections::BTreeSet;
 
 #[derive(Clone)]
 pub struct RuntimeAuthority {
-    client: Client,
-    control_namespace: String,
-    binding: RuntimeBinding,
+    pub(crate) client: Client,
+    pub(crate) control_namespace: String,
+    pub(crate) binding: RuntimeBinding,
 }
 
 impl RuntimeAuthority {
@@ -86,6 +86,7 @@ impl RuntimeAuthority {
         }
         validate_ceiling(plan, &policy.value.runtime_ceiling)?;
         verify_claims(plan, &activation.value)?;
+        crate::middleware_store::validate_pins(plan, &activation.value.middleware_state_uids)?;
         let sensitive = plan
             .ir
             .inputs

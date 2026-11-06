@@ -287,6 +287,7 @@ fn fixture_predecessor(
         control_namespace: domain.control_namespace.clone(),
         inventory: inventory::InventorySnapshot {
             schema_version: inventory::INVENTORY_SCHEMA.into(),
+            middleware_topology_digest: None,
             generation: generation.generation_id.clone(),
             resources,
         },

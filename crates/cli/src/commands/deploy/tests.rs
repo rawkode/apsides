@@ -22,6 +22,7 @@ const SERVICE_ACCOUNT_1: &str = "rceirceircfardairceirceirce-1";
 
 fn routing_capacity() -> platform::CapacityAdmission {
     platform::CapacityAdmission {
+        middleware_bytes: 0,
         schema_version: "apsides.dev/capacity-admission/v1".into(),
         revision: 0,
         profile: platform::EvidenceProfile {
@@ -401,6 +402,7 @@ fn review_checkpoint(
     }
     let checkpoint = platform::WriterCheckpoint {
         schema_version: "apsides.dev/writer-checkpoint/v1".into(),
+        middleware_state_uids: BTreeMap::new(),
         allocation: allocation.clone(),
         control_namespace: control.clone(),
         runtime_binding: RuntimeBinding {

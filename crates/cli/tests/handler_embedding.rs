@@ -161,6 +161,10 @@ fn compiled_handler_bundle_is_embedded_and_referenced_by_main_rs() -> Result {
         main_rs.contains("fn main() {"),
         "main.rs declares a plain, synchronous fn main: {main_rs}"
     );
+    assert!(!main_rs.contains("const MIDDLEWARES"));
+    let boundary = fs::read_to_string(output.join("BOUNDARY.txt"))?;
+    assert!(boundary.contains("locked, bundled handler modules"));
+    assert!(!boundary.contains("middleware"));
 
     let manifest: Value = serde_json::from_str(&fs::read_to_string(output.join("manifest.json"))?)?;
     assert!(

@@ -38,9 +38,13 @@ use crate::{
     insert_revision, manager_main_resource_entries, normalized_object, validate_exact_apply_owner,
 };
 
+#[path = "production_middleware.rs"]
+mod production_middleware;
+
 const MAX_DIAGNOSTIC_CONDITIONS: usize = 256;
 const MAX_POLL_MILLIS: u64 = 30_000;
 const MAX_BACKOFF_MILLIS: u64 = 60_000;
+const MIDDLEWARE_PENDING: &str = "middleware-pending";
 const MAX_MUTATION_INTERVAL_MILLIS: u64 = 60_000;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -146,6 +150,7 @@ struct HandlerDiagnostic {
 enum DiagnosticPhase {
     Starting,
     Ready,
+    Progressing,
     Degraded,
     Draining,
     Inactive,
@@ -222,6 +227,8 @@ impl Diagnostics {
         let mut snapshot = self.snapshot.write().await;
         snapshot.phase = if conditions.is_empty() {
             phase
+        } else if phase == DiagnosticPhase::Ready && middleware_only_pending(conditions) {
+            DiagnosticPhase::Progressing
         } else {
             DiagnosticPhase::Degraded
         };
@@ -325,6 +332,7 @@ pub(crate) struct ProductionController {
     /// dispatch is itself serialized to global concurrency 1 (see the
     /// Apsides v0.3 plan, Phase 5b), so the lock is never contended.
     handler_runtime: Option<Mutex<crate::handlers::HandlerRuntime>>,
+    middleware_runtime: Option<Mutex<production_middleware::MiddlewareRuntime>>,
 }
 
 struct CycleResult {
@@ -572,6 +580,7 @@ pub(crate) async fn run_production(
     config: ProductionConfig,
     files: ProductionStartupFiles,
     handlers: &'static [(&'static str, &'static str)],
+    middlewares: &'static [(&'static str, &'static str)],
     lockdown: LockdownState,
 ) -> Result<(), RuntimeError> {
     validate_production_config(plan, &config)?;
@@ -592,6 +601,7 @@ pub(crate) async fn run_production(
         client,
         &files.resolv_conf_contents,
         handlers,
+        middlewares,
         lockdown,
     )
     .await
@@ -635,6 +645,7 @@ async fn run_production_with_client(
     client: Client,
     resolv_conf_contents: &str,
     handlers: &'static [(&'static str, &'static str)],
+    middlewares: &'static [(&'static str, &'static str)],
     lockdown: LockdownState,
 ) -> Result<(), RuntimeError> {
     let authority = RuntimeAuthority::new(
@@ -671,6 +682,16 @@ async fn run_production_with_client(
         Some(Mutex::new(runtime))
     };
 
+    let middleware_runtime = if plan.ir.middlewares.is_empty() {
+        None
+    } else {
+        Some(Mutex::new(production_middleware::MiddlewareRuntime::new(
+            plan,
+            &config.binding,
+            middlewares,
+            resolv_conf_contents,
+        )?))
+    };
     let controller = ProductionController {
         plan: plan.clone(),
         kube: KubeRuntimeClient::from_client(
@@ -684,6 +705,7 @@ async fn run_production_with_client(
         last_mutation: Mutex::new(None),
         last_successful_apply: Mutex::new(BTreeMap::new()),
         handler_runtime,
+        middleware_runtime,
         config,
     };
     let result = controller.run(shutdown_rx).await;
@@ -793,7 +815,7 @@ impl ProductionController {
                 }
             };
             self.record_cycle(&conditions, &mut last_reason).await;
-            if !conditions.is_empty() {
+            if conditions_require_backoff(&conditions) {
                 self.wait_to_retry(&mut attempt, &mut shutdown).await?;
                 continue;
             }
@@ -863,7 +885,9 @@ impl ProductionController {
         last_reason: &mut Option<String>,
     ) {
         let reason = conditions
-            .first()
+            .iter()
+            .find(|condition| condition.reason_code != MIDDLEWARE_PENDING)
+            .or_else(|| conditions.first())
             .map(|condition| condition.reason_code.clone());
         self.diagnostics
             .update(
@@ -897,7 +921,7 @@ impl ProductionController {
                     "domain": self.config.binding.domain_id,
                     "build": self.config.binding.build_digest,
                     "generation": self.config.binding.generation_id,
-                    "status": if reason.is_some() { "degraded" } else { "ready" },
+                    "status": if conditions.is_empty() { "ready" } else if middleware_only_pending(conditions) { "progressing" } else { "degraded" },
                     "reasonCode": reason.as_deref(),
                 })
             );
@@ -961,12 +985,115 @@ impl ProductionController {
         }))
     }
 
+    async fn middleware_states(
+        &self,
+    ) -> Result<BTreeMap<String, platform::MiddlewareState>, RuntimeError> {
+        let mut states = BTreeMap::new();
+        for middleware in &self.plan.ir.middlewares {
+            let state = self
+                .authority
+                .read_middleware_state(&self.plan, &middleware.id)
+                .await?;
+            states.insert(middleware.id.clone(), state.value);
+        }
+        Ok(states)
+    }
+
+    fn middleware_desired(
+        &self,
+        resource: &Resource,
+        states: &BTreeMap<String, platform::MiddlewareState>,
+    ) -> Result<Option<Value>, RuntimeError> {
+        let Some(owner) = &resource.middleware_selector_owner else {
+            return Ok(Some(resource.desired.clone()));
+        };
+        let middleware = self
+            .plan
+            .ir
+            .middlewares
+            .iter()
+            .find(|middleware| &middleware.id == owner)
+            .ok_or_else(|| RuntimeError::Plan("middleware Service owner is missing".into()))?;
+        let state = states
+            .get(owner)
+            .ok_or_else(|| RuntimeError::Plan("middleware Service state is missing".into()))?;
+        let identity = platform::middleware_run_identity(&self.config.binding, middleware)?;
+        if let Some(encoded) = &state.journal {
+            let journal = workflow::Journal::from_bytes(encoded.as_bytes(), &identity)
+                .map_err(|_| RuntimeError::Plan("middleware journal is invalid".into()))?;
+            if matches!(
+                journal.status(),
+                workflow::RunStatus::Running | workflow::RunStatus::Blocked
+            ) {
+                // A dispatched but unacknowledged route may already be live.
+                return Ok(None);
+            }
+        }
+        let selector = state
+            .selectors
+            .iter()
+            .find(|selector| selector.service_id == resource.id)
+            .ok_or_else(|| RuntimeError::Plan("middleware Service selector is missing".into()))?;
+        Ok(Some(crate::middleware::service_desired(
+            middleware,
+            resource,
+            selector.target_resource_id.as_deref(),
+            self.plan.ir.domain.budgets.max_object_bytes,
+        )?))
+    }
+
+    async fn advance_middlewares(
+        &self,
+        inventory: &mut Versioned<RuntimeInventory>,
+        observations: &mut BTreeMap<ResourceIdentity, RuntimeObservation>,
+        conditions: &mut Vec<RuntimeCondition>,
+    ) -> Result<(), RuntimeError> {
+        if conditions.is_empty()
+            && let Some(runtime) = &self.middleware_runtime
+        {
+            conditions.extend(runtime.lock().await.advance(self, inventory).await);
+        }
+        for observation in &inventory.value.observations {
+            if observations
+                .insert(observation.identity.clone(), observation.clone())
+                .is_some_and(|previous| previous.uid != observation.uid)
+            {
+                return Err(RuntimeError::Plan("runtime observation UID changed".into()));
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_handlers(
+        &self,
+        current: &BTreeMap<String, Observation>,
+        applied: &BTreeSet<String>,
+        output_uids: &BTreeMap<String, String>,
+    ) -> Result<Vec<RuntimeCondition>, RuntimeError> {
+        let Some(runtime) = &self.handler_runtime else {
+            return Ok(Vec::new());
+        };
+        runtime
+            .lock()
+            .await
+            .run_cycle(
+                &self.plan,
+                current,
+                applied,
+                output_uids,
+                &self.kube.client,
+                self,
+            )
+            .await
+    }
+
     async fn reconcile(
         &self,
         key: Option<&RolloutKey>,
         verified: &VerifiedActivation,
         inventory: &mut Versioned<RuntimeInventory>,
     ) -> Result<CycleResult, RuntimeError> {
+        let middleware_states = self.middleware_states().await?;
         let mut applied = BTreeSet::new();
         let mut observations = validated_inventory_observations(inventory, verified)?;
         let mut conditions = Vec::new();
@@ -1002,26 +1129,11 @@ impl ProductionController {
         }
 
         let current = crate::collect_observations(&self.plan, &applied, &self.kube).await?;
-        if let Some(handler_runtime) = &self.handler_runtime {
-            let mut handler_runtime = handler_runtime.lock().await;
-            let new_conditions = handler_runtime
-                .run_cycle(
-                    &self.plan,
-                    &current,
-                    &applied,
-                    &output_uids,
-                    &self.kube.client,
-                    self,
-                )
-                .await?;
-            conditions.extend(new_conditions);
-        }
-        for resource in self
-            .plan
-            .ir
-            .resources
-            .iter()
-            .filter(|resource| resource.kind != "ConfigMap")
+        conditions.extend(self.run_handlers(&current, &applied, &output_uids).await?);
+        for resource in
+            self.plan.ir.resources.iter().filter(|resource| {
+                resource.kind != "ConfigMap" && resource.middleware_owner.is_none()
+            })
         {
             let reacts = self
                 .plan
@@ -1029,7 +1141,9 @@ impl ProductionController {
                 .reactions
                 .iter()
                 .any(|reaction| reaction.target == resource.id);
-            let mut desired = resource.desired.clone();
+            let Some(mut desired) = self.middleware_desired(resource, &middleware_states)? else {
+                continue;
+            };
             if reacts {
                 let snapshots = snapshots(&self.plan, &current, &applied);
                 match evaluate_rollout(&self.plan, &resource.id, &snapshots, key)
@@ -1048,7 +1162,22 @@ impl ProductionController {
                     }
                 }
             }
-            match self.apply(resource, &desired, inventory).await {
+            let result = if resource.middleware_selector_owner.is_some() {
+                let expected_selector = desired
+                    .pointer("/spec/selector")
+                    .ok_or_else(|| RuntimeError::Plan("middleware selector is missing".into()))?;
+                self.apply_with_selector_guard(
+                    resource,
+                    &desired,
+                    inventory,
+                    Some(expected_selector),
+                )
+                .await
+                .map(|(observation, _)| observation)
+            } else {
+                self.apply(resource, &desired, inventory).await
+            };
+            match result {
                 Ok(observation) => {
                     observations.insert(observation.identity.clone(), observation);
                 }
@@ -1058,6 +1187,8 @@ impl ProductionController {
                 Err(error) => conditions.push(condition_for(resource, &error)),
             }
         }
+        self.advance_middlewares(inventory, &mut observations, &mut conditions)
+            .await?;
         conditions.truncate(MAX_DIAGNOSTIC_CONDITIONS);
         Ok(CycleResult {
             observations: observations.into_values().collect(),
@@ -1071,6 +1202,33 @@ impl ProductionController {
         desired: &Value,
         inventory: &mut Versioned<RuntimeInventory>,
     ) -> Result<RuntimeObservation, RuntimeError> {
+        self.apply_with_object(resource, desired, inventory)
+            .await
+            .map(|(observation, _)| observation)
+    }
+
+    /// Retain the API-server response so workflow readiness can bind to the
+    /// exact UID and generation of a successfully applied variant.
+    async fn apply_with_object(
+        &self,
+        resource: &Resource,
+        desired: &Value,
+        inventory: &mut Versioned<RuntimeInventory>,
+    ) -> Result<(RuntimeObservation, DynamicObject), RuntimeError> {
+        self.apply_with_selector_guard(resource, desired, inventory, None)
+            .await
+    }
+
+    /// The optional selector guard uses the same list snapshot and exact
+    /// resourceVersion as the subsequent conditional SSA. It prevents a
+    /// reconciler holding a stale workflow overlay from undoing a cutover.
+    async fn apply_with_selector_guard(
+        &self,
+        resource: &Resource,
+        desired: &Value,
+        inventory: &mut Versioned<RuntimeInventory>,
+        expected_selector: Option<&Value>,
+    ) -> Result<(RuntimeObservation, DynamicObject), RuntimeError> {
         if self.terminating.load(Ordering::Acquire) {
             return Err(RuntimeError::Terminating);
         }
@@ -1100,6 +1258,26 @@ impl ProductionController {
                 resource.kind, resource.name
             )));
         }
+        if let Some(expected) = expected_selector {
+            let expected = expected
+                .as_object()
+                .ok_or_else(|| RuntimeError::Plan("invalid guarded Service selector".into()))?;
+            let matches =
+                listed
+                    .items
+                    .first()
+                    .map_or(expected.is_empty(), |existing| {
+                        match existing.data.pointer("/spec/selector") {
+                            None | Some(Value::Null) => expected.is_empty(),
+                            Some(actual) => actual.as_object() == Some(expected),
+                        }
+                    });
+            if !matches {
+                return Err(RuntimeError::Kubernetes(
+                    "middleware-service-selector-changed".into(),
+                ));
+            }
+        }
         let (applied, created) =
             apply_preflight_result(self, &api, resource, desired, &approved, inventory, listed)
                 .await?;
@@ -1127,7 +1305,7 @@ impl ProductionController {
         }
         self.remember_successful_apply(resource, desired, &applied)
             .await?;
-        Ok(observation)
+        Ok((observation, applied))
     }
 
     async fn mutation_spacing(&self) {
@@ -1233,6 +1411,18 @@ impl ProductionController {
     }
 }
 
+// A workflow progressing or waiting for readiness/time is polled normally;
+// genuine errors retain the existing exponential backoff.
+fn conditions_require_backoff(conditions: &[RuntimeCondition]) -> bool {
+    conditions
+        .iter()
+        .any(|condition| condition.reason_code != MIDDLEWARE_PENDING)
+}
+
+fn middleware_only_pending(conditions: &[RuntimeCondition]) -> bool {
+    !conditions.is_empty() && !conditions_require_backoff(conditions)
+}
+
 async fn apply_preflight_result(
     controller: &ProductionController,
     api: &kube::Api<DynamicObject>,
@@ -1242,8 +1432,14 @@ async fn apply_preflight_result(
     inventory: &Versioned<RuntimeInventory>,
     mut listed: kube::api::ObjectList<DynamicObject>,
 ) -> Result<(DynamicObject, bool), RuntimeError> {
+    let wanted = identity(resource)?;
     let Some(existing) = listed.items.pop() else {
-        if approved.claim.uid.is_some() || !approved.allow_create {
+        let already_observed = inventory
+            .value
+            .observations
+            .iter()
+            .any(|observation| observation.identity == wanted);
+        if approved.claim.uid.is_some() || already_observed || !approved.allow_create {
             return Err(RuntimeError::Kubernetes(format!(
                 "claim-forbids-create:{}/{}",
                 resource.kind, resource.name
@@ -1265,7 +1461,6 @@ async fn apply_preflight_result(
             .fetch_add(1, Ordering::Relaxed);
         return Ok((object, true));
     };
-    let wanted = identity(resource)?;
     let inventory_uid = inventory
         .value
         .observations
@@ -1902,7 +2097,12 @@ async fn diagnostics_response<B>(
     let snapshot = diagnostics.current_snapshot().await;
     let (status, body) = match request.uri().path() {
         "/livez" => (StatusCode::OK, serde_json::json!({"live": true})),
-        "/readyz" if snapshot.phase == DiagnosticPhase::Ready => {
+        "/readyz"
+            if matches!(
+                snapshot.phase,
+                DiagnosticPhase::Ready | DiagnosticPhase::Progressing
+            ) =>
+        {
             (StatusCode::OK, serde_json::json!({"ready": true}))
         }
         "/readyz" => (
@@ -1941,6 +2141,21 @@ mod tests {
     use serde_json::json;
     use std::{collections::VecDeque, sync::Mutex as StdMutex};
     use tower::service_fn;
+
+    #[test]
+    fn middleware_progress_polls_normally_but_errors_back_off() {
+        let pending = RuntimeCondition {
+            reason_code: MIDDLEWARE_PENDING.into(),
+            resource_name: Some("api".into()),
+        };
+        let error = RuntimeCondition {
+            reason_code: "middleware-failed".into(),
+            resource_name: Some("api".into()),
+        };
+        assert!(!conditions_require_backoff(&[]));
+        assert!(!conditions_require_backoff(std::slice::from_ref(&pending)));
+        assert!(conditions_require_backoff(&[pending, error]));
+    }
 
     #[test]
     fn write_diagnostics_preserve_status_categories_without_api_values() -> TestResult {
@@ -2034,6 +2249,7 @@ mod tests {
                 allow_create: true,
             }],
             rollout_key_id: None,
+            middleware_state_uids: BTreeMap::new(),
         })
     }
 
@@ -2186,6 +2402,7 @@ mod tests {
             last_mutation: Mutex::new(None),
             last_successful_apply: Mutex::new(BTreeMap::new()),
             handler_runtime: None,
+            middleware_runtime: None,
             config,
         })
     }
@@ -2757,6 +2974,7 @@ mod tests {
                 allow_create: true,
             }],
             rollout_key_id: None,
+            middleware_state_uids: BTreeMap::new(),
         })
     }
 
@@ -3055,6 +3273,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn absent_object_with_a_recorded_uid_is_not_recreated() -> TestResult {
+        let plan = plan()?;
+        let policy = policy(&plan);
+        let activation = activation(&plan, &policy, None)?;
+        let mut previous = versioned_inventory(
+            inventory("activation-uid", "20", vec![target_observation()])?,
+            "18",
+        );
+        let (client, calls) = wire(vec![
+            control_object(
+                "apsides-activation-example",
+                &activation,
+                "activation-uid",
+                "20",
+            )?,
+            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
+            target_list(&[], "30"),
+        ]);
+        let controller = controller(&plan, &activation, client)?;
+        let error = controller
+            .apply(
+                &plan.ir.resources[0],
+                &plan.ir.resources[0].desired,
+                &mut previous,
+            )
+            .await
+            .err()
+            .ok_or("expected missing tracked object to be rejected")?;
+        assert!(error.to_string().contains("claim-forbids-create"));
+        let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
+        assert!(calls.iter().all(|call| call.0 != Method::PATCH));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn service_overlay_rejects_a_stale_selector_before_any_patch() -> TestResult {
+        let mut ir = plan()?.ir;
+        ir.resources = vec![serde_json::from_value(json!({
+            "id":"frontend", "apiVersion":"v1", "kind":"Service", "name":"frontend", "namespace":"workload",
+            "desired":{"apiVersion":"v1","kind":"Service","metadata":{"name":"frontend","namespace":"workload"},"spec":{"selector":{"app":"api"},"ports":[{"port":80}]}},
+            "lifecycle":{"deletionPolicy":"orphan"}, "source":{"file":"program.ts","line":1,"column":1}
+        }))?];
+        let plan = compiler_core::validate(&ir)?;
+        let policy = policy(&plan);
+        let mut activation = activation(&plan, &policy, Some("service-uid"))?;
+        activation.approved_claims[0].claim.identity = identity(&plan.ir.resources[0])?;
+        let inventory = RuntimeInventory {
+            schema_version: SCHEMA_VERSION.into(),
+            binding: activation.binding.clone(),
+            activation_uid: "activation-uid".into(),
+            activation_resource_version: "20".into(),
+            observations: vec![],
+            conditions: vec![],
+            drained: false,
+        };
+        let mut previous = versioned_inventory(inventory, "18");
+        let live = json!({"apiVersion":"v1","kind":"Service","metadata":{"name":"frontend","namespace":"workload","uid":"service-uid","resourceVersion":"30"},"spec":{"selector":{"app":"api","variant":"blue"},"ports":[{"port":80}]}});
+        let (client, calls) = wire(vec![
+            control_object(
+                "apsides-activation-example",
+                &activation,
+                "activation-uid",
+                "20",
+            )?,
+            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
+            json!({"apiVersion":"v1","kind":"ServiceList","metadata":{"resourceVersion":"30"},"items":[live]}),
+        ]);
+        let controller = controller(&plan, &activation, client)?;
+        let expected = json!({"app":"api","variant":"green"});
+        assert!(
+            controller
+                .apply_with_selector_guard(
+                    &plan.ir.resources[0],
+                    &plan.ir.resources[0].desired,
+                    &mut previous,
+                    Some(&expected)
+                )
+                .await
+                .is_err()
+        );
+        let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
+        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().all(|call| call.0 != Method::PATCH));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn successful_apply_cache_skips_only_same_version_and_desired_state() -> TestResult {
         let plan = plan()?;
         let policy = policy(&plan);
@@ -3343,6 +3648,7 @@ mod tests {
                 status: ActivationStatus::Active,
                 approved_claims,
                 rollout_key_id: None,
+                middleware_state_uids: BTreeMap::new(),
             })
         }
 

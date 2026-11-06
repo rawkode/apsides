@@ -29,6 +29,7 @@ fn inventory_scope() -> InventoryScope {
 fn inventory_snapshot(generation: &str, name: &str) -> InventorySnapshot {
     InventorySnapshot {
         schema_version: inventory::INVENTORY_SCHEMA.to_owned(),
+        middleware_topology_digest: None,
         generation: generation.to_owned(),
         resources: vec![TrackedResource {
             identity: ResourceKey {

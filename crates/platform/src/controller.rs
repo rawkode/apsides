@@ -112,6 +112,9 @@ impl PlatformClient {
         proxy_secret: &str,
     ) -> Result<()> {
         let transition_id = &stored.plan.request.transition_id;
+        let middleware_state_uids = self
+            .stage_middleware_states(registry, transition_id, binding)
+            .await?;
         if stored.plan.request.previous.is_none() {
             let claims = approved_claims(&registry.value, stored)?;
             let key_id = self.preprovisioned_key_id(stored).await?;
@@ -121,6 +124,7 @@ impl PlatformClient {
                 status: ActivationStatus::Inactive,
                 approved_claims: claims,
                 rollout_key_id: key_id,
+                middleware_state_uids,
             };
             crate::control_capacity::validate_activation(stored, &activation)?;
             let domain = &binding.domain_id;
@@ -275,14 +279,10 @@ impl PlatformClient {
                 .service_account_name
                 .clone(),
             controller_image: release.image.into(),
-            max_handler_heap_bytes: next
-                .compiled
-                .ir
-                .handlers
-                .iter()
-                .map(|handler| handler.max_heap_bytes)
-                .max()
-                .unwrap_or(0),
+            max_handler_heap_bytes: controller_heap_bytes(
+                &next.compiled.ir.handlers,
+                next.compiled.ir.middlewares.len(),
+            ),
         };
         crate::runtime::validate_binding(&binding)?;
         Ok(binding)
@@ -496,6 +496,15 @@ fn startup_config(binding: &RuntimeBinding, control_namespace: &str) -> Value {
 /// isolate per invocation), not a sum over every declared handler, so this
 /// scales with the domain's single largest handler, never with how many it
 /// has.
+fn controller_heap_bytes(handlers: &[compiler_core::Handler], middleware_count: usize) -> u64 {
+    handlers
+        .iter()
+        .map(|handler| handler.max_heap_bytes)
+        .chain((middleware_count > 0).then_some(compiler_core::MAX_HANDLER_HEAP_BYTES))
+        .max()
+        .unwrap_or(0)
+}
+
 fn controller_memory_limit_mi(binding: &RuntimeBinding) -> String {
     const BYTES_PER_MI: u64 = 1024 * 1024;
     let bytes = compiler_core::controller_memory_limit_bytes(binding.max_handler_heap_bytes);
@@ -621,6 +630,29 @@ mod stage_metadata_tests {
 #[cfg(test)]
 mod image_pull_tests {
     use super::*;
+    #[test]
+    fn middleware_only_controller_reserves_the_fixed_heap() -> crate::Result<()> {
+        let heap = controller_heap_bytes(&[], 1);
+        assert_eq!(heap, compiler_core::MAX_HANDLER_HEAP_BYTES);
+        assert_eq!(controller_heap_bytes(&[], 0), 0);
+        let binding: RuntimeBinding = serde_json::from_value(json!({
+            "domainId":"domain","clusterBinding":"cluster","generationId":"generation",
+            "buildDigest":"build","irDigest":"ir","policyDigest":"policy","capabilityDigest":"capability",
+            "serviceAccountName":"runtime","controllerImage":"registry/controller@sha256:digest",
+            "maxHandlerHeapBytes":heap
+        })).map_err(|_| invalid("test binding invalid"))?;
+        let pod = controller_deployment(&binding, "control", "config", "tls", &[]);
+        let expected = format!(
+            "{}Mi",
+            compiler_core::controller_memory_limit_bytes(heap).div_ceil(1024 * 1024)
+        );
+        assert_eq!(
+            pod.pointer("/spec/template/spec/containers/0/resources/limits/memory"),
+            Some(&json!(expected))
+        );
+        Ok(())
+    }
+
     #[test]
     fn image_pull_references_are_only_kubelet_configuration() {
         let binding = RuntimeBinding {

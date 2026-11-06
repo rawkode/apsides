@@ -72,7 +72,7 @@ try {
   assert.ok(bundleMap.sources.includes("apsides:/source/program.tsx"));
 
   const inputs = JSON.parse(await readFile(join(first.output, "build-inputs.json"), "utf8"));
-  assert.deepEqual(inputs.sdk.files.map((file: { path: string }) => file.path), ["compiler.ts", "handler.ts", "index.ts", "jsx-dev-runtime.ts", "jsx-runtime.ts", "model.ts", "runtime.ts"]);
+  assert.deepEqual(inputs.sdk.files.map((file: { path: string }) => file.path), ["compiler.ts", "handler.ts", "index.ts", "jsx-dev-runtime.ts", "jsx-runtime.ts", "middleware.ts", "model.ts", "runtime.ts"]);
   assert.deepEqual(inputs.toolchain.oxc.options.jsx, { development: true, importSource: "@apsides/kubernetes", runtime: "automatic" });
   assert.equal(inputs.toolchain.oxc.options.filename, "apsides:/source/<logical-path>");
   assert.deepEqual(inputs.typecheck.config, { importMap: "generated-local-sdk-only", jsx: "react-jsxdev", jsxImportSource: "@apsides/kubernetes" });

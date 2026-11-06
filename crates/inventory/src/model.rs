@@ -67,6 +67,9 @@ pub struct InventorySnapshot {
     pub schema_version: String,
     pub generation: String,
     pub resources: Vec<TrackedResource>,
+    /// Commitment to middleware identities and selector topology, not raw manifests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub middleware_topology_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +103,17 @@ impl InventorySnapshot {
         if self.schema_version != INVENTORY_SCHEMA
             || !opaque_identifier(&self.generation, 128)
             || self.resources.len() > 100_000
+            || self
+                .middleware_topology_digest
+                .as_ref()
+                .is_some_and(|digest| {
+                    !digest.strip_prefix("sha256:").is_some_and(|hex| {
+                        hex.len() == 64
+                            && hex
+                                .bytes()
+                                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                    })
+                })
         {
             return Err(Error::Invalid("snapshot header or resource count"));
         }

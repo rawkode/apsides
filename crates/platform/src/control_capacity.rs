@@ -199,6 +199,12 @@ fn maximum_activation(
         status,
         approved_claims,
         rollout_key_id: Some("k".repeat(253)),
+        middleware_state_uids: stored
+            .inputs
+            .middleware_ids
+            .iter()
+            .map(|id| (id.clone(), uid.clone()))
+            .collect(),
     })
 }
 

@@ -57,11 +57,64 @@ pub fn generation_inventory(
         schema_version: INVENTORY_SCHEMA.into(),
         generation: generation.generation_id.clone(),
         resources,
+        middleware_topology_digest: middleware_topology_digest(&generation.compiled.ir)?,
     };
     snapshot
         .encode(&scope)
         .map_err(|_| Error::Plan("invalid generation inventory metadata".into()))?;
     Ok((scope, snapshot))
+}
+
+/// Commit to identities and selector topology without retaining config, code,
+/// raw selectors, or manifests.
+pub(crate) fn middleware_topology_digest(ir: &compiler_core::Ir) -> Result<Option<String>> {
+    if ir.middlewares.is_empty() {
+        return Ok(None);
+    }
+    let resources: BTreeMap<_, _> = ir.resources.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut rows = BTreeMap::new();
+    for middleware in &ir.middlewares {
+        let mut variants = BTreeMap::new();
+        for variant in &middleware.variants {
+            let resource = resources
+                .get(variant.resource.as_str())
+                .ok_or_else(|| Error::Plan("middleware variant is missing".into()))?;
+            variants.insert(
+                &variant.key,
+                serde_json::json!({
+                    "identity": crate::planner::resource_identity(resource)?,
+                    "selector": resource.desired.pointer("/spec/selector"),
+                }),
+            );
+        }
+        let mut services = BTreeMap::new();
+        for id in &middleware.services {
+            let service = resources
+                .get(id.as_str())
+                .ok_or_else(|| Error::Plan("middleware Service is missing".into()))?;
+            services.insert(
+                id,
+                serde_json::json!({
+                    "identity": crate::planner::resource_identity(service)?,
+                    "baseSelector": service.desired.pointer("/spec/selector"),
+                }),
+            );
+        }
+        rows.insert(
+            &middleware.id,
+            serde_json::json!({
+                "targetId": middleware.target.id,
+                "target": crate::planner::resource_identity(&middleware.target)?,
+                "variants": variants,
+                "services": services,
+                "serviceField": "/spec/selector",
+            }),
+        );
+    }
+    Ok(Some(compiler_core::digest(&serde_json::json!({
+        "schemaVersion": "apsides.dev/middleware-topology/v1",
+        "middlewares": rows,
+    }))?))
 }
 
 /// Project a trusted historical generation into the metadata a future planner needs.

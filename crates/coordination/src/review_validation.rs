@@ -114,6 +114,7 @@ pub(super) fn validate(value: &ReviewMetadata) -> Result<()> {
             && value.inputs.len() <= MAX_REVIEW_DECLARATIONS
             && value.reactions.len() <= MAX_REVIEW_DECLARATIONS
             && value.handlers.len() <= MAX_REVIEW_DECLARATIONS
+            && value.middlewares.len() <= MAX_REVIEW_DECLARATIONS
             && value.egress.len() <= MAX_REVIEW_DECLARATIONS
             && value.outputs.len() <= MAX_REVIEW_DECLARATIONS
             && super::encoding::valid_digest(&value.surface_digest),
@@ -164,7 +165,129 @@ pub(super) fn validate(value: &ReviewMetadata) -> Result<()> {
     let input_ids: BTreeSet<_> = value.inputs.iter().map(|input| &input.id).collect();
     let output_ids = validate_outputs(value)?;
     let handler_ids = validate_handlers(value, &input_ids, &output_ids)?;
-    validate_egress(value, &handler_ids)
+    validate_egress(value, &handler_ids)?;
+    validate_middlewares(value, &ids)
+}
+
+fn matches_resource(row: &compiler_core::SurfaceResource, resource: &ReviewResource) -> bool {
+    row.id == resource.id
+        && row.api_version == resource.api_version
+        && row.kind == resource.kind
+        && row.namespace == resource.identity.namespace
+        && row.name == resource.identity.name
+        && row.force == resource.force
+        && matches!(
+            (row.deletion_policy, resource.lifecycle.deletion_policy),
+            (
+                compiler_core::DeletionPolicy::Delete,
+                super::ReviewDeletionPolicy::Delete
+            ) | (
+                compiler_core::DeletionPolicy::Orphan,
+                super::ReviewDeletionPolicy::Orphan
+            )
+        )
+}
+
+fn validate_middlewares(
+    value: &ReviewMetadata,
+    resources: &BTreeMap<&String, &ReviewResource>,
+) -> Result<()> {
+    let mut previous = None;
+    let mut variant_owners = BTreeSet::new();
+    let mut service_owners = BTreeSet::new();
+    for middleware in &value.middlewares {
+        let target = &middleware.target;
+        let mut effect_fields: Vec<_> = middleware
+            .apply_fields
+            .iter()
+            .map(|field| format!("/{}", field.replace('.', "/")))
+            .collect();
+        effect_fields.push("/spec/template/metadata/annotations/apsides.dev~1revision".into());
+        effect_fields.sort();
+        require(
+            namespace(&middleware.id)
+                && previous.is_none_or(|old| old < &middleware.id)
+                && namespace(&target.id)
+                && name(&target.name)
+                && target.kind == "Deployment"
+                && target.api_version == "apps/v1"
+                && target.namespace == value.scope.claim_scope.workload_namespace
+                && !resources.contains_key(&target.id)
+                && !middleware.variants.is_empty()
+                && middleware.variants.len() <= 16
+                && sorted(&middleware.apply_fields)
+                && middleware
+                    .apply_fields
+                    .iter()
+                    .all(|field| field == "spec.replicas")
+                && middleware.apply_effect_fields == effect_fields
+                && sorted(&middleware.egress),
+            "review middleware identity, fields or order",
+        )?;
+        previous = Some(&middleware.id);
+        let mut previous_key = None;
+        for variant in &middleware.variants {
+            let resource = &variant.resource;
+            require(
+                namespace(&variant.key)
+                    && previous_key.is_none_or(|old| old < &variant.key)
+                    && variant_owners.insert(&resource.id)
+                    && resource.kind == "Deployment"
+                    && resources
+                        .get(&resource.id)
+                        .is_some_and(|review| matches_resource(resource, review))
+                    && variant
+                        .selector
+                        .pointer("/matchLabels/apsides.dev~1middleware")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(middleware.id.as_str())
+                    && variant
+                        .selector
+                        .pointer("/matchLabels/apsides.dev~1variant")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(variant.key.as_str()),
+                "review middleware variant identity or selector",
+            )?;
+            previous_key = Some(&variant.key);
+        }
+        let mut previous_service = None;
+        let mut read_ids = BTreeSet::new();
+        let mut previous_read = None;
+        for resource in &middleware.service_reads {
+            require(
+                resource.kind == "Service"
+                    && read_ids.insert(&resource.id)
+                    && previous_read.is_none_or(|old| old < &resource.id)
+                    && resources
+                        .get(&resource.id)
+                        .is_some_and(|review| matches_resource(resource, review)),
+                "review middleware Service read authority",
+            )?;
+            previous_read = Some(&resource.id);
+        }
+        for service in &middleware.services {
+            let resource = &service.resource;
+            require(
+                resource.kind == "Service"
+                    && previous_service.is_none_or(|old| old < &resource.id)
+                    && service_owners.insert(&resource.id)
+                    && read_ids.contains(&resource.id)
+                    && resources
+                        .get(&resource.id)
+                        .is_some_and(|review| matches_resource(resource, review))
+                    && service.fields == ["/spec/selector"],
+                "review middleware Service authority",
+            )?;
+            previous_service = Some(&resource.id);
+        }
+        for host in &middleware.egress {
+            require(
+                name(&host.host) && host.host.contains('.') && host.port > 0,
+                "review middleware egress host or port",
+            )?;
+        }
+    }
+    Ok(())
 }
 fn validate_outputs(value: &ReviewMetadata) -> Result<BTreeSet<&String>> {
     let mut previous = None;

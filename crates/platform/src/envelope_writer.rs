@@ -41,7 +41,11 @@ pub(crate) fn binding(stored: &StoredTransition) -> RuntimeBinding {
         service_account_name: allocation.service_account_name.clone(),
         // validate_binding permits 4096 raw bytes; escaping doubles the content.
         controller_image: "\"".repeat(4096),
-        max_handler_heap_bytes: 0,
+        max_handler_heap_bytes: if stored.inputs.middleware_ids.is_empty() {
+            0
+        } else {
+            compiler_core::MAX_HANDLER_HEAP_BYTES
+        },
     }
 }
 
@@ -99,7 +103,13 @@ pub(crate) fn checkpoint(
         proxy_identity: identity,
         controller_deployment_uid: uid.clone(),
         activation_uid: uid.clone(),
-        inventory_uid: uid,
+        inventory_uid: uid.clone(),
+        middleware_state_uids: stored
+            .inputs
+            .middleware_ids
+            .iter()
+            .map(|id| (id.clone(), uid.clone()))
+            .collect(),
         retirement_identity_uids,
     })
 }

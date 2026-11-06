@@ -16,6 +16,7 @@ fn scope() -> InventoryScope {
 fn snapshot(generation: &str, name: &str) -> InventorySnapshot {
     InventorySnapshot {
         schema_version: INVENTORY_SCHEMA.to_owned(),
+        middleware_topology_digest: None,
         generation: generation.to_owned(),
         resources: vec![TrackedResource {
             identity: ResourceKey {
@@ -76,6 +77,7 @@ async fn read_only_open_reads_exact_head_and_history_without_mutation() -> TestR
     };
     let invalid_snapshot = InventorySnapshot {
         schema_version: "private-canary".to_owned(),
+        middleware_topology_digest: None,
         generation: String::new(),
         resources: Vec::new(),
     };

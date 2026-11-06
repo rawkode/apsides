@@ -318,7 +318,7 @@ export interface RolloutOptions {
   readonly source?: SourceLocation;
 }
 
-interface ResourceDeclaration {
+export interface ResourceDeclaration {
   readonly force?: boolean;
   readonly id: string;
   readonly apiVersion: string;
@@ -331,6 +331,48 @@ interface ResourceDeclaration {
   readonly source: SourceLocation;
   /** True only for the managed ConfigMap a handler `Output` compiles to. */
   readonly handlerOutput?: true;
+  /** Native middleware integration owns when this physical variant is applied. */
+  readonly middlewareOwner?: string;
+  /** The domain SSA manager overlays the durable route onto the complete Service. */
+  readonly middlewareSelectorOwner?: string;
+}
+
+export type MiddlewareConfigValue = null | boolean | number | string | readonly MiddlewareConfigValue[] | { readonly [key: string]: MiddlewareConfigValue };
+
+/** Inert compiler reference: runtime modules never execute during authoring. */
+export interface MiddlewareSourceReference {
+  readonly source: SourceLocation;
+  readonly site: SourceLocation;
+  readonly module: string;
+  readonly export: string;
+  readonly variants: readonly string[];
+  readonly egress: readonly ({ readonly url: string } | { readonly config: readonly string[] })[];
+  readonly services: readonly (readonly string[])[];
+  readonly serviceReads: readonly (readonly string[])[];
+  readonly applyFields: readonly "spec.replicas"[];
+}
+
+/** Compiler-only draft; it must be lowered before native IR validation. */
+export interface MiddlewareDraft {
+  readonly target: string;
+  readonly reference: MiddlewareSourceReference;
+  readonly config: MiddlewareConfigValue;
+}
+
+export interface MiddlewareDeclaration {
+  readonly id: string;
+  readonly target: ResourceDeclaration;
+  readonly module: string;
+  readonly export: string;
+  readonly config: MiddlewareConfigValue;
+  readonly variants: readonly { readonly key: string; readonly resource: string }[];
+  readonly egress: readonly EgressHost[];
+  readonly services: readonly string[];
+  readonly serviceReads?: readonly string[];
+  readonly applyFields: readonly "spec.replicas"[];
+  /** Empty during source lowering; native compilation requires the bundled digest. */
+  readonly bundleSha256: string;
+  readonly source: SourceLocation;
 }
 
 interface InputDeclaration {
@@ -405,6 +447,7 @@ export interface ApsidesIR {
   readonly reactions: readonly ReactionDeclaration[];
   readonly handlers: readonly HandlerDeclaration[];
   readonly outputs: readonly OutputDeclaration[];
+  readonly middlewares?: readonly MiddlewareDeclaration[];
   readonly provenance: {
     readonly compiler: typeof compilerVersion;
     readonly inputs: readonly ProvenanceInput[];

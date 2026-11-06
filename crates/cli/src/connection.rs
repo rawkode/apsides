@@ -194,6 +194,7 @@ mod tests {
                 None,
                 &InventorySnapshot {
                     schema_version: INVENTORY_SCHEMA.into(),
+                    middleware_topology_digest: None,
                     generation: "g1".into(),
                     resources: vec![],
                 },

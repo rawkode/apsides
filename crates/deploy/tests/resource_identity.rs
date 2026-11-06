@@ -23,6 +23,8 @@ fn resource(api_version: &str, kind: &str) -> Resource {
             column: 1,
         },
         handler_output: false,
+        middleware_owner: None,
+        middleware_selector_owner: None,
     }
 }
 

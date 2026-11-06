@@ -428,5 +428,21 @@ fn validate_committed_writer(
             ));
         }
     }
+    if checkpoint.middleware_state_uids.len() != stored.inputs.middleware_ids.len() {
+        return Err(invalid(
+            "committed middleware pin catalog differs from frozen identities",
+        ));
+    }
+    for id in &stored.inputs.middleware_ids {
+        let key = format!(
+            "v1/Secret/{control}/{}",
+            compiler_core::middleware_state_name(domain, id)
+        );
+        if stored.staged_identity_uids.get(&key) != checkpoint.middleware_state_uids.get(id) {
+            return Err(invalid(
+                "committed middleware Secret UID differs from active checkpoint",
+            ));
+        }
+    }
     Ok(())
 }

@@ -6,6 +6,16 @@ pub const REVISION_ANNOTATION: &str = "apsides.dev/revision";
 /// Reserved label marking a managed `ConfigMap` as a handler output: required
 /// on every `handlerOutput` resource, rejected on every other resource.
 pub const HANDLER_OUTPUT_LABEL: &str = "apsides.dev/handler-output";
+/// Labels reserved for the compiler-declared resource variants of a middleware.
+pub const MIDDLEWARE_LABEL: &str = "apsides.dev/middleware";
+pub const MIDDLEWARE_VARIANT_LABEL: &str = "apsides.dev/variant";
+/// Maximum serialized trusted context passed to one middleware isolate.
+pub const MAX_MIDDLEWARE_CONTEXT_BYTES: usize = 64 * 1024;
+/// The platform-preprovisioned, exact-name durable state for one middleware.
+#[must_use]
+pub fn middleware_state_name(domain_id: &str, middleware_id: &str) -> String {
+    format!("apsides-workflow-{domain_id}-{middleware_id}")
+}
 /// The only supported handler trigger kind in this increment.
 pub const HANDLER_TRIGGER_INPUT_CHANGED: &str = "input-changed";
 /// A handler's declared timeout may not exceed 30 seconds.
@@ -108,6 +118,12 @@ pub struct Resource {
     /// the reserved [`HANDLER_OUTPUT_LABEL`]; every other resource must not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handler_output: bool,
+    /// A Deployment variant whose desired state is managed by middleware.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub middleware_owner: Option<String>,
+    /// A Service whose selector is controlled by middleware.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub middleware_selector_owner: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +217,37 @@ pub struct Handler {
     pub source: SourceLocation,
 }
 
+/// One finite, compiler-declared variant of a middleware's target.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MiddlewareVariant {
+    pub key: String,
+    pub resource: String,
+}
+
+/// A locked user-authored middleware and its finite runtime authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Middleware {
+    pub id: String,
+    /// The logical target is a template; only `variants` are managed resources.
+    pub target: Resource,
+    pub module: String,
+    pub export: String,
+    pub config: Value,
+    pub variants: Vec<MiddlewareVariant>,
+    pub egress: Vec<EgressHost>,
+    /// Explicit, reviewed fields middleware may override on its variants.
+    pub apply_fields: Vec<String>,
+    /// Managed Services whose selectors this middleware may inspect.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_reads: Vec<String>,
+    /// Declared Services whose selectors this middleware may control.
+    pub services: Vec<String>,
+    pub bundle_sha256: String,
+    pub source: SourceLocation,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuildInput {
@@ -227,6 +274,8 @@ pub struct Ir {
     pub reactions: Vec<Reaction>,
     pub handlers: Vec<Handler>,
     pub outputs: Vec<Output>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub middlewares: Vec<Middleware>,
     pub provenance: Provenance,
 }
 

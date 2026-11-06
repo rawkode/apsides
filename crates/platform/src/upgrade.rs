@@ -263,6 +263,7 @@ impl PlatformClient {
         self.persist_registry(registry, &next).await
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn publish_upgrade_activation(
         &self,
         registry: &Versioned<NamespaceRegistry>,
@@ -288,12 +289,23 @@ impl PlatformClient {
         {
             return Err(invalid("activation has unrelated UID or generation"));
         }
+        if current.value.binding == *old_binding
+            && current.value.middleware_state_uids != previous.middleware_state_uids
+        {
+            return Err(invalid(
+                "activation middleware pins differ from protected predecessor",
+            ));
+        }
+        let middleware_state_uids = self
+            .handoff_middleware_states(registry, transition, binding)
+            .await?;
         let next = ActivationState {
             schema_version: SCHEMA_VERSION.into(),
             binding: binding.clone(),
             status: ActivationStatus::Active,
             approved_claims: approved_claims(&registry.value, &stored)?,
             rollout_key_id: self.preprovisioned_key_id(&stored).await?,
+            middleware_state_uids,
         };
         crate::control_capacity::validate_activation(&stored, &next)?;
         let active = if current.value == next {

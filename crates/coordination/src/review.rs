@@ -262,6 +262,8 @@ pub struct ReviewMetadata {
     pub inputs: Vec<ReviewInput>,
     pub reactions: Vec<ReviewReaction>,
     pub handlers: Vec<ReviewHandler>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub middlewares: Vec<compiler_core::SurfaceMiddleware>,
     pub egress: Vec<ReviewEgress>,
     pub outputs: Vec<ReviewOutput>,
     pub runtime_permissions: Vec<ReviewCapability>,

@@ -47,6 +47,7 @@ export default defineConfig({
             { label: "Build and deploy", slug: "guides/build-and-deploy" },
             { label: "Custom resources", slug: "guides/custom-resources" },
             { label: "Event handlers", slug: "guides/event-handlers" },
+            { label: "Deployment middleware", slug: "guides/deployment-middleware" },
             { label: "Surface diff in CI", slug: "guides/surface-diff" },
           ],
         },

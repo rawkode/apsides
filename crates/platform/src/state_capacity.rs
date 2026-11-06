@@ -17,6 +17,14 @@ pub struct CapacityAdmission {
     pub domain_bytes: u64,
     pub activation_bytes: u64,
     pub inventory_bytes: u64,
+    /// Admitted bytes per middleware Secret; object count is frozen separately.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub middleware_bytes: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde skip predicate requires a reference
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl CapacityAdmission {
@@ -31,6 +39,7 @@ impl CapacityAdmission {
             domain_bytes: MAX_STATE_BYTES as u64,
             activation_bytes: MAX_STATE_BYTES as u64,
             inventory_bytes: MAX_STATE_BYTES as u64,
+            middleware_bytes: crate::MAX_MIDDLEWARE_STATE_BYTES as u64,
         }
     }
     /// Validate only the admission shape. The selected plan must independently
@@ -39,7 +48,8 @@ impl CapacityAdmission {
     /// Rejects unknown schemas, invalid profiles and out-of-range ceilings.
     pub fn validate(&self) -> Result<()> {
         self.profile.validate()?;
-        if self.schema_version != CAPACITY_SCHEMA
+        if self.middleware_bytes > crate::MAX_MIDDLEWARE_STATE_BYTES as u64
+            || self.schema_version != CAPACITY_SCHEMA
             || [
                 self.domain_bytes,
                 self.activation_bytes,

@@ -610,7 +610,7 @@ impl Drop for InFlightGuard {
     clippy::too_many_lines,
     reason = "validate -> parse/vet the URL -> reserve concurrency/budget -> resolve -> dial+request -> refund is one inherently sequential, hard-to-split pipeline; see the doc comment above for why each step exists"
 )]
-async fn fetch(
+pub(crate) async fn fetch(
     state: &Rc<RefCell<OpState>>,
     request: FetchRequestArgs,
     body: Vec<u8>,

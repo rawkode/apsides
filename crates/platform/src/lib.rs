@@ -8,6 +8,17 @@ mod capacity_resize;
 mod completion_envelope;
 mod control_capacity;
 #[cfg(feature = "deployer")]
+mod middleware_stage;
+mod middleware_state;
+mod middleware_store;
+#[cfg(test)]
+mod middleware_tests;
+pub use middleware_state::{
+    MAX_MIDDLEWARE_STATE_BYTES, MiddlewareApplied, MiddlewareSelector, MiddlewareState,
+    middleware_context_value, middleware_desired_revision, middleware_run_identity,
+    middleware_state_name,
+};
+#[cfg(feature = "deployer")]
 mod envelope_record;
 #[cfg(feature = "deployer")]
 mod envelope_writer;

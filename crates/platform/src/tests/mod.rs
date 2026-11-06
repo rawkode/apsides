@@ -27,6 +27,8 @@ mod capacity_topology;
 mod event_capacity;
 #[cfg(feature = "deployer")]
 mod executor_binding;
+#[cfg(feature = "deployer")]
+mod middleware_handoff_wire;
 
 const REGISTRY_UID: &str = "11111111-1111-4111-8111-111111111111";
 const GENERATION_A: &str = "gceirceircfardairceirceirce-1";
@@ -729,6 +731,7 @@ fn activation(plan: &CompiledPlan, policy: &PolicyState) -> TestResult<Activatio
             allow_create: true,
         }],
         rollout_key_id: None,
+        middleware_state_uids: std::collections::BTreeMap::new(),
     })
 }
 fn object(name: &str, value: &impl serde::Serialize, uid: &str, rv: &str) -> TestResult<Value> {

@@ -46,8 +46,12 @@ tasks: {
 	coordinationTest: {command: "cargo", args: ["test", "--locked", "-p", "coordination"]}
 	inventoryTest: {command: "cargo", args: ["test", "--locked", "-p", "inventory"]}
 	compilerCoreTest: {command: "cargo", args: ["test", "--locked", "-p", "compiler-core"]}
+	workflowTest: {command: "cargo", args: ["test", "--locked", "-p", "workflow"]}
+	engineTest: {command: "cargo", args: ["test", "--locked", "-p", "engine"]}
 	inventoryCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "inventory", "--all-targets", "--", "-D", "warnings"]}
 	compilerCoreCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "compiler-core", "--all-targets", "--", "-D", "warnings"]}
+	workflowCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "workflow", "--all-targets", "--", "-D", "warnings"]}
+	engineCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "engine", "--all-targets", "--", "-D", "warnings"]}
 	coordinationCheck: {command: "sh", args: ["-c", "cargo clippy --locked -p coordination --all-targets -- -D warnings && cargo check --locked -p coordination --no-default-features"]}
 	registryRuntimeCheck: {command: "cargo", args: ["check", "--locked", "-p", "platform", "--no-default-features"]}
 	containerTest: {command: "cargo", args: ["test", "--locked", "-p", "container"]}
@@ -163,6 +167,10 @@ tasks: {
 		command: "deno"
 		env: {CI: "1"}
 		args: ["task", "--filter", "@apsides/kubernetes", "test"]
+	}
+	blueGreenExampleTest: {
+		command: "deno"
+		args: ["test", "--no-lock", "--no-npm", "--no-remote", "--config", "examples/blue-green/deno.json", "examples/blue-green/blue-green.test.ts"]
 	}
 	docsInstall: {command: "deno", args: ["task", "--cwd", "docs", "install"], env: {CI: "1"}}
 	docsContent: {command: "deno", args: ["task", "--cwd", "docs", "prepare:content"]}

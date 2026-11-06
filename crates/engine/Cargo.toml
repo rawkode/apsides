@@ -25,6 +25,9 @@ deno_core = "=0.412.0"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+compiler-core = { path = "../compiler-core" }
+workflow = { path = "../workflow" }
+sha2 = "0.10"
 # `ensure_platform_initialized` installs this as V8's entropy source
 # (`v8::V8::set_entropy_source`), so `Math.random`/the internal
 # string-hash seed/the platform RNG never fall back to a time-based seed

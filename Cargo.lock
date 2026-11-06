@@ -506,6 +506,7 @@ dependencies = [
  "tempfile",
  "test-cluster",
  "tokio",
+ "workflow",
 ]
 
 [[package]]
@@ -1101,6 +1102,7 @@ name = "engine"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "compiler-core",
  "deno_core",
  "engine",
  "getrandom 0.3.4",
@@ -1114,10 +1116,12 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tokio-rustls",
  "webpki-roots",
+ "workflow",
 ]
 
 [[package]]
@@ -2668,6 +2672,7 @@ dependencies = [
  "time",
  "tokio",
  "tower",
+ "workflow",
 ]
 
 [[package]]
@@ -2953,6 +2958,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
+ "workflow",
 ]
 
 [[package]]
@@ -4480,6 +4486,18 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "workflow"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "compiler-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
 
 [[package]]
 name = "writeable"

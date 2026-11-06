@@ -180,6 +180,21 @@ fn control_state(plan: &TransitionPlan, requests: &mut Requests) -> Result<()> {
         )?),
     );
     let namespace = &domain.control_namespace;
+    for middleware in &plan.request.next.compiled.ir.middlewares {
+        let name = compiler_core::middleware_state_name(&domain.id, &middleware.id);
+        for verb in ["get", "update"] {
+            requests.add(Some(namespace), "", "secrets", verb, Some(&name));
+        }
+        // Only new middleware may create state; topology validation prevents adoption.
+        if plan
+            .request
+            .previous
+            .as_ref()
+            .is_none_or(|previous| previous.inventory.middleware_topology_digest.is_none())
+        {
+            requests.stage(namespace, "", "secrets", &name);
+        }
+    }
     // The issued executor rechecks its protected approval during reservation
     // and selected lifecycle operations; bootstrap discovery is separate.
     for name in [

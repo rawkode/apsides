@@ -22,6 +22,8 @@ pub struct WriterCheckpoint {
     pub controller_deployment_uid: String,
     pub activation_uid: String,
     pub inventory_uid: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub middleware_state_uids: BTreeMap<String, String>,
     pub retirement_identity_uids: BTreeMap<String, String>,
 }
 
@@ -63,6 +65,14 @@ impl WriterCheckpoint {
             return Err(invalid(
                 "writer checkpoint exceeds its bounded identity budget",
             ));
+        }
+        if self.middleware_state_uids.len() > 16
+            || self
+                .middleware_state_uids
+                .iter()
+                .any(|(id, uid)| !crate::valid_namespace(id) || !valid_uid(uid) || uid.len() > 128)
+        {
+            return Err(invalid("writer middleware state pins invalid"));
         }
         deploy::validate_allocation(allocation)?;
         let binding = &self.runtime_binding;
@@ -364,6 +374,18 @@ fn project_stored(
             "v1/ConfigMap/{control}/apsides-inventory-{}",
             binding.domain_id
         ))?,
+        middleware_state_uids: stored
+            .inputs
+            .middleware_ids
+            .iter()
+            .map(|id| {
+                let name = compiler_core::middleware_state_name(&binding.domain_id, id);
+                Ok((
+                    id.clone(),
+                    required_uid(&format!("v1/Secret/{control}/{name}"))?,
+                ))
+            })
+            .collect::<Result<_>>()?,
         runtime_binding: binding,
         request_drain_qualification: qualification,
         proxy_identity: proxy,

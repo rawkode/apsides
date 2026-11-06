@@ -15,6 +15,7 @@ members = [
     "crates/runtime",
     "crates/test-cluster",
     "crates/test-sigstore",
+    "crates/workflow",
 ]
 
 [workspace.package]

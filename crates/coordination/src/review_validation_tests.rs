@@ -33,6 +33,26 @@ fn custom_resource_risk_requires_explicit_ceiling_acceptance() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn middleware_routing_risks_require_exact_explicit_acceptance() -> Result<()> {
+    for risk in [
+        "middleware-uncontrolled-routing",
+        "middleware-external-selector-writers",
+    ] {
+        let mut value = metadata()?;
+        value.enforcement.indirect_risks = vec![risk.into()];
+        assert!(value.validate().is_err());
+        value.enforcement.runtime_ceiling.accepted_indirect_risks = vec![risk.into()];
+        value.validate()?;
+    }
+    let mut value = metadata()?;
+    value.enforcement.indirect_risks = vec!["middleware-unknown-routing".into()];
+    value.enforcement.runtime_ceiling.accepted_indirect_risks =
+        value.enforcement.indirect_risks.clone();
+    assert!(value.validate().is_err());
+    Ok(())
+}
+
 fn metadata() -> Result<ReviewMetadata> {
     let claim_scope = ClaimScope {
         registry_uid: "11111111-1111-4111-8111-111111111111".into(),
@@ -55,7 +75,7 @@ fn metadata() -> Result<ReviewMetadata> {
     Ok(ReviewMetadata {
         schema_version:REVIEW_METADATA_SCHEMA.into(),scope:ReviewScope {claim_scope,domain_id:"example".into(),transition_id:names.transition_id,sequence:1},
         surface_digest:format!("sha256:{}", "0".repeat(64)),
-        resources:vec![],inputs:vec![],reactions:vec![],handlers:vec![],egress:vec![],outputs:vec![],runtime_permissions:vec![],cleanup_permissions:vec![],
+        resources:vec![],inputs:vec![],reactions:vec![],handlers:vec![],middlewares:vec![],egress:vec![],outputs:vec![],runtime_permissions:vec![],cleanup_permissions:vec![],
         deployment_permissions:ReviewDeploymentPermissions {required_resources:vec![],creation_targets:vec![],role_delegation:vec![],
             scope:ReviewDeploymentScope::IssuedDeployerOnly,authorization:ReviewAuthorization::RequiredAccessOnly,
             limitations:vec![ReviewDeploymentLimitation::CreateNamesRequireAdmission,ReviewDeploymentLimitation::GeneratedNamesRequireBroadAccess,
@@ -514,6 +534,75 @@ fn review_handler_and_egress_links_are_not_inferred() -> Result<()> {
         namespace: "workload".into(),
     });
     assert!(invalid.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn middleware_review_preserves_and_validates_explicit_authority() -> Result<()> {
+    let mut value = metadata()?;
+    let mut variant = resource("api-green");
+    variant.api_version = "apps/v1".into();
+    variant.kind = "Deployment".into();
+    variant.identity.api_group = "apps".into();
+    variant.identity.resource = "deployments".into();
+    variant.apply_fields = vec!["/spec/replicas".into()];
+    let mut service = resource("frontend");
+    service.kind = "Service".into();
+    service.identity.resource = "services".into();
+    service.apply_fields = vec!["/spec/selector".into()];
+    value.resources = vec![service, variant];
+    let surface_resource = |id: &str, kind: &str, version: &str| compiler_core::SurfaceResource {
+        id: id.into(),
+        api_version: version.into(),
+        kind: kind.into(),
+        namespace: "workload".into(),
+        name: id.into(),
+        deletion_policy: compiler_core::DeletionPolicy::Orphan,
+        force: false,
+    };
+    value.middlewares = vec![compiler_core::SurfaceMiddleware {
+        id: "rollout".into(),
+        target: surface_resource("api", "Deployment", "apps/v1"),
+        variants: vec![compiler_core::SurfaceMiddlewareVariant {
+            key: "green".into(),
+            resource: surface_resource("api-green", "Deployment", "apps/v1"),
+            selector: serde_json::json!({"matchLabels":{"apsides.dev/middleware":"rollout","apsides.dev/variant":"green"}}),
+        }],
+        services: vec![compiler_core::SurfaceMiddlewareService {
+            resource: surface_resource("frontend", "Service", "v1"),
+            fields: vec!["/spec/selector".into()],
+        }],
+        service_reads: vec![surface_resource("frontend", "Service", "v1")],
+        apply_fields: vec!["spec.replicas".into()],
+        apply_effect_fields: vec![
+            "/spec/replicas".into(),
+            "/spec/template/metadata/annotations/apsides.dev~1revision".into(),
+        ],
+        egress: vec![compiler_core::SurfaceMiddlewareEgress {
+            host: "metrics.example.com".into(),
+            port: 443,
+        }],
+    }];
+    value.validate()?;
+    let bytes =
+        compiler_core::canonical_bytes(&value).map_err(|_| Error::Invalid("test encoding"))?;
+    let decoded: ReviewMetadata =
+        serde_json::from_slice(&bytes).map_err(|_| Error::Invalid("test decoding"))?;
+    assert_eq!(decoded, value);
+    for mutation in 0..7 {
+        let mut invalid = value.clone();
+        let row = &mut invalid.middlewares[0];
+        match mutation {
+            0 => row.variants[0].resource.id = "unclaimed".into(),
+            1 => row.variants[0].selector["matchLabels"]["apsides.dev/middleware"] = "other".into(),
+            2 => row.services[0].fields.push("/spec/ports".into()),
+            3 => row.apply_fields.push("spec.template".into()),
+            4 => row.egress[0].host = "localhost".into(),
+            5 => row.apply_effect_fields.clear(),
+            _ => row.services.push(row.services[0].clone()),
+        }
+        assert!(invalid.validate().is_err(), "mutation {mutation}");
+    }
     Ok(())
 }
 

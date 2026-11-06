@@ -29,6 +29,14 @@ pub enum PolicyRule {
     KubernetesChanged,
     #[serde(rename = "handlers.added")]
     HandlersAdded,
+    #[serde(rename = "middlewares.added")]
+    MiddlewaresAdded,
+    /// Conservative gate for every release containing custom middleware.
+    #[serde(rename = "middlewares.present")]
+    MiddlewaresPresent,
+    /// Declaration/authority changes only; private code/config are not projected.
+    #[serde(rename = "middlewares.changed")]
+    MiddlewaresChanged,
     #[serde(rename = "resources.removed")]
     ResourcesRemoved,
     #[serde(rename = "risks.added")]
@@ -48,6 +56,9 @@ impl PolicyRule {
             Self::ImagesUnpinned => "images.unpinned",
             Self::KubernetesChanged => "kubernetes.changed",
             Self::HandlersAdded => "handlers.added",
+            Self::MiddlewaresAdded => "middlewares.added",
+            Self::MiddlewaresPresent => "middlewares.present",
+            Self::MiddlewaresChanged => "middlewares.changed",
             Self::ResourcesRemoved => "resources.removed",
             Self::RisksAdded => "risks.added",
         }
@@ -93,8 +104,25 @@ fn widens_permissions(change: &PermissionChange) -> bool {
 /// Whether `rule` matches a change present in `diff`.
 fn matches(rule: PolicyRule, diff: &SurfaceDiff) -> bool {
     match rule {
-        PolicyRule::EgressAdded => !diff.egress.added.is_empty(),
+        PolicyRule::EgressAdded => {
+            !diff.egress.added.is_empty()
+                || diff
+                    .middlewares
+                    .added
+                    .iter()
+                    .any(|row| !row.egress.is_empty())
+                || diff.middlewares.changed.iter().any(|change| {
+                    change
+                        .head
+                        .egress
+                        .iter()
+                        .any(|row| !change.base.egress.contains(row))
+                })
+        }
         PolicyRule::HandlersAdded => !diff.handlers.added.is_empty(),
+        PolicyRule::MiddlewaresAdded => !diff.middlewares.added.is_empty(),
+        PolicyRule::MiddlewaresPresent => diff.middlewares.present,
+        PolicyRule::MiddlewaresChanged => !diff.middlewares.changed.is_empty(),
         PolicyRule::SecretsReadAdded => !diff.secrets_read.added.is_empty(),
         PolicyRule::PermissionsAdded => {
             !diff.permissions.added.is_empty()

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { fixtureInputData } from "../../kubernetes/src/model.ts";
+import type { MiddlewareDraft } from "../../kubernetes/src/model.ts";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Source = { file: string; line: number; column: number };
@@ -21,6 +22,7 @@ type Handler = {
   source: Source;
 };
 type Output = { id: string; name: string; namespace: string };
+type Middleware = { id: string; target: Resource; variants: { key: string; resource: string }[]; module: string; export: string; bundleSha256: string; source: Source };
 export type ProductionIr = {
   schemaVersion: string;
   testOnly: boolean;
@@ -30,6 +32,8 @@ export type ProductionIr = {
   reactions: Reaction[];
   handlers: Handler[];
   outputs: Output[];
+  middlewares?: Middleware[];
+  middlewareDrafts?: MiddlewareDraft[];
   provenance: { compiler: string; inputs: { path: string; sha256: string }[] };
 };
 
@@ -60,7 +64,7 @@ export const buildFixtureOutputs = (ir: ProductionIr) => {
   const fixtureDigest = digest(canonicalString(fixtureIr));
   if (productionDigest === fixtureDigest) throw new Error("fixture IR must have an identity distinct from production IR");
   const changes = diff(ir, fixtureIr);
-  const allowed = /^\/resources\/\d+\/desired\/spec\/template\/spec\/containers\/\d+\/(image|imagePullPolicy)$/;
+  const allowed = /^\/(?:resources\/\d+|middlewares\/\d+\/target)\/desired\/spec\/template\/spec\/containers\/\d+\/(image|imagePullPolicy)$/;
   for (const change of changes) {
     if (change.path !== "/testOnly" && !allowed.test(change.path)) throw new Error(`fixture overlay changes unsupported field ${change.path}`);
   }
@@ -89,6 +93,7 @@ export const buildFixtureOutputs = (ir: ProductionIr) => {
 const validateProductionIrShape = (ir: ProductionIr): void => {
   if (!plain(ir) || ir.schemaVersion !== "apsides.dev/ir/v2" || ir.testOnly !== false) throw new Error("source must emit production Apsides IR with testOnly false");
   if (!Array.isArray(ir.resources) || !Array.isArray(ir.inputs) || !Array.isArray(ir.reactions) || !Array.isArray(ir.handlers) || !Array.isArray(ir.outputs) || !plain(ir.provenance)) throw new Error("source emitted malformed Apsides IR arrays or provenance");
+  if (ir.middlewares !== undefined && !Array.isArray(ir.middlewares)) throw new Error("source emitted malformed middleware catalog");
   const inputIds = new Set<string>();
   for (const input of ir.inputs) {
     if (!plain(input) || typeof input.id !== "string" || inputIds.has(input.id)) throw new Error("source emitted invalid or duplicate input identity");
@@ -111,8 +116,7 @@ const completeFixtures = (ir: ProductionIr): FixtureBundle => {
 
 const materialize = (ir: ProductionIr, fixtures: FixtureBundle): ProductionIr => {
   const substitutions = new Map(fixtures.workloadSubstitutions.map(item => [item.targetResourceId, item]));
-  const resources = ir.resources.map(resource => {
-    const substitution = substitutions.get(resource.id);
+  const substitute = (resource: Resource, substitution: WorkloadFixture | undefined): Resource => {
     if (!substitution) return resource;
     const desired = structuredClone(resource.desired);
     const containers = deploymentContainers({ ...resource, desired });
@@ -124,8 +128,15 @@ const materialize = (ir: ProductionIr, fixtures: FixtureBundle): ProductionIr =>
       container.imagePullPolicy = "Never";
     }
     return { ...resource, desired };
+  };
+  const resources = ir.resources.map(resource => substitute(resource, substitutions.get(resource.id)));
+  const middlewares = ir.middlewares?.map(middleware => {
+    const firstVariant = middleware.variants[0];
+    const substitution = firstVariant && substitutions.get(firstVariant.resource);
+    if (!substitution) throw new Error(`middleware ${middleware.id} has no physical fixture variant`);
+    return { ...middleware, target: substitute(middleware.target, substitution) };
   });
-  return canonical({ ...ir, testOnly: true, resources }) as ProductionIr;
+  return canonical({ ...ir, testOnly: true, resources, ...(middlewares === undefined ? {} : { middlewares }) }) as unknown as ProductionIr;
 };
 
 const fixtureCatalogue = (image: string) => {

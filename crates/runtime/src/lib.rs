@@ -11,11 +11,13 @@
 
 mod handlers;
 mod kube_connector;
+mod middleware;
+mod middleware_driver;
 mod production;
 mod startup;
 
 pub use production::{ApiAccess, ProductionConfig};
-pub use startup::start;
+pub use startup::{start, start_with_middleware};
 
 use std::io::Write as _;
 use std::{
@@ -191,11 +193,12 @@ pub(crate) async fn run_locked(
     plan: &CompiledPlan,
     prepared: startup::PreparedStartup,
     handlers: &'static [(&'static str, &'static str)],
+    middlewares: &'static [(&'static str, &'static str)],
     lockdown: LockdownState,
 ) -> Result<(), RuntimeError> {
     match prepared {
         startup::PreparedStartup::Production { config, files } => {
-            production::run_production(plan, config, *files, handlers, lockdown).await
+            production::run_production(plan, config, *files, handlers, middlewares, lockdown).await
         }
         startup::PreparedStartup::Fixture {
             config,
@@ -260,6 +263,35 @@ pub(crate) fn verify_embedded_handlers(
     if seen.len() != plan.ir.handlers.len() {
         return Err(RuntimeError::Plan(
             "embedded handler bundles do not match the validated IR's declared handlers".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_embedded_middlewares(
+    declared: &[compiler_core::Middleware],
+    embedded: &[(&'static str, &'static str)],
+) -> Result<(), RuntimeError> {
+    let mut seen = BTreeSet::new();
+    for (id, source) in embedded {
+        if !seen.insert(*id) {
+            return Err(RuntimeError::Plan(
+                "duplicate embedded middleware bundle".into(),
+            ));
+        }
+        let middleware = declared
+            .iter()
+            .find(|middleware| middleware.id == *id)
+            .ok_or_else(|| RuntimeError::Plan("undeclared embedded middleware bundle".into()))?;
+        if format!("{:x}", Sha256::digest(source.as_bytes())) != middleware.bundle_sha256 {
+            return Err(RuntimeError::Plan(
+                "embedded middleware bundle digest mismatch".into(),
+            ));
+        }
+    }
+    if seen.len() != declared.len() {
+        return Err(RuntimeError::Plan(
+            "missing embedded middleware bundle".into(),
         ));
     }
     Ok(())
@@ -413,6 +445,11 @@ pub async fn reconcile_once<C: RuntimeClient>(
     key: Option<&FixtureRolloutKey>,
     client: &C,
 ) -> Result<RunReport, RuntimeError> {
+    if !plan.ir.middlewares.is_empty() {
+        return Err(RuntimeError::Plan(
+            "middleware execution is not yet available in fixture mode".into(),
+        ));
+    }
     let mut applied = Vec::new();
     let mut blocked = Vec::new();
     let mut successfully_applied = BTreeSet::new();
@@ -1287,6 +1324,8 @@ mod tests {
                 column: 1,
             },
             handler_output: false,
+            middleware_owner: None,
+            middleware_selector_owner: None,
         }
     }
 

@@ -95,6 +95,7 @@ pub fn project_review_metadata(plan: &TransitionPlan) -> Result<ReviewMetadata> 
         inputs: catalogs.inputs,
         reactions: catalogs.reactions,
         handlers,
+        middlewares: surface.middlewares,
         egress,
         outputs,
         compatibility: permissions::compatibility(

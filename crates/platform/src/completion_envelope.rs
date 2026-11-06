@@ -87,6 +87,11 @@ pub(crate) fn calculate(
         domain_bytes: before.max(committed) as u64,
         activation_bytes: activation_bytes as u64,
         inventory_bytes: inventory_bytes as u64,
+        middleware_bytes: if plan.request.next.compiled.ir.middlewares.is_empty() {
+            0
+        } else {
+            crate::MAX_MIDDLEWARE_STATE_BYTES as u64
+        },
     };
     admission.validate()?;
     Ok(admission)
@@ -103,6 +108,7 @@ pub(crate) fn validate_selected(registry: &NamespaceRegistry, plan: &TransitionP
     if required.domain_bytes > stored.capacity.domain_bytes
         || required.activation_bytes > stored.capacity.activation_bytes
         || required.inventory_bytes > stored.capacity.inventory_bytes
+        || required.middleware_bytes > stored.capacity.middleware_bytes
     {
         return Err(invalid(
             "admitted capacity does not cover remaining lifecycle obligations",

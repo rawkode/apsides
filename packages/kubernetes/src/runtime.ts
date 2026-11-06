@@ -1,4 +1,5 @@
 import * as model from "./model.ts";
+import type { DeploymentResource, Middleware } from "./middleware.ts";
 
 declare const elementBrand: unique symbol;
 declare const projectionBrand: unique symbol;
@@ -26,9 +27,13 @@ type LifecycleProps = { readonly deletionPolicy?: "orphan" | "delete"; readonly 
 export type ControllerProps = Omit<model.DomainOptions, "provenance"> & { readonly children?: ApsidesNode };
 export type ConfigMapProps = model.ConfigMapDefinition & LifecycleProps & { readonly ref?: ResourceRef<"ConfigMap"> };
 export type ServiceProps = model.ServiceDefinition & LifecycleProps & { readonly ref?: ResourceRef<"Service"> };
-export type DeploymentProps = model.DeploymentDefinition & LifecycleProps & {
+export type DeploymentProps<Config = never> = model.DeploymentDefinition & LifecycleProps & {
   readonly ref?: ResourceRef<"Deployment">;
   readonly rolloutOn?: readonly DataProjection[];
+  readonly middleware?: {
+    readonly handler: Middleware<DeploymentResource, Config>;
+    readonly config: NoInfer<Config>;
+  };
 };
 export type NamespacedResourceProps<Spec> = model.NamespacedResourceDefinition<Spec> & LifecycleProps;
 export type NamespacedResourceComponent<Spec> = Component<NamespacedResourceProps<Spec>>;
@@ -62,7 +67,7 @@ const builtin = (): never => { throw new Error("Apsides components must be rende
 export const Controller = (_props: ControllerProps): ApsidesElement => { return builtin(); };
 export const ConfigMap = (_props: ConfigMapProps): ApsidesElement => { return builtin(); };
 export const Service = (_props: ServiceProps): ApsidesElement => { return builtin(); };
-export const Deployment = (_props: DeploymentProps): ApsidesElement => { return builtin(); };
+export const Deployment = <Config,>(_props: DeploymentProps<Config>): ApsidesElement => { return builtin(); };
 /** A Brigade-style event handler element; see {@link HandlerProps}. */
 export const On = (_props: HandlerProps): ApsidesElement => { return builtin(); };
 export const Fragment = Symbol("Apsides.Fragment");
@@ -95,6 +100,7 @@ interface RenderState {
   readonly refs: ReferenceState[];
   readonly rollouts: { target: model.ManagedResource<model.Deployment>; inputs: readonly unknown[]; source: model.SourceLocation }[];
   readonly handlers: { props: HandlerProps; source: model.SourceLocation }[];
+  readonly middlewares: { target: model.ManagedResource<model.Deployment>; props: Record<string, unknown>; source: model.SourceLocation }[];
 }
 interface Frame { readonly state: RenderState; readonly source: model.SourceLocation }
 let frame: Frame | undefined;
@@ -230,7 +236,7 @@ export const renderTree = (root: unknown, provenance: model.DomainOptions["prove
         const { children, ...options } = props;
         if ("provenance" in options) throw new Error("Controller provenance is compiler-owned");
         const domain = model.defineDomain({ ...options, provenance } as model.DomainOptions);
-        state = { domain, namespace: (options as unknown as ControllerProps).namespace, refs: [], rollouts: [], handlers: [] };
+        state = { domain, namespace: (options as unknown as ControllerProps).namespace, refs: [], rollouts: [], handlers: [], middlewares: [] };
         visit(children, state, source, depth + 1);
         return;
       }
@@ -247,7 +253,8 @@ export const renderTree = (root: unknown, provenance: model.DomainOptions["prove
       if (type === ConfigMap || type === Service || type === Deployment) {
         if (!current) throw new Error("resources require Controller");
         if (!source) throw new Error("resource JSX requires compiler source information");
-        const { ref, deletionPolicy, force, rolloutOn, ...definition } = props;
+        const { ref, deletionPolicy, force, rolloutOn, middleware, ...definition } = props;
+        if (middleware !== undefined && type !== Deployment) throw new Error("middleware is supported only on Deployment");
         const options = { source, ...(deletionPolicy === undefined ? {} : { deletionPolicy }), ...(force === undefined ? {} : { force }) } as model.ManageOptions;
         if (type !== Deployment && rolloutOn !== undefined) throw new Error("rolloutOn is supported only on Deployment");
         const desired = snapshotNativeData(definition);
@@ -255,6 +262,10 @@ export const renderTree = (root: unknown, provenance: model.DomainOptions["prove
         const resource = type === ConfigMap ? new model.ConfigMap(desired as model.ConfigMapDefinition) : type === Service ? new model.Service(desired as model.ServiceDefinition) : new model.Deployment(desired as model.DeploymentDefinition);
         const managed = current.domain.manage(resource, options);
         bindReference(ref, current, managed, kind);
+        if (middleware !== undefined) {
+          if (rolloutOn !== undefined) throw new Error("middleware and rolloutOn cannot both own a Deployment");
+          current.middlewares.push({ target: managed as model.ManagedResource<model.Deployment>, props: record(middleware, "middleware"), source });
+        }
         if (rolloutOn !== undefined) {
           if (!Array.isArray(rolloutOn) || rolloutOn.length === 0) throw new Error("rolloutOn requires a non-empty array of opaque data projections");
           const inputs: unknown[] = [];
@@ -299,8 +310,53 @@ export const renderTree = (root: unknown, provenance: model.DomainOptions["prove
     }
   }
   for (const handler of completed.handlers) declareHandlerFromProps(completed, handler.props, handler.source);
-  return completed.domain.toIR();
+  const ir = completed.domain.toIR();
+  if (!completed.middlewares.length) return ir;
+  const drafts: model.MiddlewareDraft[] = completed.middlewares.map(item => {
+    if (Object.keys(item.props).length !== 2 || !Object.hasOwn(item.props, "handler") || !Object.hasOwn(item.props, "config")) throw new Error("middleware requires exactly handler and config");
+    const handler = record(item.props.handler, "middleware.handler");
+    if (Object.keys(handler).length !== 1 || !Object.hasOwn(handler, "$middleware")) throw new Error("middleware.handler must be a directly imported function resolved by the source compiler");
+    const references = snapshotNativeData(handler.$middleware) as readonly model.MiddlewareSourceReference[];
+    if (!Array.isArray(references)) throw new Error("middleware handler requires compiler-resolved JSX sites");
+    const matches = references.filter(reference => reference.site.file === item.source.file && reference.site.line === item.source.line && reference.site.column === item.source.column);
+    if (matches.length !== 1) throw new Error("middleware handler reference does not match its compiled JSX site");
+    const reference = matches[0]!;
+    return { target: item.target.id, reference, config: serializeMiddlewareConfig(item.props.config, completed) };
+  });
+  // This draft field is consumed and removed by the trusted source compiler.
+  // Native validation rejects it if a caller attempts to bypass lowering.
+  return Object.freeze({ ...ir, middlewareDrafts: drafts });
 };
+
+function serializeMiddlewareConfig(value: unknown, owner: RenderState, seen = new Set<object>()): model.MiddlewareConfigValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error("middleware config numbers must be finite");
+    if (Number.isSafeInteger(value) && !Object.is(value, -0)) return value;
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setFloat64(0, value, false);
+    return { $number: Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("") };
+  }
+  if (!value || typeof value !== "object") throw new Error("middleware config must be serializable data and managed resource references");
+  const reference = references.get(value);
+  if (reference) {
+    if (reference.owner !== owner || !reference.managed) throw new Error("middleware config requires a bound resource reference from this Controller");
+    return { $resource: reference.managed.id };
+  }
+  if (projections.has(value) || handlerOutputs.has(value) || elements.has(value)) throw new Error("middleware config cannot contain observed data projections or JSX values");
+  if (seen.has(value)) throw new Error("middleware config cannot contain cycles");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return Array.from({ length: value.length }, (_, index) => {
+      const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+      if (!descriptor || !("value" in descriptor)) throw new Error("middleware config arrays require data entries");
+      return serializeMiddlewareConfig(descriptor.value, owner, seen);
+    });
+    const data = record(value, "middleware config");
+    if (Object.hasOwn(data, "$resource") || Object.hasOwn(data, "$number")) throw new Error("middleware config cannot forge reserved resource or numeric markers");
+    return Object.fromEntries(Object.keys(data).map(key => [key, serializeMiddlewareConfig(data[key], owner, seen)]));
+  } finally { seen.delete(value); }
+}
 
 type Watchable = model.ManagedResource<model.ConfigMap> | model.ObservedInput | model.HandlerOutputInput;
 

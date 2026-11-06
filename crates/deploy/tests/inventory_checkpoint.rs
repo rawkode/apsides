@@ -39,6 +39,7 @@ fn resource(name: &str) -> TrackedResource {
 fn snapshot() -> InventorySnapshot {
     InventorySnapshot {
         schema_version: INVENTORY_SCHEMA.into(),
+        middleware_topology_digest: None,
         generation: "gceirceircfardairceirceirce-1".into(),
         resources: vec![resource("alpha")],
     }

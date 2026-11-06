@@ -66,8 +66,17 @@ pub fn start(
     ir_json: &'static str,
     handlers: &'static [(&'static str, &'static str)],
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    start_inner(ir_json, handlers, &[])
+}
+
+fn start_inner(
+    ir_json: &'static str,
+    handlers: &'static [(&'static str, &'static str)],
+    middlewares: &'static [(&'static str, &'static str)],
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let plan = parse_and_validate(ir_json)?;
     verify_embedded_handlers(&plan, handlers)?;
+    crate::verify_embedded_middlewares(&plan.ir.middlewares, middlewares)?;
 
     let path = env::var(CONFIG_PATH_ENV)
         .map_err(|_| RuntimeError::Configuration(format!("{CONFIG_PATH_ENV} is required")))?;
@@ -148,8 +157,20 @@ pub fn start(
         .map_err(|error| {
             RuntimeError::Configuration(format!("failed to build the tokio runtime: {error}"))
         })?;
-    rt.block_on(run_locked(&plan, prepared, handlers, lockdown))?;
+    rt.block_on(run_locked(&plan, prepared, handlers, middlewares, lockdown))?;
     Ok(())
+}
+
+/// Start a controller containing locked middleware bundles.
+///
+/// # Errors
+/// Rejects invalid IR, mismatched bundles, and unsupported execution.
+pub fn start_with_middleware(
+    ir_json: &'static str,
+    handlers: &'static [(&'static str, &'static str)],
+    middlewares: &'static [(&'static str, &'static str)],
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    start_inner(ir_json, handlers, middlewares)
 }
 
 /// `engine::LockdownOutcome::NotEnforced` is only ever reachable here when

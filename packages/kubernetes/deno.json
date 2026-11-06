@@ -5,7 +5,8 @@
     ".": "./src/index.ts",
     "./jsx-runtime": "./src/jsx-runtime.ts",
     "./jsx-dev-runtime": "./src/jsx-dev-runtime.ts",
-    "./handler": "./src/handler.ts"
+    "./handler": "./src/handler.ts",
+    "./middleware": "./src/middleware.ts"
   },
   "compilerOptions": {
     "jsx": "react-jsxdev",

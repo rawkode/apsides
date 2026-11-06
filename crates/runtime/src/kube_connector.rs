@@ -374,6 +374,9 @@ mod tests {
 
     #[test]
     fn kube_client_performs_a_request_through_the_hickory_connector_after_lockdown() -> TestResult {
+        // Install the same process-wide provider as production before the
+        // HTTPS fixture can race another runtime test to initialize Rustls.
+        crate::install_rustls_provider().map_err(|error| error.to_string())?;
         // Both fixture servers start their own background thread now,
         // before this test's own thread applies Landlock below -- neither
         // needs filesystem access again afterward (the DNS stub above does

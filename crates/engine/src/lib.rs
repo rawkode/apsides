@@ -40,6 +40,7 @@
 //! [`begin_invocation`], never after.
 
 mod lockdown;
+mod middleware;
 mod net;
 mod ops;
 #[cfg(feature = "test-util")]
@@ -48,6 +49,11 @@ mod v8_alloc;
 
 pub use lockdown::{
     LockdownError, LockdownOutcome, apply_deny_all_or_fail_closed, count_process_threads,
+};
+pub use middleware::{
+    MiddlewareCommand, MiddlewareContext, MiddlewareEffect, MiddlewareError, MiddlewareInvocation,
+    MiddlewareOrigin, MiddlewareOutcome, MiddlewareProgress, MiddlewareSuccess, MiddlewareVariant,
+    fetch_middleware_checked, invoke_middleware_with_watchdog,
 };
 pub use net::{EgressResolver, ResolveError, resolver_config_from_resolv_conf};
 /// Mirrored by `compiler_core::HANDLER_FETCH_REQUEST_BODY_BYTES` for the
@@ -338,6 +344,7 @@ const BOOTSTRAP_GUARD_SCRIPT: &str = r#""use strict";
   const opFetch = globalThis.Deno.core.ops.op_apsides_fetch;
   const opOutputWrite = globalThis.Deno.core.ops.op_apsides_output_write;
   const opLog = globalThis.Deno.core.ops.op_apsides_log;
+  const isMiddleware = typeof globalThis.Deno.core.ops.op_middleware_step === "function";
 
   // Avoids `value instanceof NativeUint8Array`, which consults
   // `NativeUint8Array[Symbol.hasInstance]` -- itself an ordinary,
@@ -449,7 +456,7 @@ const BOOTSTRAP_GUARD_SCRIPT: &str = r#""use strict";
     );
   }
 
-  const apsides = Object.freeze({
+  const apsides = isMiddleware ? Object.freeze({}) : Object.freeze({
     fetch: async (url, options) => {
       const opts = options || {};
       const method = opts.method || "GET";
@@ -1114,6 +1121,7 @@ fn prepare_isolate(
     handler_id: String,
     invocation_id: String,
     log_writer: Arc<dyn LogWriter>,
+    middleware_state: Option<middleware::MiddlewareOpState>,
 ) -> Result<PreparedIsolate, EngineError> {
     ensure_platform_initialized();
     // See the doc comment above: entered for the rest of this function,
@@ -1146,24 +1154,37 @@ fn prepare_isolate(
     // cost of one copy per invocation.
     let module_loader = StaticModuleLoader::with(specifier.clone(), bundle.to_owned());
 
+    let mut extensions = vec![ops::apsides_ops::init(
+        egress,
+        outputs,
+        sink,
+        resolver,
+        fetch_budget,
+        ops::InvocationIds {
+            handler_id,
+            invocation_id,
+        },
+        log_writer,
+    )];
+    let is_middleware = middleware_state.is_some();
+    if let Some(state) = middleware_state {
+        extensions.push(middleware::middleware_ops::init(state));
+    }
     let mut runtime = JsRuntime::new(RuntimeOptions {
         module_loader: Some(Rc::new(module_loader)),
-        extensions: vec![ops::apsides_ops::init(
-            egress,
-            outputs,
-            sink,
-            resolver,
-            fetch_budget,
-            ops::InvocationIds {
-                handler_id,
-                invocation_id,
-            },
-            log_writer,
-        )],
+        extensions,
         create_params: Some(create_params),
         ..Default::default()
     });
 
+    if is_middleware {
+        runtime
+            .execute_script(
+                "ext:apsides-engine/middleware_bootstrap.js",
+                middleware::BOOTSTRAP_SCRIPT,
+            )
+            .map_err(EngineError::Bootstrap)?;
+    }
     runtime
         .execute_script(
             "ext:apsides-engine/bootstrap_guard.js",
@@ -1441,6 +1462,7 @@ fn begin_invocation<'a>(
     handle: &tokio::runtime::Handle,
     invocation: HandlerInvocation<'a>,
     usage: &Arc<AtomicUsize>,
+    middleware_state: Option<middleware::MiddlewareOpState>,
 ) -> Result<BegunInvocation<'a>, InvokeError> {
     let egress = invocation.egress.normalized()?;
     validate_fixture_acknowledgement(&egress)?;
@@ -1465,6 +1487,7 @@ fn begin_invocation<'a>(
         invocation.handler_id.to_owned(),
         invocation.invocation_id.to_owned(),
         invocation.log_writer,
+        middleware_state,
     )?;
 
     // Captured before installing the near-heap-limit callback, and moved
@@ -1527,7 +1550,7 @@ pub async fn invoke_handler(
     // is necessarily already entered -- see `begin_invocation`/
     // `prepare_isolate`'s doc comments (review round 6, X1).
     let handle = tokio::runtime::Handle::current();
-    let mut begun = match begin_invocation(&handle, invocation, usage) {
+    let mut begun = match begin_invocation(&handle, invocation, usage, None) {
         Ok(begun) => begun,
         Err(err) => {
             return InvocationReport {
@@ -1624,7 +1647,7 @@ pub fn invoke_handler_with_watchdog(
         }
     };
 
-    let mut begun = match begin_invocation(rt.handle(), invocation, usage) {
+    let mut begun = match begin_invocation(rt.handle(), invocation, usage, None) {
         Ok(begun) => begun,
         Err(err) => {
             return InvocationReport {

@@ -166,6 +166,7 @@ mod tests {
     fn missing_upgrade_inventory_requires_recovery_but_initial_install_can_start() -> TestResult {
         let next = InventorySnapshot {
             schema_version: inventory::INVENTORY_SCHEMA.into(),
+            middleware_topology_digest: None,
             generation: "generation-b".into(),
             resources: vec![],
         };
@@ -190,6 +191,7 @@ mod tests {
     -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let old = InventorySnapshot {
             schema_version: inventory::INVENTORY_SCHEMA.into(),
+            middleware_topology_digest: None,
             generation: "g1".into(),
             resources: vec![inventory::TrackedResource {
                 identity: inventory::ResourceKey {

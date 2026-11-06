@@ -2,6 +2,7 @@
 mod handler_budgets;
 mod json;
 mod kubernetes_version;
+mod middleware;
 mod model;
 mod resource_api;
 mod review;
@@ -35,12 +36,13 @@ pub use rollout::*;
 pub use semantic::*;
 pub use surface::{
     SURFACE_SCHEMA, Surface, SurfaceDomain, SurfaceEgress, SurfaceHandler, SurfaceImage,
-    SurfaceInput, SurfaceKubernetes, SurfaceOutput, SurfacePermission, SurfaceReaction,
-    SurfaceResource, SurfaceSecretRead, SurfaceVerb, derive_surface,
+    SurfaceInput, SurfaceKubernetes, SurfaceMiddleware, SurfaceMiddlewareEgress,
+    SurfaceMiddlewareService, SurfaceMiddlewareVariant, SurfaceOutput, SurfacePermission,
+    SurfaceReaction, SurfaceResource, SurfaceSecretRead, SurfaceVerb, derive_surface,
 };
 pub use surface_diff::{
     DomainChange, EgressDiff, HandlerChange, HandlersDiff, ImageChange, ImagesDiff, InputChange,
-    InputsDiff, KubernetesChange, OutputChange, OutputsDiff, PermissionChange,
+    InputsDiff, KubernetesChange, MiddlewaresDiff, OutputChange, OutputsDiff, PermissionChange,
     PermissionVerbChange, PermissionsDiff, ReactionsDiff, ResourceChange, ResourcesDiff,
     SURFACE_DIFF_SCHEMA, SecretsReadDiff, StringSetDiff, SurfaceDiff, ValueChange, diff_surfaces,
 };

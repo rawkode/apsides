@@ -8,7 +8,7 @@ use crate::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn require(condition: bool, message: impl Into<String>) -> Result<()> {
+pub(crate) fn require(condition: bool, message: impl Into<String>) -> Result<()> {
     if condition {
         Ok(())
     } else {
@@ -16,7 +16,7 @@ fn require(condition: bool, message: impl Into<String>) -> Result<()> {
     }
 }
 
-fn dns_label(value: &str, max: usize) -> bool {
+pub(crate) fn dns_label(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.len() <= max
         && value
@@ -32,11 +32,11 @@ fn dns_label(value: &str, max: usize) -> bool {
             .all(|v| v.is_ascii_lowercase() || v.is_ascii_digit() || v == b'-')
 }
 
-fn object_name(value: &str) -> bool {
+pub(crate) fn object_name(value: &str) -> bool {
     value.len() <= 253 && value.split('.').all(|part| dns_label(part, 63))
 }
 
-fn source_valid(source: &SourceLocation, provenance: &Provenance) -> bool {
+pub(crate) fn source_valid(source: &SourceLocation, provenance: &Provenance) -> bool {
     source.line > 0
         && source.column > 0
         && provenance
@@ -135,6 +135,7 @@ pub fn validate(ir: &Ir) -> Result<CompiledPlan> {
     validate_output_wiring(ir, &inputs)?;
     validate_reactions(ir, &resources, &inputs)?;
     validate_handlers(ir, &inputs, &outputs)?;
+    crate::middleware::validate_middlewares(ir, &resources)?;
     derive_plan(ir, &inputs)
 }
 
@@ -569,7 +570,7 @@ fn ends_in_a_number(host: &str) -> bool {
 /// (an egress host always has at least one dot), never under the
 /// `.localhost` TLD RFC 6761 reserves for loopback (`foo.localhost`,
 /// `bar.foo.localhost`, …), never containing a wildcard, at most 253 bytes.
-fn is_egress_host(host: &str) -> bool {
+pub(crate) fn is_egress_host(host: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_err()
         && !host.is_empty()
         && host.len() <= 253
@@ -581,7 +582,7 @@ fn is_egress_host(host: &str) -> bool {
 }
 
 /// A bare identifier suitable for a handler's named ES module export.
-fn is_js_identifier(value: &str) -> bool {
+pub(crate) fn is_js_identifier(value: &str) -> bool {
     let mut chars = value.chars();
     value.len() <= 128
         && chars
@@ -1028,6 +1029,80 @@ fn derive_input_capabilities(
     Ok(())
 }
 
+fn derive_middleware_capabilities(
+    ir: &Ir,
+    requests: &mut Vec<Request>,
+    effects: &mut Vec<Effect>,
+) -> Result<()> {
+    for middleware in &ir.middlewares {
+        for verb in ["get", "update"] {
+            request(
+                requests,
+                "middleware-journal",
+                "Secret",
+                &ir.domain.control_namespace,
+                &crate::middleware_state_name(&ir.domain.id, &middleware.id),
+                verb,
+            )?;
+        }
+        for variant in &middleware.variants {
+            let resource = ir
+                .resources
+                .iter()
+                .find(|resource| resource.id == variant.resource)
+                .ok_or_else(|| Error::Invalid("unresolved middleware variant".into()))?;
+            for verb in ["get", "list", "watch"] {
+                request(
+                    requests,
+                    "middleware-variant-read",
+                    &resource.kind,
+                    &resource.namespace,
+                    &resource.name,
+                    verb,
+                )?;
+            }
+            let mut field_paths: Vec<_> = middleware
+                .apply_fields
+                .iter()
+                .map(|field| format!("/{}", field.replace('.', "/")))
+                .collect();
+            field_paths.push("/spec/template/metadata/annotations/apsides.dev~1revision".into());
+            effects.push(Effect {
+                target: resource.id.clone(),
+                operation: "middleware-apply".into(),
+                field_paths,
+                source: middleware.source.clone(),
+            });
+        }
+        for service_id in &middleware.service_reads {
+            let service = ir
+                .resources
+                .iter()
+                .find(|resource| &resource.id == service_id)
+                .ok_or_else(|| Error::Invalid("unresolved middleware Service".into()))?;
+            for verb in ["get", "list", "watch"] {
+                request(
+                    requests,
+                    "middleware-service-read",
+                    &service.kind,
+                    &service.namespace,
+                    &service.name,
+                    verb,
+                )?;
+            }
+        }
+        for service_id in &middleware.services {
+            effects.push(Effect {
+                target: service_id.clone(),
+                operation: "middleware-route".into(),
+                field_paths: vec!["/spec/selector".into()],
+                source: middleware.source.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn derive_plan(ir: &Ir, inputs: &BTreeMap<String, &Input>) -> Result<CompiledPlan> {
     let domain = &ir.domain;
     let mut requests = Vec::new();
@@ -1036,6 +1111,17 @@ fn derive_plan(ir: &Ir, inputs: &BTreeMap<String, &Input>) -> Result<CompiledPla
     let mut risks = BTreeSet::new();
     derive_resources(ir, &mut requests, &mut effects, &mut gaps, &mut risks)?;
     derive_input_capabilities(ir, &mut requests, &mut risks)?;
+    derive_middleware_capabilities(ir, &mut requests, &mut effects)?;
+    if !ir.middlewares.is_empty() {
+        risks.insert("middleware-uncontrolled-routing".into());
+    }
+    if ir
+        .middlewares
+        .iter()
+        .any(|middleware| !middleware.services.is_empty())
+    {
+        risks.insert("middleware-external-selector-writers".into());
+    }
     for reaction in &ir.reactions {
         effects.push(Effect {
             target: reaction.target.clone(),

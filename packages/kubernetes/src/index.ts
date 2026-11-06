@@ -13,3 +13,7 @@ export type {
   ObjectMetadata, DomainBudgets, DomainOptions, ApsidesIR,
   NamespacedApiResourceDescriptor, NamespacedResourceDefinition, NamespacedResourceDescriptor,
 } from "./model.ts";
+export type {
+  DeploymentResource, DeploymentTarget, DeploymentVariant, ServiceHandle,
+  Middleware, DeploymentMiddleware, MiddlewareContext, MiddlewareConfig, MiddlewareResponse,
+} from "./middleware.ts";

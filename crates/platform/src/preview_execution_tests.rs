@@ -26,6 +26,8 @@ fn resource() -> Resource {
             column: 1,
         },
         handler_output: false,
+        middleware_owner: None,
+        middleware_selector_owner: None,
     }
 }
 fn object() -> Result<DynamicObject> {
@@ -56,6 +58,8 @@ fn handler_output_resource() -> Resource {
             column: 1,
         },
         handler_output: true,
+        middleware_owner: None,
+        middleware_selector_owner: None,
     }
 }
 

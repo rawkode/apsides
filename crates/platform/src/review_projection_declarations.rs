@@ -206,6 +206,41 @@ fn effects(compiled: &CompiledPlan) -> Result<Effects<'_>> {
         }
         rollout.insert(reaction.id.as_str(), effect.field_paths.as_slice());
     }
+    for middleware in &compiled.ir.middlewares {
+        for variant in &middleware.variants {
+            let effect = take_effect(
+                &mut remaining,
+                "middleware-apply",
+                &variant.resource,
+                &middleware.source,
+            )?;
+            let mut expected: Vec<_> = middleware
+                .apply_fields
+                .iter()
+                .map(|field| format!("/{}", field.replace('.', "/")))
+                .collect();
+            expected.push("/spec/template/metadata/annotations/apsides.dev~1revision".into());
+            expected.sort();
+            if effect.field_paths != expected {
+                return Err(invalid(
+                    "review middleware apply field contract is unsupported",
+                ));
+            }
+        }
+        for service in &middleware.services {
+            let effect = take_effect(
+                &mut remaining,
+                "middleware-route",
+                service,
+                &middleware.source,
+            )?;
+            if effect.field_paths != ["/spec/selector"] {
+                return Err(invalid(
+                    "review middleware route field contract is unsupported",
+                ));
+            }
+        }
+    }
     if !remaining.is_empty() {
         return Err(invalid("review effect catalog is ambiguous"));
     }

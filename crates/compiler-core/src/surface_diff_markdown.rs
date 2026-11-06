@@ -29,10 +29,11 @@
 //!   (so a value cannot visually reorder the characters after it — flipping
 //!   what a reviewer reads without changing the underlying bytes at all).
 use crate::model::{DeletionPolicy, InputMode};
-use crate::surface::SurfaceVerb;
+use crate::surface::{SurfaceMiddleware, SurfaceVerb};
 use crate::surface_diff::{
-    DomainChange, EgressDiff, HandlersDiff, ImagesDiff, InputsDiff, KubernetesChange, OutputsDiff,
-    PermissionsDiff, ReactionsDiff, ResourcesDiff, SecretsReadDiff, StringSetDiff, SurfaceDiff,
+    DomainChange, EgressDiff, HandlersDiff, ImagesDiff, InputsDiff, KubernetesChange,
+    MiddlewaresDiff, OutputsDiff, PermissionsDiff, ReactionsDiff, ResourcesDiff, SecretsReadDiff,
+    StringSetDiff, SurfaceDiff,
 };
 
 /// Unicode bidirectional-control code points: the explicit
@@ -513,6 +514,76 @@ fn egress_lines(diff: &EgressDiff) -> Vec<String> {
     lines
 }
 
+fn middleware_line(marker: &str, row: &SurfaceMiddleware) -> String {
+    let variants = row
+        .variants
+        .iter()
+        .map(|variant| {
+            format!(
+                "{}={}/{} selector={}",
+                esc(&variant.key),
+                esc(&variant.resource.namespace),
+                esc(&variant.resource.name),
+                esc(&variant.selector.to_string()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let services = row
+        .services
+        .iter()
+        .map(|service| {
+            format!(
+                "{}={}/{} fields=[{}]",
+                esc(&service.resource.id),
+                esc(&service.resource.namespace),
+                esc(&service.resource.name),
+                name_list(&service.fields),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let egress = row
+        .egress
+        .iter()
+        .map(|host| format!("{}:{}", esc(&host.host), host.port))
+        .collect::<Vec<_>>()
+        .join(",");
+    let reads = row
+        .service_reads
+        .iter()
+        .map(|resource| {
+            format!(
+                "{}={}/{}",
+                esc(&resource.id),
+                esc(&resource.namespace),
+                esc(&resource.name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{marker} middlewares {}: target={} {}/{}, variants=[{variants}], services=[{services}], serviceReads=[{reads}], applyFields=[{}], applyEffectFields=[{}], egress=[{egress}]",
+        esc(&row.id),
+        esc(&row.target.id),
+        esc(&row.target.namespace),
+        esc(&row.target.name),
+        name_list(&row.apply_fields),
+        name_list(&row.apply_effect_fields)
+    )
+}
+
+fn middleware_lines(diff: &MiddlewaresDiff) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.extend(diff.added.iter().map(|row| middleware_line("+", row)));
+    lines.extend(diff.removed.iter().map(|row| middleware_line("-", row)));
+    for change in &diff.changed {
+        lines.push(middleware_line("-", &change.base));
+        lines.push(middleware_line("+", &change.head));
+    }
+    lines
+}
+
 fn output_lines(diff: &OutputsDiff) -> Vec<String> {
     let mut lines = Vec::new();
     for row in &diff.added {
@@ -586,7 +657,7 @@ fn fence_length(content: &str) -> usize {
 /// ` ```diff ` block; see the module documentation for why.
 #[must_use]
 pub fn render_markdown(diff: &SurfaceDiff) -> String {
-    let sections: [(&str, Vec<String>); 13] = [
+    let mut sections = vec![
         (
             "domain",
             diff.domain.as_ref().map_or_else(Vec::new, domain_lines),
@@ -612,6 +683,10 @@ pub fn render_markdown(diff: &SurfaceDiff) -> String {
             string_set_lines("enforcementGaps", &diff.enforcement_gaps),
         ),
     ];
+    // Preserve the existing rendering for surfaces without middleware changes.
+    if !diff.middlewares.is_empty() {
+        sections.insert(9, ("middlewares", middleware_lines(&diff.middlewares)));
+    }
 
     let mut content = String::new();
     let mut unchanged = Vec::new();

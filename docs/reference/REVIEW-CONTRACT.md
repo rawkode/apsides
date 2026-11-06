@@ -12,6 +12,8 @@ Before fresh reservation, the CLI loads the prior review through an authenticate
 
 The public report consumes the session's authenticated next/previous metadata and checks their exact protected references, canonical next plan, replayed record and predecessor writer checkpoint. The current top-level plan commitment remains permitted report metadata; resource bodies and private-value fingerprints do not. Deployment API compatibility covers the issued deployer's requirements, with invoking-identity bootstrap and token minting explicitly outside that catalog. No live preview permissions or API dry-run path are added by this declaration comparison.
 
+Custom middleware declarations report exact variants, Service read and selector-write scope, writable apply fields, and egress origins. `middlewares.changed` detects changes to those reviewed declarations and authority; it does not detect private code or configuration-only edits. A surface policy can require `middlewares.present` to request approval for every release containing middleware, including when its authority is unchanged. This conservative gate does not publish private configuration values or their digests.
+
 ## Two explicit comparison baselines
 
 Each report combines two kinds of evidence:
