@@ -1,7 +1,5 @@
 //! The compiled artifact: emission, its source record, and integrity checks.
 
-pub mod input;
-
 use crate::Result;
 use compiler_core::{CompiledPlan, Handler, parse_and_validate};
 use serde::{Deserialize, Serialize};
@@ -80,15 +78,8 @@ pub fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
         &mut files,
     )?;
     let main_rs = format!(
-        "//! Synchronous by design (see the Apsides v0.3 plan, \"5c. Filesystem\n\
-         //! lockdown\"): `runtime::start` reads every file the controller will\n\
-         //! ever need, builds the kube client's in-memory TLS/DNS state, then\n\
-         //! applies a deny-all Landlock ruleset to this thread -- before any\n\
-         //! other thread in the process exists -- and only then builds the\n\
-         //! tokio runtime this generated binary never constructs itself. No\n\
-         //! the usual tokio-main attribute macro here: that macro would build the runtime (and its\n\
-         //! worker threads) before `main` runs at all, before lockdown had a\n\
-         //! chance to happen first.\n\
+        "//! Synchronous: `runtime::start` builds the tokio runtime the\n\
+         //! controller runs on, so this binary never constructs one itself.\n\
          use std::io::Write as _;\n\n\
          const HANDLERS: &[(&str, &str)] = &[{handlers}];\n\n\
          fn main() {{\n    \
@@ -105,7 +96,7 @@ pub fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
         main_rs.as_bytes(),
         &mut files,
     )?;
-    let boundary = b"This is a local native compilation artifact. It is not a production OCI bundle.\nDeployment remains blocked until provenance, image identity, platform ceiling, claims, short-lived credentials, and generation transition gates pass.\nThe generated Rust embeds validated IR and the program's locked, bundled handler modules. Only the controller's embedded handler engine evaluates those bundles; the TSX program itself is never evaluated at runtime.\nCargo dependencies currently resolve from the prepared local cache. Cross-host reproducibility is not yet established.\n";
+    let boundary = b"This is a local native compilation artifact. It is not a production OCI bundle.\n`aps deploy` builds the controller image from the program and deploys it with its RBAC.\nThe generated Rust embeds validated IR and the program's locked, bundled handler modules. Only the controller's embedded handler engine evaluates those bundles; the TSX program itself is never evaluated at runtime.\nCargo dependencies currently resolve from the prepared local cache. Cross-host reproducibility is not yet established.\n";
     write(output, "BOUNDARY.txt", boundary, &mut files)?;
     let manifest = Manifest {
         schema_version: "apsides.dev/local-artifact/v1".into(),
@@ -296,7 +287,7 @@ pub fn verify(root: &Path) -> Result<Value> {
         return Err("embedded controller IR mismatch".into());
     }
     Ok(
-        json!({"status":"integrity-verified","irDigest":plan.ir_digest,"stage":manifest.stage,"productionReady":false,"provenanceVerified":false}),
+        json!({"status":"integrity-verified","irDigest":plan.ir_digest,"stage":manifest.stage,"productionReady":false}),
     )
 }
 

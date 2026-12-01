@@ -7,8 +7,9 @@
 # `aps build` and the workload fixture image use the engine `aps test
 # --cluster` runs kind on: podman when it is on PATH, Docker otherwise, or the
 # one APSIDES_CONTAINER_ENGINE names. `aps build` never pulls, so the builder
-# image below, the runtime base in scripts/runtime-base/reference and the
-# fixture image's bash base must already be in that engine's store. It also
+# image in scripts/builder-image/reference, the runtime base in
+# scripts/runtime-base/reference and the fixture image's bash base must
+# already be in that engine's store. It also
 # needs cargo-cyclonedx on PATH. The release is unsigned; cluster tests check
 # its integrity, not its provenance.
 set -eu
@@ -20,7 +21,7 @@ if [ -z "$source" ] || [ -z "$work" ]; then
   exit 2
 fi
 aps=${APSIDES_CLI:-target/debug/aps}
-builder=rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922
+builder=$(cat scripts/builder-image/reference)
 runtime=$(cat scripts/runtime-base/reference)
 
 case "$(uname -m)" in

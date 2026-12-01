@@ -6,9 +6,8 @@
 # program never needed.
 #
 # Generates the CNPG types itself, the same way `cnpgInitialTypes` and
-# `cnpgTypes` do, rather than depending on those cuenv tasks: see
-# `acceptancePrepare` in env.cue for why (a dependency chain two tasks deep
-# makes cuenv's module evaluation time out).
+# `cnpgTypes` do, rather than depending on those cuenv tasks: a dependency
+# chain two tasks deep makes cuenv's module evaluation time out.
 #
 #   sh scripts/surface_diff_check.sh <work directory>
 set -eu

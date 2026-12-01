@@ -319,7 +319,7 @@ fn verify_layer(bytes: &[u8], last: bool, binary_digest: &str) -> Result<()> {
                 let mut data = Vec::new();
                 entry.read_to_end(&mut data)?;
                 if raw_digest(&data) != binary_digest {
-                    return reject("OCI controller bytes differ from the signed native binary");
+                    return reject("OCI controller bytes differ from the release native binary");
                 }
                 found = true;
             } else if !ANCESTORS.contains(&path.as_str()) {

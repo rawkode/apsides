@@ -23,11 +23,6 @@ pub fn render(result: &BuildResult) -> Result<Vec<u8>> {
         ("binary", json!("linux-binary/apsides-controller")),
         ("sbom", json!("sbom/sbom.json")),
         ("buildInputs", json!("build-inputs.json")),
-        ("releaseVerified", json!(false)),
-        (
-            "remainingReleaseGates",
-            json!(["approved-provenance", "trusted-release-verification"]),
-        ),
     ]);
     let mut bytes = serde_json::to_vec_pretty(&fields).map_err(|error| {
         crate::Error::new(
@@ -89,15 +84,12 @@ mod tests {
                 "imageDigest",
                 "irDigest",
                 "platform",
-                "releaseVerified",
-                "remainingReleaseGates",
                 "sbom",
                 "sbomDigest",
                 "schemaVersion",
             ]
         );
         assert_eq!(document["platform"], "linux/amd64");
-        assert_eq!(document["releaseVerified"], false);
         assert!(
             write(&path, &result()).is_err(),
             "an existing result was overwritten"

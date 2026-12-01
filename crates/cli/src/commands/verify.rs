@@ -1,7 +1,7 @@
 //! `aps verify` — check local artifact integrity and recompute its plan.
 //!
-//! This establishes neither approved provenance nor production readiness; see
-//! `aps verify-release` for verification against a trust policy.
+//! This checks the artifact `aps compile` or `aps build` wrote; it says
+//! nothing about a cluster the program may be deployed to.
 
 use crate::{Result, artifact, cli, report};
 

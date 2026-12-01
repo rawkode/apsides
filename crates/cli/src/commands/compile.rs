@@ -31,13 +31,22 @@ pub fn build(arguments: &cli::Build) -> Result<()> {
     let stage = stage_source(&arguments.source, output)?;
     let plan = source::plan(&stage, arguments.mode)?;
     emit(&plan, output, &stage)?;
-    let built = build_native(arguments, &stage, output)?;
+    let built = build_native(
+        output,
+        &stage,
+        &arguments.profile,
+        match arguments.cache {
+            cli::Cache::Enabled => packaging::Cache::Enabled,
+            cli::Cache::Disabled => packaging::Cache::Disabled,
+        },
+    )?;
     let mut summary = summary(&plan, output, "build");
     summary["imageDigest"] = json!(built.image_digest);
     report::emit(&summary)
 }
 
-fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
+/// Write the validated artifact for `plan` into the fresh directory `output`.
+pub(crate) fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
     artifact::emit(plan, output, stage)?;
     artifact::prepare_lock(output)?;
     artifact::record_source(output, stage)
@@ -53,7 +62,7 @@ fn summary(plan: &CompiledPlan, output: &Path, stage: &str) -> serde_json::Value
 }
 
 /// Run the Oxc/Deno source compiler into a staging directory beside the output.
-fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
+pub(crate) fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
     let stage = output.with_extension("source");
     for path in [output, stage.as_path()] {
         if fs::symlink_metadata(path).is_ok() {
@@ -91,21 +100,21 @@ fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
     Ok(stage)
 }
 
-fn build_native(
-    arguments: &cli::Build,
-    stage: &Path,
+/// Build the controller image, binary, SBOM and compiler closure for the
+/// artifact at `output`, compiled from `stage`.
+pub(crate) fn build_native(
     output: &Path,
+    stage: &Path,
+    profile: &Path,
+    cache: packaging::Cache,
 ) -> Result<packaging::BuildResult> {
     let assets = assets::root()?;
     packaging::build(&packaging::Request {
         assets: &assets,
         artifact: output,
         stage,
-        profile: &arguments.profile,
-        cache: match arguments.cache {
-            cli::Cache::Enabled => packaging::Cache::Enabled,
-            cli::Cache::Disabled => packaging::Cache::Disabled,
-        },
+        profile,
+        cache,
         validator: &ArtifactValidator,
     })
     .map_err(|error| {

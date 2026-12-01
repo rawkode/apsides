@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/acceptance",
     "crates/cli",
     "crates/compiler-core",
     "crates/container",
@@ -14,7 +13,6 @@ members = [
     "crates/release",
     "crates/runtime",
     "crates/test-cluster",
-    "crates/test-sigstore",
 ]
 
 [workspace.package]

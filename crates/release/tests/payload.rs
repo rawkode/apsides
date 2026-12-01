@@ -1,16 +1,12 @@
 use compiler_core::{canonical_bytes, digest, parse_and_validate};
-use release::{PROVENANCE_BUNDLE, TrustPolicy, verify_candidate};
+use release::read_release;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
-use test_sigstore::{Authority, Workload};
 
 #[path = "support/closure.rs"]
 mod closure;
 
-/// The one rejection a fixture release gets, whichever marker exposes it.
-const FIXTURE_REJECTED: &str =
-    "release rejected: fixture-substituted artifacts cannot be promoted to production";
 /// The rejection for a production-mode release whose IR is not explicitly
 /// `testOnly: false`; payload validation reaches it before the mode check.
 const MARKER_REQUIRED: &str =
@@ -19,9 +15,8 @@ const MARKER_REQUIRED: &str =
 fn hash(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
-async fn rejection(root: &Path, policy: &TrustPolicy) -> TestResult<String> {
-    Ok(verify_candidate(root, policy)
-        .await
+fn rejection(root: &Path) -> TestResult<String> {
+    Ok(read_release(root)
         .err()
         .ok_or("expected verification to fail")?
         .to_string())
@@ -73,21 +68,6 @@ fn approved_runtime() -> TestResult<Value> {
 }
 const REPOSITORY: &str = "https://github.com/example/apsides";
 
-/// The GitHub Actions run that signs every test release.
-fn workload() -> Workload {
-    Workload::github(REPOSITORY, &"a".repeat(40))
-}
-
-/// The trust policy approving `workload`'s signatures under `authority`, as
-/// the platform would store it.
-fn policy_document(authority: &Authority, compiler: &str) -> TestResult<Value> {
-    Ok(json!({
-        "schemaVersion": "apsides.dev/trust/v2",
-        "repository": REPOSITORY,
-        "approvedCompilerDigests": [compiler],
-        "signature": workload().signature_policy(&authority.trusted_root()?),
-    }))
-}
 /// The compiled documents a release is assembled from, and their digests.
 struct Documents {
     plan: compiler_core::CompiledPlan,
@@ -142,16 +122,16 @@ fn write_documents_with_padding(root: &Path, padding_entries: usize) -> TestResu
     })
 }
 
-fn release(root: &Path) -> TestResult<TrustPolicy> {
+fn release(root: &Path) -> TestResult {
     release_with_padding(root, 0)
 }
 
 /// `padding_entries` inflates `build-inputs.json` well past
 /// `compiler_core::MAX_IR_BYTES` (4 MiB), the way a real one now does once
 /// `crates/engine`'s `deno_core` is in the vendored dependency closure, but
-/// stays a fully valid, digest-consistent, signed release: every digest
+/// stays a fully valid, digest-consistent release: every digest
 /// here is computed from the actual (inflated) document, not hardcoded.
-fn release_with_padding(root: &Path, padding_entries: usize) -> TestResult<TrustPolicy> {
+fn release_with_padding(root: &Path, padding_entries: usize) -> TestResult {
     let Documents {
         plan,
         inputs,
@@ -171,95 +151,6 @@ fn release_with_padding(root: &Path, padding_entries: usize) -> TestResult<Trust
     );
     let manifest = json!({"schemaVersion":"apsides.dev/release/v2","mode":"production","irDigest":plan.ir_digest,"image":{"reference":format!("example.invalid/controller@{}",image_digest),"platform":"linux/arm64"},"source":{"repository":REPOSITORY,"commit":"a".repeat(40),"inputsDigest":digest(&inputs)?},"compilerDigest":compiler,"binaryDigest":hash(&binary),"files":files});
     write_json(root, "release.json", &manifest)?;
-    let authority = Authority::shared()?;
-    authority.sign_release(&workload(), root)?;
-    Ok(serde_json::from_value(policy_document(
-        authority, &compiler,
-    )?)?)
-}
-
-#[tokio::test]
-async fn sigstore_signature_is_required_and_policy_bound() -> TestResult {
-    let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
-    let verified = verify_candidate(root.path(), &policy).await?;
-    assert_eq!(verified.manifest().source.repository, policy.repository);
-    assert_eq!(
-        verified.provenance_digest(),
-        hash(&fs::read(root.path().join(PROVENANCE_BUNDLE))?)
-    );
-    // Activation compares the staged digest with the stored document's.
-    let stored = policy_document(Authority::shared()?, &policy.approved_compiler_digests[0])?;
-    assert_eq!(verified.trust_policy_digest(), digest(&stored)?);
-
-    let mut wrong = policy.clone();
-    wrong.signature.certificate_identity =
-        format!("{REPOSITORY}/.github/workflows/other.yml@refs/heads/main");
-    assert!(verify_candidate(root.path(), &wrong).await.is_err());
-    wrong = policy.clone();
-    wrong.signature.certificate_issuer = "https://accounts.example.invalid".into();
-    assert!(verify_candidate(root.path(), &wrong).await.is_err());
-    wrong = policy.clone();
-    wrong.signature.signer_digest = "b".repeat(40);
-    assert!(verify_candidate(root.path(), &wrong).await.is_err());
-    wrong = policy.clone();
-    wrong.signature.source_ref = "refs/heads/release".into();
-    assert!(verify_candidate(root.path(), &wrong).await.is_err());
-    wrong = policy.clone();
-    wrong.approved_compiler_digests = vec![hash(b"different compiler")];
-    assert!(verify_candidate(root.path(), &wrong).await.is_err());
-    // The authority issues no signed certificate timestamps.
-    wrong = policy.clone();
-    wrong.signature.certificate_transparency = true;
-    wrong.signature.trusted_root["ctlogs"] = wrong.signature.trusted_root["tlogs"].clone();
-    assert!(verify_candidate(root.path(), &wrong).await.is_err());
-    // A policy whose root lacks the authority a requirement needs.
-    wrong = policy.clone();
-    wrong.signature.certificate_transparency = true;
-    assert!(verify_candidate(root.path(), &wrong).await.is_err());
-    wrong = policy.clone();
-    wrong.signature.transparency_log = false;
-    assert!(verify_candidate(root.path(), &wrong).await.is_err());
-    // Another instance's root does not chain this signature.
-    wrong = policy.clone();
-    wrong.signature.trusted_root = Authority::new()?.trusted_root()?;
-    assert!(verify_candidate(root.path(), &wrong).await.is_err());
-
-    let bundle: Value = serde_json::from_slice(&fs::read(root.path().join(PROVENANCE_BUNDLE))?)?;
-    let mut unlogged = bundle.clone();
-    unlogged["verificationMaterial"]["tlogEntries"] = json!([]);
-    fs::write(
-        root.path().join(PROVENANCE_BUNDLE),
-        serde_json::to_vec(&unlogged)?,
-    )?;
-    assert!(verify_candidate(root.path(), &policy).await.is_err());
-    fs::write(root.path().join(PROVENANCE_BUNDLE), b"not a bundle")?;
-    assert!(verify_candidate(root.path(), &policy).await.is_err());
-    fs::remove_file(root.path().join(PROVENANCE_BUNDLE))?;
-    assert!(verify_candidate(root.path(), &policy).await.is_err());
-    Ok(())
-}
-
-#[tokio::test]
-async fn every_workload_claim_must_match() -> TestResult {
-    let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
-    let authority = Authority::shared()?;
-    for change in [
-        |w: &mut Workload| w.runner_environment = "self-hosted".into(),
-        |w: &mut Workload| w.repository = "https://github.com/example/fork".into(),
-        |w: &mut Workload| w.commit = "b".repeat(40),
-        |w: &mut Workload| w.signer_digest = "b".repeat(40),
-        |w: &mut Workload| w.source_ref = "refs/heads/feature".into(),
-        |w: &mut Workload| w.issuer = "https://accounts.example.invalid".into(),
-    ] {
-        let mut signer = workload();
-        change(&mut signer);
-        authority.sign_release(&signer, root.path())?;
-        assert!(verify_candidate(root.path(), &policy).await.is_err());
-    }
-    authority.sign_release(&workload(), root.path())?;
-    verify_candidate(root.path(), &policy).await?;
     Ok(())
 }
 
@@ -269,11 +160,11 @@ async fn every_workload_claim_must_match() -> TestResult {
 /// buildContextFiles` records into the thousands of files -- must still
 /// verify: it has its own, larger budget (`MAX_BUILD_INPUTS_BYTES`), not
 /// IR's.
-#[tokio::test]
-async fn an_oversized_but_valid_build_inputs_document_still_verifies() -> TestResult {
+#[test]
+fn an_oversized_but_valid_build_inputs_document_still_verifies() -> TestResult {
     let root = tempfile::tempdir()?;
     let padding_entries = 30_000;
-    let policy = release_with_padding(root.path(), padding_entries)?;
+    release_with_padding(root.path(), padding_entries)?;
     let build_inputs_bytes = fs::metadata(root.path().join("build-inputs.json"))?.len();
     assert!(
         build_inputs_bytes > compiler_core::MAX_IR_BYTES as u64,
@@ -283,8 +174,8 @@ async fn an_oversized_but_valid_build_inputs_document_still_verifies() -> TestRe
         build_inputs_bytes < compiler_core::MAX_BUILD_INPUTS_BYTES as u64,
         "fixture must still fit build-inputs.json's own budget; got {build_inputs_bytes} bytes"
     );
-    let verified = verify_candidate(root.path(), &policy).await?;
-    assert_eq!(verified.manifest().source.repository, policy.repository);
+    let (manifest, _, _) = read_release(root.path())?;
+    assert_eq!(manifest.source.repository, REPOSITORY);
     Ok(())
 }
 
@@ -297,18 +188,17 @@ async fn an_oversized_but_valid_build_inputs_document_still_verifies() -> TestRe
 /// tests in that file) is the parse-time bound named specifically after
 /// `build-inputs.json`, reached because that reader has no separate raw
 /// byte-read cap ahead of it the way this crate's `bounded_read` does.
-#[tokio::test]
-async fn a_build_inputs_document_over_its_own_larger_budget_is_still_rejected() -> TestResult {
+#[test]
+fn a_build_inputs_document_over_its_own_larger_budget_is_still_rejected() -> TestResult {
     let root = tempfile::tempdir()?;
     // ~152 bytes/padding entry; comfortably over MAX_BUILD_INPUTS_BYTES (8 MiB).
-    let policy = release_with_padding(root.path(), 60_000)?;
+    release_with_padding(root.path(), 60_000)?;
     let build_inputs_bytes = fs::metadata(root.path().join("build-inputs.json"))?.len();
     assert!(
         build_inputs_bytes > compiler_core::MAX_BUILD_INPUTS_BYTES as u64,
         "fixture must actually exceed build-inputs.json's own budget; got {build_inputs_bytes} bytes"
     );
-    let error = verify_candidate(root.path(), &policy)
-        .await
+    let error = read_release(root.path())
         .err()
         .ok_or("expected an oversized build-inputs.json to be rejected")?
         .to_string();
@@ -317,29 +207,23 @@ async fn a_build_inputs_document_over_its_own_larger_budget_is_still_rejected() 
     Ok(())
 }
 
-#[tokio::test]
-async fn altered_payload_and_unsigned_manifest_cannot_be_promoted() -> TestResult {
+#[test]
+fn an_altered_payload_is_rejected() -> TestResult {
     let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
+    release(root.path())?;
+    read_release(root.path())?;
     fs::write(root.path().join("sbom.json"), b"{\"changed\":true}")?;
-    assert!(verify_candidate(root.path(), &policy).await.is_err());
-    let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
-    let mut manifest: Value = serde_json::from_slice(&fs::read(root.path().join("release.json"))?)?;
-    manifest["mode"] = json!("fixture");
-    write_json(root.path(), "release.json", &manifest)?;
-    assert_eq!(rejection(root.path(), &policy).await?, FIXTURE_REJECTED);
+    assert_eq!(
+        rejection(root.path())?,
+        "release rejected: release payload digest mismatch: sbom.json"
+    );
     Ok(())
 }
 
-fn resign(root: &Path) -> TestResult {
-    Authority::shared()?.sign_release(&workload(), root)
-}
-
-#[tokio::test]
-async fn embedded_fixture_marker_survives_manifest_mode_changes() -> TestResult {
+#[test]
+fn a_test_only_ir_requires_a_fixture_release() -> TestResult {
     let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
+    release(root.path())?;
     let mut ir: Value = serde_json::from_slice(&fs::read(root.path().join("ir.json"))?)?;
     ir["testOnly"] = json!(true);
     let compiled = parse_and_validate(&ir.to_string())?;
@@ -361,34 +245,32 @@ async fn embedded_fixture_marker_survives_manifest_mode_changes() -> TestResult 
     }
 
     write_json(root.path(), "release.json", &manifest)?;
-    resign(root.path())?;
-    assert_eq!(rejection(root.path(), &policy).await?, MARKER_REQUIRED);
-    // Declaring the release a fixture passes payload validation, and the
-    // signed fixture release is still refused.
+    assert_eq!(rejection(root.path())?, MARKER_REQUIRED);
+    // The same payload declared as a fixture release is valid.
     manifest["mode"] = json!("fixture");
     write_json(root.path(), "release.json", &manifest)?;
-    resign(root.path())?;
-    assert_eq!(rejection(root.path(), &policy).await?, FIXTURE_REJECTED);
+    let (verified, plan, _) = read_release(root.path())?;
+    assert_eq!(verified.mode, release::ReleaseMode::Fixture);
+    assert!(plan.ir.test_only);
     Ok(())
 }
 
 /// A `surface.json` edited to claim a risk the compiler never derived is
 /// rejected even when the tamperer keeps `release.json`'s recorded digest
-/// and the outer signature self-consistent: `read_release` recomputes the
+/// self-consistent: `read_release` recomputes the
 /// surface from the trusted IR rather than trusting whatever is on disk.
-#[tokio::test]
-async fn tampered_surface_document_is_rejected_even_when_resigned() -> TestResult {
+#[test]
+fn a_tampered_surface_document_is_rejected() -> TestResult {
     let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
+    release(root.path())?;
     let mut surface: Value = serde_json::from_slice(&fs::read(root.path().join("surface.json"))?)?;
     surface["risks"] = json!(["fabricated-risk-not-derived-by-the-compiler"]);
     let bytes = write_json(root.path(), "surface.json", &surface)?;
     let mut manifest: Value = serde_json::from_slice(&fs::read(root.path().join("release.json"))?)?;
     manifest["files"]["surface.json"] = json!(hash(&bytes));
     write_json(root.path(), "release.json", &manifest)?;
-    resign(root.path())?;
     assert_eq!(
-        rejection(root.path(), &policy).await?,
+        rejection(root.path())?,
         "release rejected: release review document differs from trusted derivation: surface.json"
     );
     Ok(())
@@ -398,14 +280,13 @@ async fn tampered_surface_document_is_rejected_even_when_resigned() -> TestResul
 /// derives -- same parsed value, just pretty-printed rather than canonical
 /// -- is still rejected. The value-equality check above alone would accept
 /// it (it compares parsed JSON), so this exercises the separate,
-/// canonical-bytes digest check `aps deploy`'s independent surface
-/// recomputation relies on: `manifest.files["surface.json"]` must equal
+/// canonical-bytes digest check: `manifest.files["surface.json"]` must equal
 /// `compiler_core::digest` of the derived surface, not merely a digest of
 /// *some* byte encoding of an equal value.
-#[tokio::test]
-async fn noncanonical_surface_document_is_rejected_even_when_semantically_equal() -> TestResult {
+#[test]
+fn a_noncanonical_surface_document_is_rejected_even_when_semantically_equal() -> TestResult {
     let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
+    release(root.path())?;
     let surface: Value = serde_json::from_slice(&fs::read(root.path().join("surface.json"))?)?;
     let bytes = serde_json::to_vec_pretty(&surface)?;
     assert_ne!(
@@ -417,9 +298,8 @@ async fn noncanonical_surface_document_is_rejected_even_when_semantically_equal(
     let mut manifest: Value = serde_json::from_slice(&fs::read(root.path().join("release.json"))?)?;
     manifest["files"]["surface.json"] = json!(hash(&bytes));
     write_json(root.path(), "release.json", &manifest)?;
-    resign(root.path())?;
     assert_eq!(
-        rejection(root.path(), &policy).await?,
+        rejection(root.path())?,
         "release rejected: release surface.json is not canonical JSON"
     );
     Ok(())
@@ -538,10 +418,10 @@ fn compiler_inputs(padding_entries: usize) -> TestResult<(Value, String)> {
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-#[tokio::test]
-async fn signed_binary_must_be_the_image_entrypoint_payload() -> TestResult {
+#[test]
+fn the_binary_must_be_the_image_entrypoint_payload() -> TestResult {
     let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
+    release(root.path())?;
     let mut binary = fs::read(root.path().join("apsides-controller"))?;
     binary[32] = 1;
     fs::write(root.path().join("apsides-controller"), &binary)?;
@@ -549,10 +429,8 @@ async fn signed_binary_must_be_the_image_entrypoint_payload() -> TestResult {
     manifest["binaryDigest"] = json!(hash(&binary));
     manifest["files"]["apsides-controller"] = json!(hash(&binary));
     write_json(root.path(), "release.json", &manifest)?;
-    resign(root.path())?;
     assert!(
-        verify_candidate(root.path(), &policy)
-            .await
+        read_release(root.path())
             .err()
             .ok_or("expected this call to fail")?
             .to_string()
@@ -561,10 +439,10 @@ async fn signed_binary_must_be_the_image_entrypoint_payload() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn signed_image_cannot_add_an_unapproved_runtime_base_layer() -> TestResult {
+#[test]
+fn the_image_cannot_add_an_unapproved_runtime_base_layer() -> TestResult {
     let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
+    release(root.path())?;
     let binary = fs::read(root.path().join("apsides-controller"))?;
     let mut manifest: Value = serde_json::from_slice(&fs::read(root.path().join("release.json"))?)?;
     let image = write_oci_with_base(
@@ -579,9 +457,7 @@ async fn signed_image_cannot_add_an_unapproved_runtime_base_layer() -> TestResul
     manifest["files"]["controller.oci.tar"] =
         json!(hash(&fs::read(root.path().join("controller.oci.tar"))?));
     write_json(root.path(), "release.json", &manifest)?;
-    resign(root.path())?;
-    let error = verify_candidate(root.path(), &policy)
-        .await
+    let error = read_release(root.path())
         .err()
         .ok_or("expected this call to fail")?
         .to_string();
@@ -592,10 +468,10 @@ async fn signed_image_cannot_add_an_unapproved_runtime_base_layer() -> TestResul
 /// Base layers are identified by diff ID, so an image whose base layer is
 /// stored compressed (the containerd store) verifies like one whose base is
 /// stored uncompressed (the classic store).
-#[tokio::test]
-async fn approved_base_may_be_stored_compressed() -> TestResult {
+#[test]
+fn approved_base_may_be_stored_compressed() -> TestResult {
     let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
+    release(root.path())?;
     let binary = fs::read(root.path().join("apsides-controller"))?;
     let mut manifest: Value = serde_json::from_slice(&fs::read(root.path().join("release.json"))?)?;
     let image = write_oci_with_base(
@@ -610,15 +486,14 @@ async fn approved_base_may_be_stored_compressed() -> TestResult {
     manifest["files"]["controller.oci.tar"] =
         json!(hash(&fs::read(root.path().join("controller.oci.tar"))?));
     write_json(root.path(), "release.json", &manifest)?;
-    resign(root.path())?;
-    verify_candidate(root.path(), &policy).await?;
+    read_release(root.path())?;
     Ok(())
 }
 
-#[tokio::test]
-async fn production_requires_explicit_marker_even_with_valid_signature() -> TestResult {
+#[test]
+fn production_requires_an_explicit_test_only_marker() -> TestResult {
     let root = tempfile::tempdir()?;
-    let policy = release(root.path())?;
+    release(root.path())?;
     let mut ir: Value = serde_json::from_slice(&fs::read(root.path().join("ir.json"))?)?;
     ir.as_object_mut()
         .ok_or("expected a JSON object")?
@@ -627,7 +502,6 @@ async fn production_requires_explicit_marker_even_with_valid_signature() -> Test
     let mut manifest: Value = serde_json::from_slice(&fs::read(root.path().join("release.json"))?)?;
     manifest["files"]["ir.json"] = json!(hash(&bytes));
     write_json(root.path(), "release.json", &manifest)?;
-    resign(root.path())?;
-    assert_eq!(rejection(root.path(), &policy).await?, MARKER_REQUIRED);
+    assert_eq!(rejection(root.path())?, MARKER_REQUIRED);
     Ok(())
 }

@@ -1,164 +1,84 @@
-//! `aps deploy` — the CI interface, independent of the Kubernetes provider.
+//! `aps deploy` — build a program's controller if needed and run it, with its
+//! RBAC, in the cluster the current kubeconfig context selects.
 //!
-//! Apsides owns the artifact and policy checks and the resumable deployment
-//! protocol; authentication comes from the invoking environment's normal
-//! Kubernetes configuration, never from the release.
+//! The steps are: compile; build the controller image unless the previous
+//! build in the deploy directory had the same inputs ([`build`]); deliver the
+//! image to a kind cluster's nodes or push it to `--image` ([`image`]);
+//! check the server ([`compatibility`]); server-side apply the objects
+//! [`render`] produces, create the rollout key if needed, prune stale RBAC and
+//! wait for the controller to roll out ([`cluster`]).
 
-mod capacity;
+mod build;
 mod cluster;
-mod outcome;
-mod protocol;
-mod request;
-mod surface;
-mod transition;
+mod compatibility;
+mod image;
+mod render;
 
 use crate::{Result, cli, report};
-use cluster::{DeploymentContext, connect};
-use outcome::{already_committed_report, deployment_report, review_transition};
-use protocol::{complete_transition, selected_session};
-use request::reserve_new_transition;
-use serde_json::Value;
-use transition::{ExistingTransition, check_existing, default_transition, verify_resumed_intents};
+use serde_json::{Value, json};
 
 /// # Errors
-/// Returns an error if the release does not verify against protected trust
-/// policy, if the transition belongs to another artifact or executor, or if any
-/// stage of the protected transition protocol is blocked.
+/// Returns an error if the program does not compile or build, the image
+/// cannot reach the cluster, the cluster is too old or lacks a required API,
+/// any object is rejected, or the controller does not become ready.
 pub fn command(arguments: &cli::Deploy) -> Result<()> {
+    let built = build::prepare(arguments)?;
+    let plan = &built.plan;
+    let domain = plan.ir.domain.id.as_str();
+    let context = cluster::current_context()?;
+
+    if arguments.dry_run {
+        // Without a cluster to deliver to, the image is shown under the
+        // repository a kind cluster would receive it as.
+        let transport = match &arguments.image {
+            Some(_) => image::Transport::choose(context.as_deref(), arguments.image.as_deref())?,
+            None => image::Transport::Kind {
+                cluster: String::new(),
+            },
+        };
+        let repository = transport.repository(domain);
+        let objects = render::objects(plan, &format!("{repository}@{}", built.image_digest))?;
+        let mut list = render::list(&objects);
+        if let Some(secret) = rollout_key_identity(plan) {
+            list["createdIfAbsent"] = json!([secret]);
+        }
+        return report::emit(&list);
+    }
+
+    let transport = image::Transport::choose(context.as_deref(), arguments.image.as_deref())?;
     let runtime = tokio::runtime::Runtime::new()?;
-    let outcome = runtime.block_on(deploy(arguments))?;
-    report::emit(&outcome)
-}
-
-async fn deploy(arguments: &cli::Deploy) -> Result<Value> {
-    let resize_capacity = arguments.capacity == Some(cli::Capacity::Resize);
-    platform::install_rustls_ring_provider()?;
-    let inventory = crate::connection::connect().await?;
-    let artifact = crate::artifact::input::open(arguments).await?;
-    let DeploymentContext {
-        issued,
-        verified,
-        compatibility,
-    } = connect(artifact.path(), artifact.expected_digest()).await?;
-    let platform = issued.platform().clone();
-    let domain = &verified.compiled().ir.domain;
-    let executor = executor_id(arguments)?;
-    let registry = platform.load_registry().await?;
-    let policy_digest = compiler_core::digest(&platform.load_policy(&domain.id).await?.value)?;
-    let transition_id = match &arguments.transition {
-        Some(transition) => transition.clone(),
-        None => default_transition(
-            &registry.value,
-            &domain.id,
-            verified.release_digest(),
-            &policy_digest,
-        )?,
-    };
-    verify_resumed_intents(
-        &arguments.ownership_intents,
-        registry.value.transitions.get(&transition_id),
+    let client = runtime.block_on(cluster::connect())?;
+    let server_version = runtime.block_on(compatibility::compatibility(&client, plan))?;
+    let image = image::deliver(
+        &transport,
+        domain,
+        &built.archive,
+        &built.image_digest,
+        &built.platform,
     )?;
-    let existing = check_existing(
-        &registry.value,
-        &transition_id,
-        &(&verified).into(),
-        &executor,
-        &policy_digest,
-    )?;
-    if resize_capacity {
-        capacity::require_target(&existing, registry.value.transitions.get(&transition_id))?;
-    }
-    let resumed = matches!(&existing, ExistingTransition::Resume);
-    let reserved = match existing {
-        ExistingTransition::Committed => {
-            return already_committed_report(
-                &platform,
-                &verified,
-                inventory.as_ref(),
-                &transition_id,
-            )
-            .await;
-        }
-        ExistingTransition::Resume => crate::review::LiveReview::not_approved(),
-        ExistingTransition::Absent => {
-            reserve_new_transition(
-                &issued,
-                inventory.as_ref(),
-                registry,
-                &verified,
-                &transition_id,
-                &executor,
-                &arguments.ownership_intents,
-            )
-            .await?
-        }
-    };
-    // Always taken: this is where an approved capacity resize happens, and a
-    // resumed preview replaces the session it produces rather than skipping it.
-    let reserved_session = selected_session(
-        &platform,
-        &verified,
-        inventory.as_ref(),
-        &transition_id,
-        &executor,
-        resize_capacity,
-    )
-    .await?;
-    let (live, session) = if resumed && issued.identity().preview.is_some() {
-        preview_resumed(&issued, &verified, inventory.as_ref(), &transition_id).await?
-    } else {
-        (reserved, reserved_session)
-    };
-    let review = review_transition(&session, inventory.as_ref(), &verified, &live).await?;
-    let tracking = complete_transition(
-        &session,
-        &verified,
-        inventory.as_ref(),
-        &transition_id,
-        &executor,
-    )
-    .await?;
-    Ok(deployment_report(
-        &session.resolve().await?,
-        &verified,
-        &compatibility,
-        issued.expires_at(),
-        &tracking,
-        &review,
-    ))
+    let objects = render::objects(plan, &image)?;
+    let applied = runtime.block_on(cluster::apply(&client, plan, &objects))?;
+    runtime.block_on(cluster::wait_for_rollout(&client, plan))?;
+    report::emit(&json!({
+        "status": "deployed",
+        "context": context,
+        "serverVersion": server_version,
+        "domain": domain,
+        "controlNamespace": plan.ir.domain.control_namespace,
+        "irDigest": plan.ir_digest,
+        "image": image,
+        "imageTransport": transport.name(),
+        "build": if built.reused { "reused" } else { "built" },
+        "applied": applied.objects,
+        "pruned": applied.pruned,
+        "rolloutKey": applied.rollout_key,
+    }))
 }
 
-/// Re-preview a resumed transition, replacing both the review and the session
-/// with the pair bound to that preview.
-async fn preview_resumed(
-    issued: &platform::IssuedDeployment,
-    verified: &release::IntegrityVerifiedCandidate,
-    inventory: &dyn inventory::InventoryStore,
-    transition: &str,
-) -> Result<(crate::review::LiveReview, platform::TransitionSession)> {
-    let pending = issued
-        .preview_transition(verified, inventory, transition)
-        .await?;
-    let resolved = pending.session.resolve().await?;
-    let live = crate::review::LiveReview::pending(&resolved, pending.outcome, pending.binding)?;
-    Ok((live, pending.session))
+/// The rollout key `Secret` a deploy creates when absent, without its data.
+fn rollout_key_identity(plan: &compiler_core::CompiledPlan) -> Option<Value> {
+    render::needs_rollout_key(plan).then(|| {
+        json!({"kind": "Secret", "namespace": plan.ir.domain.control_namespace,
+            "name": render::rollout_key_name(plan)})
+    })
 }
-
-fn executor_id(arguments: &cli::Deploy) -> Result<String> {
-    if let Some(value) = &arguments.executor {
-        return Ok(value.clone());
-    }
-    if let Ok(value) = std::env::var("APSIDES_EXECUTOR_ID") {
-        return Ok(value);
-    }
-    if let (Ok(run), Ok(attempt)) = (
-        std::env::var("GITHUB_RUN_ID"),
-        std::env::var("GITHUB_RUN_ATTEMPT"),
-    ) {
-        return Ok(format!("github-{run}-{attempt}"));
-    }
-    Err("set APSIDES_EXECUTOR_ID for the trusted local deployment job (GitHub Actions supplies its run identity automatically)".into())
-}
-
-#[cfg(test)]
-mod tests;

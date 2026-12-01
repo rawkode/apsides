@@ -102,8 +102,9 @@ def source_files() -> tuple[str, ...]:
         missing = sorted(set(expected) - tracked)
         raise PackagingError(f"distribution source is not tracked: {missing[0]}")
     # The runtime base's registry metadata and the pinned rusty_v8 archive
-    # URLs/digests, both of which `aps build` verifies offline.
-    pins = _git_files(["scripts/runtime-base", "scripts/rusty-v8"])
+    # URLs/digests, both of which `aps build` verifies offline, and the
+    # builder image pin `aps deploy` writes into its default build profile.
+    pins = _git_files(["scripts/builder-image", "scripts/runtime-base", "scripts/rusty-v8"])
     files = sorted({*expected, *recursive, *pins})
     if not recursive or any(not item.startswith(tuple(f"crates/{crate}/src/" for crate in CRATES)) for item in recursive):
         raise PackagingError("invalid tracked Rust source closure")

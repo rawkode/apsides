@@ -219,7 +219,7 @@ fn controller_image_matching_its_identity_verifies() -> TestResult {
     .ok_or("expected a rejection")?;
     assert_eq!(
         error.to_string(),
-        "release rejected: OCI controller bytes differ from the signed native binary"
+        "release rejected: OCI controller bytes differ from the release native binary"
     );
 
     let error = verify_controller_image(

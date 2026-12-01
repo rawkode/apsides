@@ -48,42 +48,6 @@ pub struct Source {
     pub inputs_digest: String,
 }
 
-/// A signed, policy-approved artifact usable by deployment after platform checks.
-///
-/// This establishes integrity and provenance; per-program behaviour is covered
-/// by `aps test`, not by anything recorded in the release.
-#[derive(Debug)]
-pub struct IntegrityVerifiedCandidate {
-    pub(crate) manifest: ReleaseManifest,
-    pub(crate) compiled: CompiledPlan,
-    pub(crate) release_digest: String,
-    pub(crate) provenance_digest: String,
-    pub(crate) trust_policy_digest: String,
-}
-
-impl IntegrityVerifiedCandidate {
-    #[must_use]
-    pub const fn manifest(&self) -> &ReleaseManifest {
-        &self.manifest
-    }
-    #[must_use]
-    pub const fn compiled(&self) -> &CompiledPlan {
-        &self.compiled
-    }
-    #[must_use]
-    pub fn release_digest(&self) -> &str {
-        &self.release_digest
-    }
-    #[must_use]
-    pub fn provenance_digest(&self) -> &str {
-        &self.provenance_digest
-    }
-    #[must_use]
-    pub fn trust_policy_digest(&self) -> &str {
-        &self.trust_policy_digest
-    }
-}
-
 pub(crate) fn raw_digest(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
@@ -263,16 +227,12 @@ fn validate_compilation(root: &Path, manifest: &ReleaseManifest) -> Result<Compi
                 "release review document differs from trusted derivation: {name}"
             ));
         }
-        // `surface.json`'s recorded manifest digest binds `aps deploy`'s
-        // independent surface recomputation (see
-        // `commands::deploy::surface::verify_surface_binding`). The value
-        // check above alone is not enough: it compares parsed JSON, so a
-        // re-signed release whose `surface.json` bytes are semantically
-        // equal but not the canonical encoding `aps compile` writes (e.g.
-        // pretty-printed) would still pass it, yet its recorded digest
-        // would then differ from `compiler_core::digest`'s canonical-bytes
-        // recomputation. Require the recorded digest to equal the exact
-        // canonical-bytes digest so that gap cannot exist.
+        // The value check above compares parsed JSON, so a `surface.json`
+        // whose bytes are semantically equal but not the canonical encoding
+        // `aps compile` writes (e.g. pretty-printed) would pass it while its
+        // recorded digest differs from `compiler_core::digest`'s
+        // canonical-bytes recomputation. Require the recorded digest to equal
+        // the canonical-bytes digest so the two always agree.
         if name == "surface.json" {
             let canonical_digest = digest(&expected)?;
             if manifest.files.get(name) != Some(&canonical_digest) {

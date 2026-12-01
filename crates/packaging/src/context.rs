@@ -34,15 +34,7 @@ pub const CONTEXT_DIRECTORIES: [&str; 5] =
 /// Points cargo at the vendored crates instead of crates.io.
 pub const CARGO_CONFIG: &str = "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n";
 /// The Apsides crates a controller may depend on by path.
-pub const ALLOWED_CRATES: [&str; 7] = [
-    "compiler-core",
-    "coordination",
-    "deploy",
-    "engine",
-    "inventory",
-    "platform",
-    "runtime",
-];
+pub const ALLOWED_CRATES: [&str; 3] = ["compiler-core", "engine", "runtime"];
 /// The suffix appended to the artifact's name for its context directory.
 pub const SUFFIX: &str = ".native-context";
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
@@ -68,8 +60,7 @@ fn io_fail(action: &str, path: &Path) -> impl FnOnce(io::Error) -> Error {
 /// `runtime_path_json`, a path already quoted as a JSON string.
 ///
 /// There is no `tokio` dependency: `main.rs` is synchronous and calls
-/// `runtime::start`, which builds its own tokio runtime after Landlock
-/// lockdown.
+/// `runtime::start`, which builds its own tokio runtime.
 #[must_use]
 pub fn controller_manifest(runtime_path_json: &str) -> String {
     format!(

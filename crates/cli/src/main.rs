@@ -8,11 +8,9 @@ mod artifact;
 mod assets;
 mod cli;
 mod commands;
-mod connection;
 mod deno;
 mod ir;
 mod report;
-mod review;
 mod source;
 
 use cli::{Command, Crds, Invocation};
@@ -49,10 +47,8 @@ fn dispatch(command: Command) -> Result<()> {
         Command::Build(arguments) => commands::compile::build(&arguments),
         Command::Test(arguments) => commands::test::command(&arguments),
         Command::Verify(arguments) => commands::verify::command(&arguments),
-        Command::VerifyRelease(arguments) => commands::release::verify::command(&arguments),
         Command::Release(arguments) => commands::release::command(&arguments),
         Command::Deploy(arguments) => commands::deploy::command(&arguments),
-        Command::Audit(arguments) => commands::audit::command(&arguments),
         Command::Diff(arguments) => commands::diff::command(&arguments),
     }
 }

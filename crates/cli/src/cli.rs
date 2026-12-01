@@ -79,8 +79,8 @@ fn reject_repeated_options(arguments: &[String]) -> Result<()> {
 ///
 /// compile emits validated plans and a Rust controller project.
 /// build produces a pinned Linux OCI image, native binary, SBOM and compiler closure.
-/// deploy reads dist/apsides by default and uses protected Kubernetes policy
-/// and short-lived identity.
+/// deploy builds the program's controller if needed and runs it, with its RBAC,
+/// in the current kubeconfig context.
 // This comment is the text `aps --help` prints, so it is prose for a reader at
 // a terminal rather than rustdoc; backticks would show up verbatim.
 #[allow(clippy::doc_markdown)]
@@ -112,14 +112,11 @@ pub enum Command {
     Test(Test),
     /// Check artifact integrity and recompute its plan.
     Verify(Verify),
-    /// Check release integrity and provenance offline, as `aps deploy` does.
-    VerifyRelease(VerifyRelease),
     /// Assemble an unsigned release from a verified artifact.
     Release(Release),
-    /// Deploy a release through the resumable transition protocol.
+    /// Build the program's controller if needed and deploy it, with its RBAC,
+    /// to the current kubeconfig context.
     Deploy(Deploy),
-    /// Read transition history. Audit output never grants lifecycle authority.
-    Audit(Audit),
     /// Compare two deployment surfaces and evaluate an optional review policy.
     Diff(Diff),
 }
@@ -246,16 +243,6 @@ pub struct Verify {
 }
 
 #[derive(Args, Debug)]
-pub struct VerifyRelease {
-    /// Release directory to verify.
-    #[arg(long)]
-    pub artifact: PathBuf,
-    /// Trust policy to verify against.
-    #[arg(long)]
-    pub trust_policy: PathBuf,
-}
-
-#[derive(Args, Debug)]
 pub struct Release {
     /// Verified artifact directory.
     #[arg(long)]
@@ -275,7 +262,7 @@ pub struct Release {
     /// Source repository recorded in the release manifest.
     #[arg(long)]
     pub repository: String,
-    /// Source commit recorded in the release manifest; provenance must name the same commit.
+    /// Source commit recorded in the release manifest.
     #[arg(long)]
     pub commit: String,
     /// Final build inputs, including the compiler closure digest.
@@ -291,49 +278,27 @@ pub struct Release {
 
 #[derive(Args, Debug)]
 pub struct Deploy {
-    /// Local release directory.
-    #[arg(long, conflicts_with = "artifact_reference")]
-    pub artifact: Option<PathBuf>,
-    /// File holding an immutable OCI release reference.
+    /// Authoring entry point to deploy.
+    #[arg(long, default_value = "program.tsx")]
+    pub source: PathBuf,
+    /// Build directory, reused between deploys. Defaults to `.apsides/deploy`
+    /// beside the source.
     #[arg(long)]
-    pub artifact_reference: Option<PathBuf>,
-    /// Transition to create or resume.
+    pub output: Option<PathBuf>,
+    /// Pinned build profile. Defaults to one written into the build directory
+    /// from the checkout's builder and runtime base pins, the host
+    /// architecture and `cargo-cyclonedx` on `PATH`.
+    #[arg(long)]
+    pub profile: Option<PathBuf>,
+    /// Registry repository to push the controller image to. Required unless
+    /// the current context is a kind cluster, whose nodes receive the image
+    /// directly.
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
-    pub transition: Option<String>,
-    /// Executor identity. Defaults to `APSIDES_EXECUTOR_ID` or the CI run identity.
-    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
-    pub executor: Option<String>,
-    /// Resources to adopt, by object name.
-    #[arg(long, value_delimiter = ',', value_parser = NonEmptyStringValueParser::new())]
-    pub ownership_intents: Vec<String>,
-    /// Expand an existing untouched upgrade that outgrew its admitted capacity,
-    /// then review and resume it with a fresh session.
-    #[arg(long, value_enum, requires = "transition")]
-    pub capacity: Option<Capacity>,
-}
-
-#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Capacity {
-    Resize,
-}
-
-#[derive(Args, Debug)]
-pub struct Audit {
-    /// Domain to look up.
+    pub image: Option<String>,
+    /// Build if needed and print the objects that would be applied, without
+    /// contacting the cluster or moving the image.
     #[arg(long)]
-    pub domain: String,
-    /// Transition to look up.
-    #[arg(long)]
-    pub transition: String,
-    /// Cluster binding of the protected registry.
-    #[arg(long)]
-    pub cluster_binding: String,
-    /// Workload namespace.
-    #[arg(long)]
-    pub namespace: String,
-    /// Control namespace.
-    #[arg(long)]
-    pub control_namespace: String,
+    pub dry_run: bool,
 }
 
 #[derive(Args, Debug)]
@@ -432,39 +397,40 @@ mod tests {
     }
 
     #[test]
-    fn capacity_resize_requires_an_explicit_transition() -> Result<()> {
-        assert!(parse(&["deploy", "--capacity", "resize"]).is_err());
-        assert!(parse(&["deploy", "--capacity", "cancel", "--transition", "t"]).is_err());
-        let Some(Command::Deploy(deploy)) =
-            parse(&["deploy", "--capacity", "resize", "--transition", "t"])?.command
+    fn deploy_defaults_to_the_program_beside_the_caller() -> Result<()> {
+        let Some(Command::Deploy(deploy)) = parse(&["deploy"])?.command else {
+            return Err("deploy did not parse".into());
+        };
+        assert_eq!(deploy.source, PathBuf::from("program.tsx"));
+        assert!(deploy.output.is_none() && deploy.profile.is_none() && deploy.image.is_none());
+        assert!(!deploy.dry_run);
+        let Some(Command::Deploy(deploy)) = parse(&[
+            "deploy",
+            "--source",
+            "examples/events/program.tsx",
+            "--image",
+            "registry.example/apsides/events",
+            "--dry-run",
+        ])?
+        .command
         else {
             return Err("deploy did not parse".into());
         };
-        assert_eq!(deploy.capacity, Some(Capacity::Resize));
-        assert_eq!(deploy.transition.as_deref(), Some("t"));
-        Ok(())
-    }
-
-    #[test]
-    fn a_local_artifact_and_an_oci_reference_are_mutually_exclusive() {
-        assert!(
-            parse(&[
-                "deploy",
-                "--artifact",
-                "dist",
-                "--artifact-reference",
-                "ref.json"
-            ])
-            .is_err()
+        assert_eq!(
+            deploy.image.as_deref(),
+            Some("registry.example/apsides/events")
         );
-        assert!(parse(&["deploy", "--artifact", "dist"]).is_ok());
-        assert!(parse(&["deploy", "--artifact-reference", "ref.json"]).is_ok());
+        assert!(deploy.dry_run);
+        assert!(parse(&["deploy", "--image", ""]).is_err(), "empty image");
+        assert!(parse(&["deploy", "--artifact", "dist"]).is_err());
+        assert!(parse(&["verify-release", "--artifact", "r"]).is_err());
+        assert!(parse(&["audit", "--domain", "d"]).is_err());
+        Ok(())
     }
 
     #[test]
     fn comma_separated_lists_reject_empty_entries() -> Result<()> {
         assert!(parse(&["lock", "--modules", "a,,b"]).is_err());
-        assert!(parse(&["deploy", "--ownership-intents", "a,,b"]).is_err());
         let Some(Command::Lock(lock)) = parse(&["lock", "--modules", "a,b"])?.command else {
             return Err("lock did not parse".into());
         };

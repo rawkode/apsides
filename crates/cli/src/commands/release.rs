@@ -1,9 +1,7 @@
 //! `aps release` — assemble an unsigned release from a verified artifact.
 //!
-//! CI then attests `release.json` with Sigstore and writes the bundle into
-//! the release as [`release::PROVENANCE_BUNDLE`].
-
-pub mod verify;
+//! The release is what `aps test --cluster` runs: its integrity is checked,
+//! and nothing signs it.
 
 use crate::{Result, artifact, cli, report};
 use compiler_core::{MAX_BUILD_INPUTS_BYTES, canonical_bytes, digest, parse_bounded, parse_strict};
@@ -58,8 +56,7 @@ pub fn command(arguments: &cli::Release) -> Result<()> {
     let release_digest = format!("sha256:{:x}", Sha256::digest(&bytes));
     release::read_release(output)?;
     report::emit(
-        &json!({"status":"assembled-unsigned","releaseDigest":release_digest,"mode":mode,"output":output,
-            "provenance":{"subject":"release.json","bundle":release::PROVENANCE_BUNDLE}}),
+        &json!({"status":"assembled-unsigned","releaseDigest":release_digest,"mode":mode,"output":output}),
     )
 }
 

@@ -1,6 +1,5 @@
 //! One module per command, named for the command it implements.
 
-pub mod audit;
 pub mod check;
 pub mod compile;
 pub mod crds;
