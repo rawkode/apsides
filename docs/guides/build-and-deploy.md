@@ -29,11 +29,9 @@ target/debug/aps compile \
   --source examples/web-application/program.tsx \
   --output work/apsides-compiled
 
-# First prepare a build profile using the contract below, then:
 target/debug/aps build \
   --source examples/web-application/program.tsx \
-  --output work/apsides-native \
-  --profile /path/to/apsides.build.json
+  --output work/apsides-native
 
 target/debug/aps verify --artifact work/apsides-native
 ```
@@ -46,11 +44,13 @@ Kubernetes version. Compare two of them with `aps diff`; see
 [event handler](/guides/event-handlers/) is bundled into
 `controller/src/handlers/` and embedded in the controller binary.
 
-Every output directory must be fresh. A build profile is not checked in: prepare
-one with the exact fields documented in [OCI packaging](/reference/oci-packaging/#complete-cli-build).
-The complete build also requires podman or Docker with the pinned builder and
-runtime images in its local image store, offline Cargo inputs and the configured
-`cargo-cyclonedx` executable. It uses podman when `podman` is on `PATH` and
+Every output directory must be fresh. `aps build` derives its
+[build profile](/reference/oci-packaging/#complete-cli-build) from the builder
+image in `scripts/builder-image/reference`, the runtime base in
+`scripts/runtime-base/reference`, the host architecture and `cargo-cyclonedx`
+on `PATH`; pass `--profile` to pin those inputs yourself. The complete build
+also requires podman or Docker with the pinned builder and runtime images in
+its local image store, offline Cargo inputs and `cargo-cyclonedx`. It uses podman when `podman` is on `PATH` and
 Docker otherwise; set `APSIDES_CONTAINER_ENGINE` to `podman` or `docker` to
 choose. `aps` prepares the build context, assembles the image and writes the
 SBOM and compiler closure itself; only the cargo compile runs in a container,
@@ -212,11 +212,9 @@ previous build in that directory has the same inputs — the IR, the source
 compiler inputs, the build profile and the `aps` packaging sources — the build
 is skipped.
 
-With `--profile`, that build profile is used. Otherwise `aps` writes one into
-the output directory from the checkout's pins: the builder image in
-`scripts/builder-image/reference`, the runtime base in
-`scripts/runtime-base/reference`, the host's architecture (`linux/amd64` or
-`linux/arm64`) and `cargo-cyclonedx` found on `PATH`. The build still needs
+The build profile is resolved as for `aps build`: the `--profile` file, or one
+derived from the pins, the host's architecture (`linux/amd64` or `linux/arm64`)
+and `cargo-cyclonedx` found on `PATH`. The build still needs
 podman or Docker (`APSIDES_CONTAINER_ENGINE` selects) with the builder and
 runtime base images already pulled, because the build never pulls, and
 cargo-cyclonedx 0.5.9.

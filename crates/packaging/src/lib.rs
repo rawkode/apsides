@@ -94,7 +94,9 @@ pub struct Request<'a> {
     pub artifact: &'a Path,
     /// The source compiler's staging directory, holding `build-inputs.json`.
     pub stage: &'a Path,
-    pub profile: &'a Path,
+    /// The build profile, read or derived before the source compile so a
+    /// bad profile fails before any work is done.
+    pub profile: &'a profile::Resolved,
     pub cache: Cache,
     pub validator: &'a dyn Validator,
 }
@@ -135,8 +137,9 @@ pub fn build(request: &Request<'_>) -> Result<BuildResult> {
 /// As [`build`].
 #[doc(hidden)]
 pub fn build_with(request: &Request<'_>, overrides: &Overrides<'_>) -> Result<BuildResult> {
-    let (profile, profile_bytes) = profile::read(request.profile)?;
-    let host = Host::identify(request.assets, request.profile, &profile, overrides)?;
+    let profile = &request.profile.profile;
+    let profile_bytes = &request.profile.bytes;
+    let host = Host::identify(request.assets, request.profile, overrides)?;
     // A mismatch between this aps and the sources it would record fails
     // before anything is built.
     closure::packaging_files(request.assets)?;
@@ -153,7 +156,7 @@ pub fn build_with(request: &Request<'_>, overrides: &Overrides<'_>) -> Result<Bu
             format!("{} has no parent directory", artifact.display()),
         )
     })?;
-    let builder = host.builder(&profile)?;
+    let builder = host.builder(profile)?;
     let rusty_v8_cache = match overrides.rusty_v8_cache {
         Some(cache) => cache.to_path_buf(),
         None => rusty_v8::cache_dir(|name| std::env::var_os(name))?,
@@ -168,7 +171,7 @@ pub fn build_with(request: &Request<'_>, overrides: &Overrides<'_>) -> Result<Bu
         fetcher: overrides.fetcher.unwrap_or(&HttpsFetch),
     })?;
     let (save_dir, saved_path, saved, approved) =
-        host.runtime_base(request.assets, &profile, &scratch)?;
+        host.runtime_base(request.assets, profile, &scratch)?;
     let binary = compile::compile(&compile::CompileInputs {
         engine: host.engine,
         engine_program: &host.engine_program,
@@ -182,7 +185,7 @@ pub fn build_with(request: &Request<'_>, overrides: &Overrides<'_>) -> Result<Bu
     })?;
     let (image_digest, sbom_digest) = assemble(&Assembly {
         artifact: &artifact,
-        profile: &profile,
+        profile,
         host: &host,
         context: &context,
         saved_path: &saved_path,
@@ -208,23 +211,15 @@ pub fn build_with(request: &Request<'_>, overrides: &Overrides<'_>) -> Result<Bu
                 })
                 .collect(),
             packaging_files: closure::packaging_files(request.assets)?,
-            build_profile_sha256: digest::digest(&profile_bytes),
+            build_profile_sha256: digest::digest(profile_bytes),
             host_tools: host.tools.public(),
             approved_runtime: approved,
             rusty_v8: context.rusty_v8.clone(),
         },
     })?;
 
-    host.verify_unchanged(&profile)?;
-    if std::fs::read(request.profile).ok().as_deref() != Some(profile_bytes.as_slice()) {
-        return Err(Error::new(
-            Stage::Outputs,
-            format!(
-                "the build profile {} changed during the build",
-                request.profile.display()
-            ),
-        ));
-    }
+    host.verify_unchanged(profile)?;
+    verify_profile_unchanged(request.profile)?;
     context.verify_unchanged(Stage::Outputs, "the build")?;
     let result = BuildResult {
         ir_digest: context.ir_digest,
@@ -250,15 +245,32 @@ struct Host {
     tools: tools::Snapshot,
 }
 
+/// Fails when the build profile file the build read changed before the
+/// build finished; a derived profile has no file to change.
+fn verify_profile_unchanged(resolved: &profile::Resolved) -> Result<()> {
+    match &resolved.path {
+        Some(path) if std::fs::read(path).ok().as_deref() != Some(resolved.bytes.as_slice()) => {
+            Err(Error::new(
+                Stage::Outputs,
+                format!(
+                    "the build profile {} changed during the build",
+                    path.display()
+                ),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Host {
     /// Finds and identifies the engine, host cargo, this `aps` and the
     /// profile's SBOM tool, whose bytes must be the ones the profile pins.
     fn identify(
         assets: &Path,
-        profile_path: &Path,
-        profile: &profile::Profile,
+        resolved: &profile::Resolved,
         overrides: &Overrides<'_>,
     ) -> Result<Self> {
+        let profile = &resolved.profile;
         let (engine, engine_program) = if let Some((engine, program)) = overrides.engine {
             (engine, program.to_path_buf())
         } else {
@@ -275,7 +287,7 @@ impl Host {
             Some(program) => HostCargo::with_program(program.to_path_buf(), None),
             None => HostCargo::locate(assets)?,
         };
-        locate_sbom_tool(&profile.sbom_tool, profile_path)?;
+        locate_sbom_tool(&profile.sbom_tool, &resolved.describe())?;
         let tools = tools::capture(engine, &engine_program, &cargo, &profile.sbom_tool)?;
         if tools.sbom_sha256() != profile.sbom_tool_sha256 {
             return Err(Error::new(
@@ -450,7 +462,7 @@ fn locate_engine(engine: Engine, found: Option<PathBuf>, overridden: bool) -> Re
 
 /// Fails, naming the build profile, when the SBOM tool it names at `sbom`
 /// cannot be resolved.
-fn locate_sbom_tool(sbom: &Path, profile_path: &Path) -> Result<()> {
+fn locate_sbom_tool(sbom: &Path, profile: &str) -> Result<()> {
     sbom.canonicalize().map(drop).map_err(|error| {
         Error::new(
             Stage::HostTools,
@@ -459,7 +471,7 @@ fn locate_sbom_tool(sbom: &Path, profile_path: &Path) -> Result<()> {
                  {error}; install cargo-cyclonedx 0.5.9 at that path, or set sbomTool to where \
                  it is installed",
                 sbom.display(),
-                profile_path.display()
+                profile
             ),
         )
     })
@@ -485,7 +497,7 @@ mod tests {
     fn a_missing_sbom_tool_names_the_profile_and_a_remedy() {
         let error = locate_sbom_tool(
             Path::new("/nonexistent/cargo-cyclonedx"),
-            Path::new("apsides.build.json"),
+            "apsides.build.json",
         )
         .err()
         .map(|error| error.detail)

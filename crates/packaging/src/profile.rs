@@ -1,5 +1,12 @@
 //! The build profile: which builder and runtime images, platform, SBOM tool
 //! and source date epoch a build uses.
+//!
+//! A build either reads a profile file the caller pins, or derives one from
+//! the pins the assets root carries: the builder image under
+//! [`BUILDER_PINS`], the runtime base reference under
+//! [`crate::runtime::PINS`], the host
+//! architecture and the `cargo-cyclonedx` on `PATH`. Both paths produce the
+//! same strict document, whose bytes the compiler closure records.
 
 use crate::{
     Error, Platform, Result, Stage, digest::is_digest, error::io, fs::read_regular,
@@ -12,6 +19,12 @@ use std::{
 };
 
 pub const SCHEMA: &str = "apsides.dev/build-profile/v1";
+/// The assets directory whose `reference` file pins the builder image
+/// controllers compile in. Its toolchain must match the controller crate's
+/// `rust-toolchain.toml`, so the pin ships with `aps` itself.
+pub const BUILDER_PINS: &str = "scripts/builder-image";
+/// The SBOM tool a derived profile looks up on `PATH`.
+pub const SBOM_TOOL: &str = "cargo-cyclonedx";
 /// The largest source date epoch a USTAR header's 11 octal digits hold.
 pub const MAX_SOURCE_DATE_EPOCH: u64 = 0o77_777_777_777;
 const MAX_PROFILE_BYTES: u64 = 64 * 1024;
@@ -37,6 +50,107 @@ pub struct Profile {
     pub source_date_epoch: u64,
 }
 
+/// A profile ready for a build: the parsed fields, the exact bytes the
+/// compiler closure hashes, and the file they came from, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub profile: Profile,
+    pub bytes: Vec<u8>,
+    /// The profile file, which must not change during the build; `None`
+    /// for a derived profile.
+    pub path: Option<PathBuf>,
+}
+
+impl Resolved {
+    /// How failure messages name this profile.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        self.path.as_ref().map_or_else(
+            || "derived from this aps's pins".to_owned(),
+            |path| path.display().to_string(),
+        )
+    }
+}
+
+/// The profile at `path` when one is given, otherwise the profile derived
+/// from `assets` and the host.
+///
+/// # Errors
+/// As [`read`] or [`derive`].
+pub fn resolve(assets: &Path, path: Option<&Path>) -> Result<Resolved> {
+    match path {
+        Some(path) => {
+            let (profile, bytes) = read(path)?;
+            Ok(Resolved {
+                profile,
+                bytes,
+                path: Some(path.to_path_buf()),
+            })
+        }
+        None => derive(
+            assets,
+            std::env::consts::ARCH,
+            container::find_on_path(SBOM_TOOL),
+        ),
+    }
+}
+
+/// The profile for building on `arch` with the SBOM tool at `sbom_tool`,
+/// from the builder and runtime base images pinned under `assets`, with
+/// source date epoch 0.
+///
+/// # Errors
+/// Fails when the architecture has no controller platform, the SBOM tool is
+/// missing or unreadable, or a pinned reference is unreadable or unpinned.
+pub fn derive(assets: &Path, arch: &str, sbom_tool: Option<PathBuf>) -> Result<Resolved> {
+    let problem = |detail: String| Error::new(Stage::Profile, detail);
+    let platform = match arch {
+        "x86_64" => Platform::Amd64,
+        "aarch64" => Platform::Arm64,
+        other => {
+            return Err(problem(format!(
+                "no controller platform for host architecture {other}; pass --profile naming \
+                 linux/amd64 or linux/arm64"
+            )));
+        }
+    };
+    let sbom_tool = sbom_tool
+        .ok_or_else(|| {
+            problem(format!(
+                "{SBOM_TOOL} is not on PATH; install cargo-cyclonedx 0.5.9, or pass --profile \
+                 naming where it is installed"
+            ))
+        })?
+        .canonicalize()
+        .map_err(|error| problem(format!("cannot resolve {SBOM_TOOL} on PATH: {error}")))?;
+    let tool_bytes = std::fs::read(&sbom_tool).map_err(io(Stage::Profile, "read", &sbom_tool))?;
+    let pinned_reference = |pins: &str| -> Result<String> {
+        let path = assets.join(pins).join("reference");
+        std::fs::read_to_string(&path)
+            .map(|text| text.trim().to_owned())
+            .map_err(io(Stage::Profile, "read", &path))
+    };
+    let builder = pinned_reference(BUILDER_PINS)?;
+    let runtime = pinned_reference(crate::runtime::PINS)?;
+    let document = serde_json::json!({
+        "schemaVersion": SCHEMA,
+        "builderImage": builder,
+        "runtimeImage": runtime,
+        "platform": platform.as_str(),
+        "sbomTool": sbom_tool,
+        "sbomToolSha256": crate::digest::digest(&tool_bytes),
+        "sourceDateEpoch": 0,
+    });
+    let bytes = serde_json::to_vec(&document)
+        .map_err(|error| problem(format!("cannot encode the derived profile: {error}")))?;
+    let profile = parse(&bytes, "derived from this aps's pins", assets)?;
+    Ok(Resolved {
+        profile,
+        bytes,
+        path: None,
+    })
+}
+
 /// The profile at `path` and its exact bytes, which the compiler closure
 /// hashes.
 ///
@@ -45,13 +159,27 @@ pub struct Profile {
 /// keys differ from the seven profile fields, and when a field is invalid.
 pub fn read(path: &Path) -> Result<(Profile, Vec<u8>)> {
     let bytes = read_regular(path, MAX_PROFILE_BYTES).map_err(io(Stage::Profile, "read", path))?;
-    let problem = |detail: String| {
-        Error::new(
-            Stage::Profile,
-            format!("build profile {}: {detail}", path.display()),
-        )
-    };
-    let text = std::str::from_utf8(&bytes).map_err(|_| problem("is not UTF-8".into()))?;
+    let directory = path
+        .canonicalize()
+        .map_err(io(Stage::Profile, "resolve", path))?
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            Error::new(
+                Stage::Profile,
+                format!("build profile {} has no parent directory", path.display()),
+            )
+        })?;
+    let profile = parse(&bytes, &path.display().to_string(), &directory)?;
+    Ok((profile, bytes))
+}
+
+/// Validates profile `bytes`, named `label` in failures, resolving a
+/// relative `sbomTool` against `directory`.
+fn parse(bytes: &[u8], label: &str, directory: &Path) -> Result<Profile> {
+    let problem =
+        |detail: String| Error::new(Stage::Profile, format!("build profile {label}: {detail}"));
+    let text = std::str::from_utf8(bytes).map_err(|_| problem("is not UTF-8".into()))?;
     let document = compiler_core::parse_bounded(
         text,
         usize::try_from(MAX_PROFILE_BYTES).unwrap_or(usize::MAX),
@@ -117,25 +245,16 @@ pub fn read(path: &Path) -> Result<(Profile, Vec<u8>)> {
     let sbom_tool = if Path::new(tool).is_absolute() {
         PathBuf::from(tool)
     } else {
-        let directory = path
-            .canonicalize()
-            .map_err(io(Stage::Profile, "resolve", path))?
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| problem("has no parent directory".into()))?;
         directory.join(tool)
     };
-    Ok((
-        Profile {
-            builder_image,
-            runtime_image,
-            platform,
-            sbom_tool,
-            sbom_tool_sha256: sbom_tool_sha256.to_owned(),
-            source_date_epoch,
-        },
-        bytes,
-    ))
+    Ok(Profile {
+        builder_image,
+        runtime_image,
+        platform,
+        sbom_tool,
+        sbom_tool_sha256: sbom_tool_sha256.to_owned(),
+        source_date_epoch,
+    })
 }
 
 #[cfg(test)]
@@ -285,6 +404,61 @@ mod tests {
                 .to_string()
                 .starts_with(&format!("build profile: cannot read {}", path.display()))
         );
+        Ok(())
+    }
+
+    fn assets_with_runtime(reference: &str) -> std::io::Result<tempfile::TempDir> {
+        let assets = tempfile::tempdir()?;
+        for (pins, pinned) in [(BUILDER_PINS, BUILDER), (crate::runtime::PINS, reference)] {
+            let directory = assets.path().join(pins);
+            std::fs::create_dir_all(&directory)?;
+            std::fs::write(directory.join("reference"), format!("{pinned}\n"))?;
+        }
+        Ok(assets)
+    }
+
+    #[test]
+    fn a_derived_profile_uses_the_pins_and_the_tool_on_path() -> TestResult {
+        let assets = assets_with_runtime(RUNTIME)?;
+        let tool = assets.path().join("cargo-cyclonedx");
+        std::fs::write(&tool, b"tool bytes")?;
+        let resolved = derive(assets.path(), "aarch64", Some(tool.clone()))?;
+        assert_eq!(resolved.path, None);
+        assert_eq!(
+            resolved.profile,
+            Profile {
+                builder_image: BUILDER.into(),
+                runtime_image: RUNTIME.into(),
+                platform: Platform::Arm64,
+                sbom_tool: tool.canonicalize()?,
+                sbom_tool_sha256: crate::digest::digest(b"tool bytes"),
+                source_date_epoch: 0,
+            }
+        );
+        // The same inputs derive the same bytes, so two builds record one
+        // profile digest.
+        let again = derive(assets.path(), "aarch64", Some(tool))?;
+        assert_eq!(again.bytes, resolved.bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn deriving_names_what_is_missing() -> TestResult {
+        let assets = assets_with_runtime(RUNTIME)?;
+        let tool = assets.path().join("cargo-cyclonedx");
+        std::fs::write(&tool, b"tool bytes")?;
+        let detail =
+            |result: Result<Resolved>| result.err().map(|error| error.detail).unwrap_or_default();
+        let missing = detail(derive(assets.path(), "x86_64", None));
+        assert!(
+            missing.starts_with("cargo-cyclonedx is not on PATH"),
+            "{missing}"
+        );
+        let arch = detail(derive(assets.path(), "riscv64", Some(tool.clone())));
+        assert!(arch.contains("host architecture riscv64"), "{arch}");
+        let unpinned = assets_with_runtime("gcr.io/distroless/cc-debian12")?;
+        let runtime = detail(derive(unpinned.path(), "x86_64", Some(tool)));
+        assert!(runtime.contains("field runtimeImage"), "{runtime}");
         Ok(())
     }
 }

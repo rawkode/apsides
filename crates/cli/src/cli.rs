@@ -185,9 +185,11 @@ pub struct Build {
     /// Fresh artifact directory.
     #[arg(long)]
     pub output: PathBuf,
-    /// Pinned build profile.
-    #[arg(long, default_value = "apsides.build.json")]
-    pub profile: PathBuf,
+    /// Build profile file pinning the builder and runtime images, platform,
+    /// SBOM tool and source date epoch. Without it, the profile is derived
+    /// from this aps's pins, the host architecture and cargo-cyclonedx on PATH.
+    #[arg(long)]
+    pub profile: Option<PathBuf>,
     /// Cargo cache reuse for the native build.
     #[arg(long, value_enum, default_value_t = Cache::Enabled)]
     pub cache: Cache,
@@ -285,8 +287,8 @@ pub struct Deploy {
     /// beside the source.
     #[arg(long)]
     pub output: Option<PathBuf>,
-    /// Pinned build profile. Defaults to one written into the build directory
-    /// from the checkout's builder and runtime base pins, the host
+    /// Build profile file, as for `aps build`. Without it, the profile is
+    /// derived from this aps's builder and runtime base pins, the host
     /// architecture and `cargo-cyclonedx` on `PATH`.
     #[arg(long)]
     pub profile: Option<PathBuf>,

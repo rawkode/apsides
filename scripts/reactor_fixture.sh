@@ -8,10 +8,10 @@
 # --cluster` runs kind on: podman when it is on PATH, Docker otherwise, or the
 # one APSIDES_CONTAINER_ENGINE names. `aps build` never pulls, so the builder
 # image in scripts/builder-image/reference, the runtime base in
-# scripts/runtime-base/reference and the fixture image's bash base must
-# already be in that engine's store. It also
-# needs cargo-cyclonedx on PATH. The release is unsigned; cluster tests check
-# its integrity, not its provenance.
+# scripts/runtime-base/reference and the fixture image's bash base must already
+# be in that engine's store. `aps build` derives its build profile from those
+# pins, which needs cargo-cyclonedx on PATH. The release is unsigned; cluster
+# tests check its integrity, not its provenance.
 set -eu
 
 source=${1:-}
@@ -21,8 +21,6 @@ if [ -z "$source" ] || [ -z "$work" ]; then
   exit 2
 fi
 aps=${APSIDES_CLI:-target/debug/aps}
-builder=$(cat scripts/builder-image/reference)
-runtime=$(cat scripts/runtime-base/reference)
 
 case "$(uname -m)" in
   arm64 | aarch64) platform=linux/arm64 ;;
@@ -32,10 +30,6 @@ case "$(uname -m)" in
     exit 1
     ;;
 esac
-if ! tool=$(command -v cargo-cyclonedx); then
-  echo "reactor fixture: cargo-cyclonedx must be on PATH" >&2
-  exit 1
-fi
 
 # aps build publishes the native context read-only.
 if [ -d "$work/build.native-context" ]; then
@@ -44,14 +38,7 @@ fi
 rm -rf "$work/build" "$work/build.source" "$work/build.native-context" "$work/release" "$work/fixture-image.tar"
 mkdir -p "$work"
 
-# The build profile is written per run from the pins above; it is never
-# checked in.
-profile=$work/apsides.build.json
-tool_sha=$(sha256sum "$tool" | cut -d' ' -f1)
-printf '{"schemaVersion":"apsides.dev/build-profile/v1","builderImage":"%s","runtimeImage":"%s","platform":"%s","sbomTool":"%s","sbomToolSha256":"sha256:%s","sourceDateEpoch":0}\n' \
-  "$builder" "$runtime" "$platform" "$tool" "$tool_sha" >"$profile"
-
-"$aps" build --source "$source" --output "$work/build" --profile "$profile" --mode fixture
+"$aps" build --source "$source" --output "$work/build" --mode fixture
 # build-result.json is pretty-printed with two-space indentation.
 digest=$(sed -n 's/^  "imageDigest": "\(sha256:[0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$work/build/build-result.json")
 if [ -z "$digest" ]; then

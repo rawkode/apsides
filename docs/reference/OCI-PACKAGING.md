@@ -11,27 +11,35 @@ involved. `aps deploy` runs this same pipeline before it deploys a program.
 ## Complete CLI build
 
 ```sh
-aps build --source examples/web-application/program.tsx \
-  --output dist/build --profile apsides.build.json
+aps build --source examples/web-application/program.tsx --output dist/build
 ```
 
-`aps build` first runs the source compiler and emits the same verified artifact
-as `aps compile`, then performs the native build into the same directory. The
-build profile uses schema `apsides.dev/build-profile/v1` and exactly these
+`aps build` first resolves the build profile, then runs the source compiler and emits the same verified artifact
+as `aps compile`, then performs the native build into the same directory. A
+missing or invalid profile fails before the source compiler runs. The build
+profile uses schema `apsides.dev/build-profile/v1` and exactly these
 fields: `builderImage`, `runtimeImage` (both immutable digest references),
 `platform` (`linux/arm64` or `linux/amd64`), `sbomTool` (an executable path
 relative to the profile or absolute), `sbomToolSha256`, and `sourceDateEpoch`
 (an integer from 0 to 8589934591). The `runtimeImage` digest must have registry
 pins in `scripts/runtime-base`. The platform, cached image identities,
 executable digest, source lock, and compiler closure must agree. Missing cached
-dependencies or images fail without a pull fallback. The profile defaults to
-`apsides.build.json` in the invoking directory.
+dependencies or images fail without a pull fallback.
+
+Without `--profile`, `aps build` derives the profile: `builderImage` is the
+image in `scripts/builder-image/reference`, `runtimeImage` is
+`scripts/runtime-base/reference`, both under the assets root, `platform` is the host architecture's, `sbomTool` is
+the `cargo-cyclonedx` on `PATH` with `sbomToolSha256` the digest of its bytes,
+and `sourceDateEpoch` is 0. The same `aps`, assets and SBOM tool always derive
+the same profile bytes, so `buildProfileSha256` stays reproducible. Pass
+`--profile <file>` to pin a different builder, platform, tool or epoch; the
+file must not change during the build.
 
 The native build runs these steps in order, and stops at the first failure
 with `aps: native build failed during <stage>: <detail>; no deployable release
 was produced`:
 
-1. Read the profile and identify the four host tools: the container engine,
+1. Identify the four host tools: the container engine,
    host cargo, this `aps` and the profile's SBOM tool, whose bytes must hash to
    `sbomToolSha256`.
 2. Confirm that the packaging sources under the assets root (the checkout, or

@@ -28,13 +28,17 @@ pub fn compile(arguments: &cli::Compile) -> Result<()> {
 /// fails — in which case no deployable release was produced.
 pub fn build(arguments: &cli::Build) -> Result<()> {
     let output = &arguments.output;
+    // The profile is the cheapest input to check, so a missing or invalid one
+    // fails before the source compile runs.
+    let profile = packaging::profile::resolve(&assets::root()?, arguments.profile.as_deref())
+        .map_err(|error| native_failure(&error))?;
     let stage = stage_source(&arguments.source, output)?;
     let plan = source::plan(&stage, arguments.mode)?;
     emit(&plan, output, &stage)?;
     let built = build_native(
         output,
         &stage,
-        &arguments.profile,
+        &profile,
         match arguments.cache {
             cli::Cache::Enabled => packaging::Cache::Enabled,
             cli::Cache::Disabled => packaging::Cache::Disabled,
@@ -100,12 +104,16 @@ pub(crate) fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
     Ok(stage)
 }
 
+pub(crate) fn native_failure(error: &packaging::Error) -> Box<dyn std::error::Error + Send + Sync> {
+    format!("native build failed during {error}; no deployable release was produced").into()
+}
+
 /// Build the controller image, binary, SBOM and compiler closure for the
 /// artifact at `output`, compiled from `stage`.
 pub(crate) fn build_native(
     output: &Path,
     stage: &Path,
-    profile: &Path,
+    profile: &packaging::profile::Resolved,
     cache: packaging::Cache,
 ) -> Result<packaging::BuildResult> {
     let assets = assets::root()?;
@@ -117,9 +125,7 @@ pub(crate) fn build_native(
         cache,
         validator: &ArtifactValidator,
     })
-    .map_err(|error| {
-        format!("native build failed during {error}; no deployable release was produced").into()
-    })
+    .map_err(|error| native_failure(&error))
 }
 
 /// The native build's view of `aps`'s own artifact and IR checks.

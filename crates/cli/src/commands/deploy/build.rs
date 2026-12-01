@@ -8,7 +8,6 @@
 //! - `build.source/`: the source compiler's staging directory for it.
 //! - `candidate/` and `candidate.source/`: this run's compile, removed or
 //!   promoted to `build/` before the command returns.
-//! - `apsides.build.json`: the build profile, when `--profile` is not given.
 //!
 //! The deploy key is a digest of every file the compile wrote, the build
 //! profile bytes and the packaging sources this `aps` was built from, so a
@@ -28,11 +27,6 @@ use std::{
 const BUILD: &str = "build";
 const CANDIDATE: &str = "candidate";
 const KEY_FILE: &str = "deploy-key";
-const PROFILE: &str = "apsides.build.json";
-const PROFILE_SCHEMA: &str = "apsides.dev/build-profile/v1";
-const BUILDER_PIN: &str = "scripts/builder-image/reference";
-const RUNTIME_PIN: &str = "scripts/runtime-base/reference";
-const SBOM_TOOL: &str = "cargo-cyclonedx";
 
 /// The controller build a deploy uses.
 pub struct Built {
@@ -61,8 +55,8 @@ pub fn default_output(source: &Path) -> PathBuf {
 /// previous build in the deploy directory had the same inputs.
 ///
 /// # Errors
-/// Fails when the source does not compile, the build profile cannot be read
-/// or written, or the native build fails.
+/// Fails when the build profile cannot be read or derived, the source does
+/// not compile, or the native build fails.
 pub fn prepare(arguments: &cli::Deploy) -> Result<Built> {
     let output = arguments
         .output
@@ -75,16 +69,14 @@ pub fn prepare(arguments: &cli::Deploy) -> Result<Built> {
         )
     })?;
     let output = output.canonicalize()?;
-    let profile = match &arguments.profile {
-        Some(profile) => profile.clone(),
-        None => write_default_profile(&output)?,
-    };
+    let profile = packaging::profile::resolve(&assets::root()?, arguments.profile.as_deref())
+        .map_err(|error| crate::commands::compile::native_failure(&error))?;
     let candidate = output.join(CANDIDATE);
     remove_build(&candidate)?;
     let stage = crate::commands::compile::stage_source(&arguments.source, &candidate)?;
     let plan = crate::source::plan(&stage, cli::Mode::Production)?;
     crate::commands::compile::emit(&plan, &candidate, &stage)?;
-    let key = deploy_key(&candidate, &fs::read(&profile)?)?;
+    let key = deploy_key(&candidate, &profile.bytes)?;
 
     let previous = output.join(BUILD);
     if fs::read_to_string(previous.join(KEY_FILE)).ok().as_deref() == Some(key.as_str())
@@ -245,72 +237,6 @@ fn make_writable(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Write the build profile from the checkout's pins into `output` and return
-/// its path.
-fn write_default_profile(output: &Path) -> Result<PathBuf> {
-    let assets = assets::root()?;
-    let pin = |relative: &str| -> Result<String> {
-        let path = assets.join(relative);
-        let value = fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read the image pin {}: {error}", path.display()))?
-            .trim()
-            .to_owned();
-        if value.contains("@sha256:") {
-            Ok(value)
-        } else {
-            Err(format!("{} does not pin an image by digest", path.display()).into())
-        }
-    };
-    let sbom_tool = container::find_on_path(SBOM_TOOL).ok_or_else(|| {
-        format!(
-            "{SBOM_TOOL} is not on PATH; install cargo-cyclonedx 0.5.9, or pass --profile with \
-             its location"
-        )
-    })?;
-    let sbom_tool = sbom_tool.canonicalize()?;
-    let document = profile_document(
-        &pin(BUILDER_PIN)?,
-        &pin(RUNTIME_PIN)?,
-        host_platform()?,
-        &sbom_tool,
-        &format!("sha256:{:x}", Sha256::digest(fs::read(&sbom_tool)?)),
-    );
-    let path = output.join(PROFILE);
-    fs::write(&path, serde_json::to_vec(&document)?)?;
-    Ok(path)
-}
-
-fn profile_document(
-    builder: &str,
-    runtime: &str,
-    platform: &str,
-    sbom_tool: &Path,
-    sbom_tool_sha256: &str,
-) -> Value {
-    json!({
-        "schemaVersion": PROFILE_SCHEMA,
-        "builderImage": builder,
-        "runtimeImage": runtime,
-        "platform": platform,
-        "sbomTool": sbom_tool,
-        "sbomToolSha256": sbom_tool_sha256,
-        "sourceDateEpoch": 0,
-    })
-}
-
-/// The Linux platform matching this host's architecture, which is what a
-/// local kind cluster's nodes run.
-fn host_platform() -> Result<&'static str> {
-    match std::env::consts::ARCH {
-        "x86_64" => Ok("linux/amd64"),
-        "aarch64" => Ok("linux/arm64"),
-        other => Err(format!(
-            "cannot choose a controller platform for host architecture {other}; pass --profile"
-        )
-        .into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,31 +256,16 @@ mod tests {
     }
 
     #[test]
-    fn the_default_profile_is_one_packaging_accepts() -> TestResult {
-        let directory = tempfile::tempdir()?;
-        let tool = directory.path().join("cargo-cyclonedx");
-        fs::write(&tool, b"tool")?;
-        let document = profile_document(
-            "rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922",
-            "gcr.io/distroless/cc-debian12@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f",
-            host_platform()?,
-            &tool,
-            &format!("sha256:{:x}", Sha256::digest(b"tool")),
-        );
-        let path = directory.path().join(PROFILE);
-        fs::write(&path, serde_json::to_vec(&document)?)?;
-        let (profile, _) = packaging::profile::read(&path)?;
-        assert_eq!(profile.platform.as_str(), host_platform()?);
-        assert_eq!(profile.sbom_tool, tool);
-        Ok(())
-    }
-
-    #[test]
     fn the_checkout_pins_both_images_by_digest() -> TestResult {
         let assets = assets::root()?;
-        for pin in [BUILDER_PIN, RUNTIME_PIN] {
-            let value = fs::read_to_string(assets.join(pin))?;
-            assert!(value.trim().contains("@sha256:"), "{pin}: {value}");
+        for pins in [packaging::profile::BUILDER_PINS, packaging::runtime::PINS] {
+            let pin = Path::new(pins).join("reference");
+            let value = fs::read_to_string(assets.join(&pin))?;
+            assert!(
+                value.trim().contains("@sha256:"),
+                "{}: {value}",
+                pin.display()
+            );
         }
         Ok(())
     }

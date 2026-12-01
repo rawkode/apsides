@@ -416,12 +416,13 @@ impl Fixture {
             write(&artifact.join(path), bytes)?;
         }
         write(&out.join("build.source/build-inputs.json"), &self.receipt)?;
+        let profile = packaging::profile::resolve(&self.assets, Some(&self.profile))?;
         let built = build_with(
             &Request {
                 assets: &self.assets,
                 artifact: &artifact,
                 stage: &out.join("build.source"),
-                profile: &self.profile,
+                profile: &profile,
                 cache: Cache::Disabled,
                 validator: &FakeValidator,
             },
