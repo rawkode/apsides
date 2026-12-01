@@ -32,6 +32,8 @@ const SDK_HANDLER_IMPORT = `${SDK_PACKAGE}/handler`;
 /** The compiler options handler modules are type-checked with; recorded in `build-inputs.json`. */
 const HANDLER_COMPILER_OPTIONS = { lib: ["esnext"], strict: true, checkJs: true, verbatimModuleSyntax: true };
 const GENERATED_ENTRY = "apsides:/compiler/entry.ts";
+/** Removes comments from the evaluation script while keeping its code as bundled. */
+const EVALUATION_MINIFY = { compress: false, mangle: false, removeWhitespace: false } as const;
 /** Imported only by the export-tagging code the program bundle appends to author modules. */
 const HANDLER_SOURCES_IMPORT = "apsides:/compiler/handler-sources";
 const sha256 = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
@@ -149,7 +151,7 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const toolchain = {
     deno: { pathIdentity: "deno", version: denoVersion, target: Deno.build.target, platform: process.platform, arch: process.arch, executableSha256: sha256(denoBytes) },
     oxc: { version: OXC_VERSION, options: { lang: "per-extension", sourcemap: true, jsx: { runtime: "automatic", development: true, importSource: SDK_PACKAGE }, filename: "apsides:/source/<logical-path>" } },
-    rolldown: { version: ROLLDOWN_VERSION, options: { authoringFormat: "esm", evaluationFormat: "iife", sourcemap: "hidden" } },
+    rolldown: { version: ROLLDOWN_VERSION, options: { authoringFormat: "esm", evaluationFormat: "iife", evaluationMinify: EVALUATION_MINIFY, sourcemap: "hidden" } },
     ses: { version: SES_VERSION, bundle: "dist/ses.umd.min.js", bundleSha256: sha256(sesBytes) },
     compilerFiles, installedTools,
   };
@@ -277,7 +279,10 @@ const bundleSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Sn
     const result = await build.generate({ format: "esm", sourcemap: "hidden" });
     const chunks = result.output.filter(output => output.type === "chunk");
     if (chunks.length !== 1) throw new Error("build must emit one closed module");
-    const evaluation = await build.generate({ format: "iife", name: "ApsidesProgram", exports: "named", sourcemap: false });
+    // SES rejects any `import(` in evaluated source, comments included, so the
+    // evaluation script drops comments (such as JSDoc `import("…")` types in a
+    // JavaScript handler module the program imports) without other minification.
+    const evaluation = await build.generate({ format: "iife", name: "ApsidesProgram", exports: "named", sourcemap: false, minify: EVALUATION_MINIFY });
     const evaluationChunks = evaluation.output.filter(output => output.type === "chunk");
     if (evaluationChunks.length !== 1) throw new Error("evaluation build must emit one closed script");
     if (!loaded.has(sdk.get("compiler.ts")!.virtual)) throw new Error("source bundle does not use the trusted compiler wrapper");
