@@ -87,9 +87,10 @@ The factory owns `apiVersion`, `kind` and REST routing metadata; application JSX
 cannot replace them. A later Kubernetes server-side apply validates the object
 against the CRD actually installed in the target cluster.
 
-The compiler reports `opaque-custom-resource-effects` for imported resources.
-The platform policy must explicitly accept this risk: a schema describes the
-object, but cannot bound the actions its operator performs. For this example,
+The compiler reports `opaque-custom-resource-effects` for imported resources in
+the surface, where `aps diff` and review policy can flag it: a schema describes
+the object, but cannot bound the actions its operator performs. `aps deploy`
+refuses to deploy until the cluster serves the custom resource's API. For this example,
 CloudNativePG must be installed separately with its own permissions; it creates
 the PostgreSQL workloads, storage and connection Secret.
 
@@ -112,9 +113,8 @@ target/debug/aps compile \
 
 Use a fresh compile output directory. A successful run establishes that the
 locked TypeScript and generated component lower to validated Apsides IR in the
-current checkout. It does not establish CRD installation, release trust,
-deployment authorization, database readiness, reactive rollouts or drift
-correction in a live cluster.
+current checkout. It does not establish CRD installation, a running controller,
+database readiness, reactive rollouts or drift correction in a live cluster.
 
 See the [CloudNativePG example](https://github.com/rawkode/apsides/tree/main/examples/cnpg)
 for the PostgREST workload and its ConfigMap and Secret-driven rollout inputs.

@@ -6,9 +6,7 @@ Rust inside `aps` (`crates/packaging`, with engine knowledge in
 `crates/container`). Only the cargo compile leaves the process, as one
 network-less `podman run` or `docker run` of the pinned builder image. No
 image is built in the engine's store, and no Dockerfile, BuildKit or Python is
-involved. The controller requires independently protected activation and
-policy at startup. Packaging alone does not establish release authenticity or
-authorization.
+involved. `aps deploy` runs this same pipeline before it deploys a program.
 
 ## Complete CLI build
 
@@ -67,8 +65,8 @@ prints one JSON summary with `irDigest`, `output`, `productionReady: false`,
 `APSIDES_CONTAINER_ENGINE` to `podman` or `docker` to choose; any other value
 is rejected. When neither is on `PATH` the build fails with "neither podman nor
 docker is on PATH; install one, or set APSIDES_CONTAINER_ENGINE to the one you
-have". `aps test
---cluster` and the acceptance suite choose their engine the same way.
+have". `aps test --cluster` and `aps deploy` choose their engine the same
+way.
 
 The engine must be local: the compile bind-mounts host directories, and a
 probe fails with "the <Engine> daemon cannot see <path>; aps build needs a
@@ -96,8 +94,8 @@ It requires the artifact's recorded `controller/Cargo.lock` and preserves its
 exact bytes, and it requires the generated `controller/Cargo.toml` to be
 exactly the supported runtime dependency contract. A locked offline `cargo
 metadata` of the artifact must name only path packages and crates.io: a path
-dependency outside the trusted crate set (`compiler-core`, `coordination`,
-`deploy`, `engine`, `inventory`, `platform`, `runtime`), a compiled target
+dependency outside the trusted crate set (`compiler-core`, `engine`,
+`runtime`), a compiled target
 outside a crate's `src/` or a build script in a trusted crate fails
 preparation. No kubeconfig, credential store, JavaScript source evaluator,
 Cargo cache or unrelated workspace source is copied.
@@ -150,8 +148,7 @@ the tree `crates/cli/src/assets.rs`'s `assets::root()` hash-verifies in full on
 every `aps` invocation; a cache written there would make every `aps` command
 after the first `aps build` fail with "distribution assets do not match this
 binary", so the build rejects one. CI sets `APSIDES_RUSTY_V8_CACHE` explicitly
-and caches that path (see `.github/workflows/check.yml`'s `reactor` and
-`acceptance-prepare` jobs).
+and caches that path (see `.github/workflows/check.yml`'s `reactor` job).
 
 The archive is staged at the fixed path `rusty-v8/librusty_v8.a.gz`, and the
 compile sets `RUSTY_V8_ARCHIVE` to its in-container path, so `v8`'s `build.rs`
@@ -229,8 +226,7 @@ Linux ELF binary for the profile's platform.
 | `--cache enabled` (default) | Reuses a target directory under `$APSIDES_BUILD_CACHE`, else `$XDG_CACHE_HOME/apsides/build`, else `$HOME/.cache/apsides/build`, at `cargo-target/<key>`. The key covers the compile recipe version, the builder reference, platform and epoch, the controller lock, the `rusty_v8` archive digest and the staged workspace sources. The controller sources are not in the key, so programs with the same dependency closure share a directory: after taking the key's lock, a build removes the cached controller binary and its cargo fingerprint, so cargo always recompiles the controller and only its dependencies are reused. A build holds an exclusive lock on the key until it has read its binary, so concurrent builds with the same key do not interleave; a build that has to wait says so on stderr. |
 | `--cache disabled` | A fresh empty target directory beside the output, removed afterwards. Nothing persists. |
 
-Only `--cache disabled` builds are reproducibility evidence; the
-reproducibility tooling always uses it. A cache directory inside the assets
+Only `--cache disabled` builds are reproducibility evidence. A cache directory inside the assets
 root is rejected. The cache is never pruned automatically; remove
 `~/.cache/apsides/build` (or the directory you configured) to reclaim the
 space.
@@ -250,7 +246,8 @@ The image's registry index and its linux/amd64 and linux/arm64 manifests are
 committed as source pins in `scripts/runtime-base`, byte for byte and named by
 their digests. Neither Docker's classic image store nor podman keeps these
 documents, so the build cannot read them locally. `cuenv task runtimeBasePin`
-refreshes them for a new digest and is the only step that contacts a registry.
+refreshes them for a new digest and is the only build step that contacts a
+registry.
 
 The build inspects the runtime image, requires it to carry the pinned
 repository digest, and saves it with `podman image save --format
@@ -325,10 +322,8 @@ The engine appears in the closure only as the `engine` host tool. The image,
 binary, SBOM and `build-result.json` do not depend on which engine ran the
 compile, but `build-inputs.json`, and with it `compilerClosureDigest` and the
 release `compilerDigest`, differ between a podman host and a Docker host by
-design. A trust policy that approves compiler digests needs one entry per
-engine host. That podman and Docker compile identical controller binaries is
-the design goal; `cuenv task engineParityBuild` checks it, and
-[STATUS.md](STATUS.md) records whether it has been shown.
+design. That podman and Docker compile identical controller binaries is the
+design goal; [STATUS.md](STATUS.md) records whether it has been shown.
 
 ## Outputs
 
@@ -348,16 +343,14 @@ The SBOM is cargo-cyclonedx's CycloneDX 1.5 inventory of the context, run
 offline with a cleared environment, with the host build path replaced by
 `/build`, the `rusty_v8` archive appended, and canonical JSON bytes.
 `build-result.json` (`apsides.dev/build-result/v1`) records the IR, image,
-binary and SBOM digests, the platform and the output paths. It explicitly
-remains unsigned (`releaseVerified: false`) and cannot authorize deployment.
+binary and SBOM digests, the platform and the output paths.
 `aps check --ir` remains available for inspecting the compiled IR from
 `aps compile` without producing an image.
 
-The build must be assembled into a release with `aps release` and signed with
-approved provenance before `aps deploy` accepts it. Reproducible image builds,
-candidate provenance verification, and containerized reconciliation have
-separate receipts; consult [STATUS.md](STATUS.md) for their current
-verification boundaries. A prepared context or a successful build must not be
+`aps release` assembles a build into an unsigned release directory, the input
+`aps test --cluster` takes for a fixture build. Reproducible image builds and
+containerized reconciliation have separate receipts; consult
+[STATUS.md](STATUS.md) for their current verification boundaries. A prepared context or a successful build must not be
 reported as satisfying them. Development builds use the source checkout. The
 [CLI distribution](CLI-DISTRIBUTION.md) bundles the compiler and native
 packaging source closure and verifies it against a manifest digest embedded in

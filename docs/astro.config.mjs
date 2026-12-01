@@ -34,10 +34,6 @@ export default defineConfig({
           label: "Concepts",
           items: [
             { label: "Architecture", slug: "concepts/architecture" },
-            {
-              label: "Inventory, prune and upgrades",
-              slug: "concepts/inventory-prune-upgrades",
-            },
           ],
         },
         {
@@ -55,17 +51,8 @@ export default defineConfig({
           items: [
             { label: "Reference map", slug: "reference" },
             { label: "Specification", slug: "reference/spec" },
-            { label: "Acceptance suite", slug: "reference/acceptance" },
             { label: "IR contract", slug: "reference/ir-contract" },
-            { label: "Platform contract", slug: "reference/platform-contract" },
-            { label: "Deployment protocol", slug: "reference/deployment-contract" },
-            { label: "Deployment permissions", slug: "reference/deployment-permissions" },
-            { label: "Deployment review", slug: "reference/review-contract" },
-            { label: "Artifact resolution", slug: "reference/artifact-resolution" },
             { label: "OCI packaging", slug: "reference/oci-packaging" },
-            { label: "Resource inventory", slug: "reference/inventory" },
-            { label: "Transition audit history", slug: "reference/audit" },
-            { label: "State capacity", slug: "reference/state-capacity" },
             { label: "CLI distribution", slug: "reference/cli-distribution" },
             { label: "Toolchain", slug: "reference/toolchain" },
           ],

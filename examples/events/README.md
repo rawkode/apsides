@@ -116,3 +116,49 @@ or every invocation fails and `feature-flags` never receives flag keys.
 checks the surface rows above, and runs the embedded bundle against a local
 HTTPS flag service. It covers a successful run and the failure paths that
 write nothing.
+
+## Deploy
+
+Deploy to a disposable kind cluster from the repository root. `aps deploy`
+needs podman or Docker with the pinned builder and runtime base images pulled,
+and cargo-cyclonedx 0.5.9 on `PATH`; see
+[build and deploy](../../docs/guides/build-and-deploy.md#deploy).
+
+```sh
+kind create cluster --image kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
+```
+
+Create the observed input in `default`. Its `environment` key names the flag
+set the handler fetches:
+
+```sh
+kubectl -n default create configmap feature-settings --from-literal=environment=staging
+```
+
+Build and deploy the controller:
+
+```sh
+target/debug/aps deploy --source examples/events/program.tsx
+```
+
+The controller Deployment `apsides-storefront-flags` in `apsides-system`
+becomes ready and creates the `storefront` Deployment and the `feature-flags`
+output:
+
+```sh
+kubectl -n apsides-system rollout status deployment/apsides-storefront-flags --timeout=120s
+kubectl -n default rollout status deployment/storefront --timeout=120s
+kubectl -n default get configmap feature-flags -o yaml
+```
+
+With the documentation host `flags.example.com`, every invocation fails and
+`feature-flags` stays without flag keys while the controller retries the
+event with backoff, as described above. Read the controller's logs with:
+
+```sh
+kubectl -n apsides-system logs deployment/apsides-storefront-flags
+```
+
+Point `egress` and `FLAG_SERVICE_ORIGIN` at a real flag service, refresh the
+source lock and run `aps deploy` again to see the output fill and the
+storefront roll out.

@@ -37,17 +37,39 @@ Resource locations identify their JSX declarations. Observation hooks currently
 identify the containing component's JSX invocation, rather than the hook's
 individual line. These locations are diagnostics, not authorization.
 
-In a dedicated demo cluster, create the two external inputs in the workload
-namespace before installing the controller. These values are demo data:
+## Deploy
+
+Deploy to a disposable kind cluster from the repository root. `aps deploy`
+needs podman or Docker with the pinned builder and runtime base images pulled,
+and cargo-cyclonedx 0.5.9 on `PATH`; see
+[build and deploy](../../docs/guides/build-and-deploy.md#deploy).
 
 ```sh
+kind create cluster --image kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
+```
+
+The program observes two inputs in the `production` namespace that it never
+manages. Create them first; these values are demo data:
+
+```sh
+kubectl create namespace production
 kubectl -n production create configmap external-settings --from-literal=THEME=blue
 kubectl -n production create secret generic database-credentials --from-literal=PASSWORD=demo-only
 ```
 
-After installation, check the workload and forward its HTTP service:
+Build and deploy the controller. The current context is `kind-kind`, so the
+image is imported into the kind node:
 
 ```sh
+target/debug/aps deploy --source examples/web-application/program.tsx
+```
+
+The controller Deployment `apsides-team-api-production` in `apsides-system`
+becomes ready, then creates the workload. Check both and forward the HTTP
+service:
+
+```sh
+kubectl -n apsides-system rollout status deployment/apsides-team-api-production --timeout=120s
 kubectl -n production rollout status deployment/api --timeout=120s
 kubectl -n production port-forward service/api 8080:80
 # In another terminal:
@@ -68,6 +90,4 @@ The page remains the NGINX welcome page: this example demonstrates reconciliatio
 and rollout on input changes, rather than an application that renders those inputs.
 Secret changes drive the same behavior without printing their values.
 
-Compilation and workload-image checks do not establish a deployed controller or
-a production-qualified release. The live demo must also rehearse controller
-installation and the observed rollout.
+`kind delete cluster` removes the whole demo.

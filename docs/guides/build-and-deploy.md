@@ -1,24 +1,24 @@
 ---
 title: Build and deploy
-description: Move from TypeScript source to a verified release and CI-owned controller generation.
+description: Move from TypeScript source to a controller image running in your cluster.
 ---
 
-The CLI has separate commands for compiling source, constructing a native image,
-checking local artifact integrity, verifying a release under trust policy and
-running the deployment protocol.
+The CLI has separate commands for compiling source, building the native
+controller image, checking local artifact integrity, testing the program on a
+disposable cluster and deploying it into the cluster your kubeconfig points at.
 
 ## Command map
 
 | Command | Establishes | Does not establish |
 | --- | --- | --- |
-| `aps compile` | validated IR, plan, capabilities, `surface.json`, handler bundles and generated controller source | deployable image or signed release |
+| `aps compile` | validated IR, plan, capabilities, `surface.json`, handler bundles and generated controller source | a deployable image |
 | `aps diff` | what changed between two `surface.json` files, and which review-policy rules the change triggers | that the head surface is the one later deployed |
-| `aps build` | pinned Linux binary, OCI archive, SBOM and compiler closure | approved provenance or deployment authorization |
-| `aps test` | the program's generated semantic scenarios; cases that need a cluster are reported unsupported | cluster behaviour or release trust |
-| `aps test --cluster` | every generated reactor case of a fixture release, run against its controller on a disposable, egress-denied kind cluster | production image behaviour, application behaviour or release trust |
-| `aps verify` | local artifact integrity and recomputed plan | trusted release provenance |
-| `aps verify-release` | release integrity and signed provenance under a trust policy, offline | platform admission or live cluster behaviour |
-| `aps deploy` | the same release checks, then authorized, resumable lifecycle execution | application workload readiness |
+| `aps build` | pinned Linux binary, OCI archive, SBOM and compiler closure | that the image runs correctly in a cluster |
+| `aps test` | the program's generated semantic scenarios; cases that need a cluster are reported unsupported | cluster behaviour |
+| `aps test --cluster` | every generated reactor case of a fixture release, run against its controller on a disposable, egress-denied kind cluster | production image behaviour or application behaviour |
+| `aps verify` | local artifact integrity and recomputed plan | runtime behaviour |
+| `aps release` | an unsigned release directory from a build, the input `aps test --cluster` takes | anything about the cluster |
+| `aps deploy` | the program compiled, built, its image available to the cluster, and its controller objects applied and rolled out in the current kubeconfig context | application workload readiness |
 
 ## Compile and build
 
@@ -74,7 +74,8 @@ not pruned automatically.
 
 `aps test --cluster` runs every generated reactor case against the program's
 own controller. It takes a fixture release — `aps build --mode fixture`
-assembled with `aps release` — and an OCI archive of the workload fixture image
+assembled into an unsigned release directory with `aps release`, as
+`scripts/reactor_fixture.sh` does — and an OCI archive of the workload fixture image
 built from `scripts/fixture-image`:
 
 ```sh
@@ -195,175 +196,88 @@ The cluster is deleted at the end, including after an interruption, unless
 `--keep-cluster` is given. `cuenv task reactorClusterTest` runs the whole path
 on `examples/web-application`.
 
-OCI packaging is optional distribution. `aps build` produces an OCI archive
-as part of its current complete artifact, but upgrades do not use historical
-OCI retrieval as their state store.
-
-`aps deploy` verifies payload integrity and signed provenance against the
-platform trust policy before checking live permissions and executing the
-lifecycle. `aps verify-release` runs the same release checks without a cluster,
-so a signing workflow can check a release before handing it to deployment. A
-release carries no test results: run `aps test` for the program before signing
-it.
-
-### Sign a release
-
-`aps release` assembles an unsigned release directory. CI signs it with
-Sigstore by attesting the release's `release.json` and writing the Sigstore
-bundle into the release as `provenance.sigstore.json`. The bundle must hold a
-DSSE envelope with an in-toto SLSA v1 provenance statement whose subject is
-named `release.json` and carries its SHA-256 digest, signed keylessly by the
-CI workload. On GitHub Actions, `actions/attest-build-provenance` with
-`subject-path` pointing at the release's `release.json` produces such a
-bundle; copy the file its `bundle-path` output names into the release. Any
-signer works as long as the subject name is exactly `release.json`.
-
-Apsides never signs and runs no external program to verify: `aps deploy` and
-`aps verify-release` verify the bundle in-process and offline against the
-trusted root in the platform trust policy.
-
-### Trust policy
-
-The platform stores one trust policy per domain (see
-[platform contract](/reference/platform-contract/)); `aps verify-release
---trust-policy` reads the same document from a file:
-
-```json
-{
-  "schemaVersion": "apsides.dev/trust/v2",
-  "repository": "https://github.com/OWNER/REPO",
-  "approvedCompilerDigests": ["sha256:…"],
-  "signature": {
-    "trustedRoot": { "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1", "…": "…" },
-    "transparencyLog": true,
-    "certificateTransparency": true,
-    "certificateIdentity": "https://github.com/OWNER/REPO/.github/workflows/release.yml@refs/heads/main",
-    "certificateIssuer": "https://token.actions.githubusercontent.com",
-    "signerDigest": "<commit of the signing workflow>",
-    "sourceRef": "refs/heads/main"
-  }
-}
-```
-
-A release verifies only when all of these hold:
-
-- the bundle verifies under `trustedRoot`: the certificate chains to one of
-  its certificate authorities and was valid at a signing time proven by a log
-  entry or an RFC 3161 timestamp from that root;
-- with `transparencyLog`, the bundle's transparency log inclusion proof
-  verifies against the root's logs; with `certificateTransparency`, the
-  certificate's signed certificate timestamp verifies against the root's
-  certificate transparency logs. Public-good Sigstore supports both. GitHub's
-  Sigstore instance for private repositories supports neither and timestamps
-  every signature instead, so its policy sets both to `false` and its root must
-  list timestamp authorities. A root without the authority a setting needs is
-  rejected;
-- the certificate's subject alternative name and build signer URI equal
-  `certificateIdentity`, and its OIDC issuer equals `certificateIssuer`;
-- its build signer digest equals `signerDigest`, its source repository equals
-  `repository`, its source digest equals the commit `release.json` records,
-  its source ref equals `sourceRef`, and it was issued to a provider-hosted
-  runner, not a self-hosted one. A certificate that lacks any of these claims
-  is rejected;
-- `release.json` names `repository` and one of `approvedCompilerDigests`.
-
-`signerDigest` pins the commit of the signing workflow. A workflow in the
-release's own repository is read at the commit being released, so its digest
-changes with every release; sign from a reusable workflow in a separate
-repository, called at a pinned commit, so one policy covers every release.
-
-The policy digest recorded when a release is staged is the digest of this
-document as stored, and activation refuses a policy that changed in between,
-so change a domain's trust policy only when no deployment is staged.
-`aps verify-release` reports which of the two transparency checks applied.
-
-`aps deploy` also binds the deployment to the exact surface that was
-reviewed: it independently recomputes the deployment surface from the
-verified release's own IR and requires that digest to equal both the
-release's recorded `surface.json` digest and the `surfaceDigest` the
-reviewed, authenticated metadata carries. Either mismatch fails the deploy
-with a clear error naming the disagreeing digests; there is no override
-flag. This also covers a resumed transition: resume revalidates the exact
-authenticated review metadata against a fresh projection of the plan, so a
-surface that changed after review is refused there too.
-
-## Deployment inputs
-
-`aps deploy` reads `dist/apsides` by default or accepts exactly one current
-artifact source:
+## Deploy
 
 ```sh
-aps deploy --artifact path/to/verified-release
-# or
-aps deploy --artifact-reference path/to/immutable-reference.json
+aps deploy [--source <program.tsx>] [--output <dir>] [--profile <apsides.build.json>] [--image <repository>] [--dry-run]
 ```
 
-An immutable reference resolves the new release with the built-in OCI registry
-client and still performs complete trust-policy verification. It does not
-authorize tags or make OCI mandatory. Registry credentials and an extra CA come
-only from `APSIDES_REGISTRY_HOST`, `APSIDES_REGISTRY_USERNAME`,
-`APSIDES_REGISTRY_PASSWORD` and `APSIDES_REGISTRY_CA`; without credentials the registry is accessed
-anonymously.
+`aps deploy` compiles the program (`--source` defaults to `program.tsx`), builds
+the controller image and runs it in the cluster of the current kubeconfig
+context.
 
-The trusted CI job must also provide:
+### Build
 
-- Kubernetes authentication for an HTTPS API endpoint whose server version is
-  at least the domain's `minKubernetesVersion` (`1.34` unless the program
-  raises it); `aps deploy` reads the server's discovery version and refuses an
-  older server before any lifecycle work;
-- platform trust, policy ceiling, generation identity and proxy qualification;
-- an executor identity, supplied explicitly for trusted local jobs or derived
-  from the supported GitHub Actions run identity;
-- persistent inventory configuration; and
-- any separately approved ownership intent required for adoption.
+The build is the same pipeline as `aps build`. Its output directory defaults to
+`.apsides/deploy` next to the source file, for example
+`examples/web-application/.apsides/deploy`; `.apsides/` is git-ignored. When the
+previous build in that directory has the same inputs — the IR, the source
+compiler inputs, the build profile and the `aps` packaging sources — the build
+is skipped.
 
-The metadata store is a local SQLite database on application-owned persistent
-storage. `APSIDES_INVENTORY_DATABASE` must be an absolute path:
+With `--profile`, that build profile is used. Otherwise `aps` writes one into
+the output directory from the checkout's pins: the builder image in
+`scripts/builder-image/reference`, the runtime base in
+`scripts/runtime-base/reference`, the host's architecture (`linux/amd64` or
+`linux/arm64`) and `cargo-cyclonedx` found on `PATH`. The build still needs
+podman or Docker (`APSIDES_CONTAINER_ENGINE` selects) with the builder and
+runtime base images already pulled, because the build never pulls, and
+cargo-cyclonedx 0.5.9.
+
+### Image delivery
+
+- When the current context is a kind cluster (a context named `kind-<name>`),
+  `aps` imports the image archive into every node of that cluster, using kind on
+  the same container engine, as `localhost/apsides/<domain>@sha256:…`.
+- Otherwise `--image <repository>` is required: `aps` loads the archive into
+  the container engine, pushes it to that repository and references the pushed
+  image by digest.
+
+With neither a kind context nor `--image`, the command fails and says so.
+
+### Applied objects
+
+`aps deploy` requires an HTTPS API endpoint with verified TLS. It checks that
+the server version is at least the domain's `minKubernetesVersion` (`1.34`
+unless the program raises it) and that every API the program's capabilities
+need is served. It then server-side applies, with field manager `aps-deploy`:
+
+| Object | Name and contents |
+| --- | --- |
+| `Namespace` | the control namespace and every workload namespace the program uses |
+| `ServiceAccount` | `apsides-<domain>` in the control namespace |
+| `Role` and `RoleBinding` | `apsides-<domain>` in each namespace, with exactly the RBAC rules derived from the program's capabilities, plus `get` on its rollout-key Secret when the program has an observed sensitive input |
+| `ConfigMap` | `apsides-<domain>-config`, holding the controller's `config.json`: production mode, IR digest, poll and backoff intervals, diagnostics bound to `0.0.0.0:8080` |
+| `Secret` | `apsides-rollout-key-<domain>` (`keyId` and 32 random bytes), only when the program has an observed sensitive input, and only created when absent |
+| `Deployment` | `apsides-<domain>`: one replica, `Recreate` strategy, non-root user 65532, read-only root filesystem, seccomp `RuntimeDefault`, all capabilities dropped, `/livez` and `/readyz` probes on port 8080, and a memory limit derived from the largest handler heap |
+
+Every object carries the labels `app.kubernetes.io/managed-by: aps` and
+`apsides.dev/domain: <domain>`. Roles and RoleBindings with those labels that
+the program no longer needs are deleted; namespaces are never deleted.
+`aps deploy` waits up to five minutes for the Deployment rollout and prints a
+JSON report.
+
+`--dry-run` builds if needed and prints the rendered objects as a JSON `v1`
+`List` without contacting the cluster or loading or pushing the image. The
+rollout-key Secret, which is generated at deploy time, is listed as
+created-if-absent rather than printed with key material.
+
+### The running controller
+
+The controller runs in the cluster with its ServiceAccount token. It creates
+declared objects that are absent and updates only objects it already owns
+through its field manager; it applies `ConfigMap`s, runs event handlers,
+evaluates rollouts and watches its inputs.
+
+### Removing a program
+
+There is no undeploy command. Delete the objects by label in the control
+namespace and each workload namespace:
 
 ```sh
-export APSIDES_INVENTORY_DATABASE=/absolute/path/on/persistent-storage/inventory.db
-aps deploy --artifact path/to/verified-release
+kubectl delete deployment,configmap,secret,serviceaccount,role,rolebinding \
+  --namespace <namespace> --selector apsides.dev/domain=<domain>
 ```
 
-Do not use an ephemeral CI filesystem as durable inventory. Connection values
-are deployment configuration and never enter inventory snapshots or reports.
-
-The command returns a v5 deployment review. If the platform-owned deployment
-identity explicitly enables preview, the same command captures conditional SSA
-live impact; no extra CI flag is needed. Fresh observations precede reservation,
-while resumed observations are labeled current-state. Missing protected UID or
-adoption evidence can make a pending live preview unavailable without granting
-any new execution authority. Identity, policy, transport and permission failures
-remain errors. Without opt-in, the report explicitly says preview was not approved.
-
-The review lists supplemental preview permissions separately and keeps observed
-values out of its output. It also lists the program's `surfaceDigest`, handlers,
-egress hosts and outputs next to permissions and secrets, so the reviewer sees
-exactly which egress hosts, handlers, outputs, secrets and permissions they are
-approving. The final result retains the captured review, and an
-already-committed retry performs no live preview. See the
-[deployment review contract](/reference/review-contract/) for evidence limits;
-the acceptance suite runs a live preview of one absent `ConfigMap`.
-
-## What privileged CI owns
-
-The deployer creates generation-specific Roles and RoleBindings, deploys the
-new controller image, activates it, and retires the previous writer. The runtime
-controller receives only approved reconciliation capabilities. Kubernetes RBAC
-is additive, so exact checks of Apsides-owned Roles do not prove total effective
-authority on a cluster.
-
-## Current deployment boundary
-
-The [acceptance suite](/reference/acceptance/) deploys signed releases of the
-examples with `aps deploy` on disposable kind clusters: install, ceiling
-rejection, upgrade with writer quiescence and identity retirement, resume after
-each stored phase, finalizer-delayed cleanup and replacement-UID refusal. It is
-not production acceptance. Persistent volume recovery, within-phase
-interruption, cross-executor recovery, and independent final review remain
-open.
-
-Read the [implementation status](/reference/status/) before repeating any
-qualification claim. The canonical protocols are [Deployment contract](/reference/deployment-contract/),
-[Deployment permissions](/reference/deployment-permissions/), and
-[Artifact resolution](/reference/artifact-resolution/).
+Namespaces are left in place; delete them separately if nothing else uses
+them.

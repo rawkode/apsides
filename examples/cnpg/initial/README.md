@@ -3,8 +3,8 @@
 This is the first version of the [CNPG example](../README.md). It creates the
 CloudNativePG `Cluster` and the API configuration ConfigMap. The parent example
 retains both resources and adds PostgREST, its Service and the observed inputs.
-The upgrade therefore exercises an expanded permission ceiling without replacing
-the database.
+The upgrade therefore widens the controller's permissions without replacing the
+database.
 
 From the repository root:
 
@@ -24,7 +24,9 @@ cuenv exec -- target/debug/aps lock \
   --modules examples/cnpg/initial/.aps/crds/cnpg.ts
 ```
 
-Both versions use the same domain and namespace. They require a separately
-installed CloudNativePG operator and explicit policy acceptance of
-`opaque-custom-resource-effects`. Compilation does not establish successful
-installation, database readiness or an upgrade.
+Both versions use the same domain and namespace and require a separately
+installed CloudNativePG operator; their surfaces list the
+`opaque-custom-resource-effects` risk. Compilation does not establish
+successful installation, database readiness or an upgrade. The
+[parent example](../README.md#2-deploy-the-database-then-upgrade-to-the-api)
+deploys this version and then upgrades it.

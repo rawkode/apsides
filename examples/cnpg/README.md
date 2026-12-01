@@ -70,48 +70,74 @@ provides these commands as `aps`.
 
 ## 2. Deploy the database, then upgrade to the API
 
-The acceptance suite's CNPG scenario runs the public `aps deploy` command for
-both versions on a new kind cluster, then checks workload behavior. It builds
-and signs both releases, installs CNPG and provisions the platform trust,
-permissions and identities itself; compilation alone does not prepare these
-deployment inputs. See the [acceptance suite](../../docs/reference/ACCEPTANCE.md)
-for its prerequisites, and [build and deployment inputs](../../docs/guides/build-and-deploy.md)
-for what a real platform must provide.
+Deploy to a disposable kind cluster from the repository root. `aps deploy`
+needs podman or Docker with the pinned builder and runtime base images pulled,
+and cargo-cyclonedx 0.5.9 on `PATH`; see
+[build and deploy](../../docs/guides/build-and-deploy.md#deploy).
 
 ```sh
-cuenv task acceptancePrepare
-cuenv task acceptanceTest
+kind create cluster --image kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
 ```
 
-Presentation checkpoints:
+Install the CloudNativePG operator first. The programs manage a CNPG
+`Cluster`, and `aps deploy` refuses a program whose APIs the cluster does not
+serve:
 
-1. **Database ready:** the initial controller creates the database and seeds two
-   `messages` rows. There is no API Deployment yet.
-2. **API upgrade:** under the database-only policy `aps deploy` refuses the API
-   version before creating anything. The scenario then widens the approved
-   permission policy and `aps deploy` upgrades to the API version. The database
-   declaration stays unchanged; PostgREST serves the two seeded rows using the
-   CNPG Secret.
-3. **ConfigMap reaction:** `api-settings` changes `PGRST_DB_MAX_ROWS` from `100`
-   to `1`. The API gets a new Pod, ReplicaSet and rollout revision while its
-   Deployment UID remains stable. HTTP now returns one row: the response limit
-   changed; this is not a database-content mutation.
-4. **Equal data:** a metadata-only ConfigMap update leaves the API workload
-   unchanged for a 30-second observation window.
-5. **Secret reaction:** adding an unused synthetic key to `database-app` triggers
-   another rollout with working database access. This demonstrates a Secret-data
-   reaction, not password rotation. The probe removes only its own key, checks
-   that the original Secret data is restored in memory and waits for the restored
-   workload. Secret values are not saved in evidence.
+```sh
+kubectl apply --server-side \
+  -f https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.30.0/cnpg-1.30.0.yaml
+kubectl -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=300s
+```
 
-The scenario also inserts a public row in a separate `aps_demo_persistence`
-table before upgrading, then requires that row and the same CNPG resource and
-PVC identities afterward. This leaves the visible `messages` demo unchanged.
+Deploy the [database-only version](initial/README.md) (after
+`cuenv task cnpgInitialTypes`):
+
+```sh
+target/debug/aps deploy --source examples/cnpg/initial/program.tsx
+kubectl -n apsides-system rollout status deployment/apsides-database-demo --timeout=120s
+kubectl -n default wait cluster.postgresql.cnpg.io/database --for=condition=Ready --timeout=600s
+```
+
+The controller creates the database and seeds two `messages` rows; there is no
+API Deployment yet.
+
+The API version observes the `api-settings` ConfigMap, which it never
+manages, and the `database-app` Secret CNPG creates for the database. Create
+the ConfigMap, then deploy the API version over the same domain (after
+`cuenv task cnpgTypes`):
+
+```sh
+kubectl -n default create configmap api-settings --from-literal=PGRST_DB_MAX_ROWS=100
+target/debug/aps deploy --source examples/cnpg/program.tsx
+kubectl -n apsides-system rollout status deployment/apsides-database-demo --timeout=120s
+kubectl -n default rollout status deployment/database-api --timeout=300s
+```
+
+The controller's Roles widen to the API version's capabilities and the
+database declaration stays unchanged. Check that PostgREST serves the seeded
+rows using the CNPG Secret:
+
+```sh
+kubectl -n default port-forward service/database-api 8080:80
+# In another terminal:
+curl --fail http://localhost:8080/messages
+```
+
+Then change the live inputs and watch the API react:
+
+1. **ConfigMap reaction:** change `PGRST_DB_MAX_ROWS` in `api-settings` from
+   `100` to `1`. The API gets a new Pod and rollout revision while its
+   Deployment UID stays the same, and `/messages` returns one row: the response
+   limit changed, not the database content.
+
+   ```sh
+   kubectl -n default patch configmap api-settings --type=merge -p '{"data":{"PGRST_DB_MAX_ROWS":"1"}}'
+   ```
+
+2. **Secret reaction:** adding an unused key to `database-app` triggers another
+   rollout with working database access. This demonstrates a Secret-data
+   reaction, not password rotation.
 
 The example uses `deletionPolicy="orphan"` for its resources. That protects the
-intended resource lifecycle; it is not a database backup. The scenario deletes
-its disposable cluster, including its demo data, and its credentials.
-
-Read `work/acceptance/results/cnpg-upgrade/report.json` for every check and the
-CLI commit reports. The `aps` output and controller logs sit beside it, with
-Secret values, the rollout key and tokens redacted.
+intended resource lifecycle; it is not a database backup. `kind delete cluster`
+removes the cluster with its demo data.

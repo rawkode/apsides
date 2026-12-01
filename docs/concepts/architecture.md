@@ -10,8 +10,8 @@ Kubernetes operations.
 <div class="architecture-flow">
   <div><strong>Authoring</strong><span><code>@apsides/kubernetes</code> builds a domain, resources, observations, reactions and event handlers.</span></div>
   <div><strong>Compiler</strong><span>Oxc, Rolldown, restricted Deno evaluation and Rust validation emit canonical IR.</span></div>
-  <div><strong>Release</strong><span>A native binary, OCI image, SBOM, compiler closure and signed provenance are bound together.</span></div>
-  <div><strong>Runtime</strong><span>A generation-specific controller reconciles only its approved plan through a constrained proxy.</span></div>
+  <div><strong>Release</strong><span>A native binary, OCI image, SBOM and compiler closure are bound together.</span></div>
+  <div><strong>Runtime</strong><span>The controller reconciles only its compiled plan with RBAC derived from its capabilities.</span></div>
 </div>
 
 ## Build-time TSX
@@ -37,10 +37,9 @@ The compiler produces canonical resource and reaction plans, capabilities,
 source maps and scenario requirements. A complete build also produces a Linux
 controller binary, OCI archive, SBOM and compiler closure.
 
-Local artifact verification checks integrity and recomputes the plan. Deployment
-accepts a separately verified release under platform-owned trust policy. OCI is
-an optional distribution format for that new release, not the durable source of
-prior state.
+Local artifact verification checks integrity and recomputes the plan.
+`aps deploy` compiles and builds the program, delivers the image to the cluster
+and applies the controller; see [Build and deploy](/guides/build-and-deploy/#deploy).
 
 ## Runtime boundary
 
@@ -58,10 +57,10 @@ hosts, `writeOutput` to its declared outputs, and `log`. Handler output writes
 use their own field manager and the same authority checks as reconciler
 writes.
 
-Each controller generation receives only its approved runtime capabilities.
-Privileged CI owns Roles, RoleBindings, the controller image, activation and
-retirement of the previous writer. A generation-specific proxy and protected
-coordination records form the writer-quiescence boundary.
+`aps deploy` gives the controller a ServiceAccount and one Role per namespace
+holding exactly the RBAC rules derived from its capabilities; the controller
+does not manage RBAC or upgrade itself. It creates declared objects that are
+absent and updates only objects it already owns through its field manager.
 
 The generated controller reads the filesystem only during a short, synchronous
 startup. It reads its startup configuration, the proxy client identity (or the
@@ -90,43 +89,24 @@ denied and falls back to a file-free source. The
 SSA force defaults to `false`. Authors may set a domain default with
 the Controller `force` prop and override it with an individual resource
 component's `force` prop. Compilation records the effective value and emits
-an exact `force-apply:<Kind>/<namespace>/<name>` risk. Independent platform
-policy must accept that risk before deployment.
+an exact `force-apply:<Kind>/<namespace>/<name>` risk in the surface, where
+`aps diff` and its review policy can flag it.
 
-Force transfers SSA field ownership. It does not bypass object UID checks,
-adoption approval, lifecycle policy, finalizers or old-writer termination.
-
-## Persistence boundaries
-
-Resource history belongs in immutable metadata-only inventory through the
-`InventoryStore` trait. Review metadata, claims and transition audit records use
-their own typed immutable stores. SQLite is the default backend, using a
-persistent local file on application-owned storage. Protected Kubernetes
-coordination stores compact transition inputs, immutable references, capacity
-admission, writer checkpoints and the executor binding needed for conditional
-lifecycle updates.
-
-See
-[Inventory, prune and upgrades](/concepts/inventory-prune-upgrades/) and the
-[implementation status](/reference/status/).
+Force transfers SSA field ownership. It does not bypass lifecycle policy or
+finalizers.
 
 ## Crate ownership
 
 | Package | Responsibility |
 | --- | --- |
 | `compiler-core` | strict IR validation, canonical identity, capabilities and policy checks |
-| `deploy` | provider-neutral lifecycle planning and transition reduction |
-| `platform` | protected Kubernetes state, proxy transport and generation lifecycle |
 | `runtime` | native fixed-plan reconciliation, handler dispatch and output commit, and the synchronous startup with Landlock lockdown |
 | `engine` | the embedded `deno_core`/V8 handler sandbox: isolate limits, the `apsides` operations, egress address vetting and the Landlock primitives |
-| `release` | release integrity, signed provenance, compiler closure and OCI verification |
+| `release` | release assembly and integrity, compiler closure and OCI verification |
 | `packaging` | the native build behind `aps build`: build context, network-less compile, image assembly, SBOM and compiler closure |
 | `container` | podman and Docker selection, command lines and output parsing |
-| `inventory` | metadata-only snapshots and SQLite storage |
-| `coordination` | typed immutable stores for claims, transition audits and review metadata |
-| `cli` | `aps` build, verification and deployment commands |
+| `cli` | `aps` compile, build, test, verification, release assembly, diff and deploy commands |
 | `test-cluster` | `aps test --cluster`: generated reactor cases on a disposable kind cluster |
-| `acceptance` | the acceptance suite: the CNPG examples deployed with `aps deploy` on kind |
 
 Internal packages use role names without product prefixes. The current executable
 is `aps`, and the authoring package is `@apsides/kubernetes`.

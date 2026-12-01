@@ -106,10 +106,9 @@ request could change `compiler-core`'s surface derivation itself (or the
 authoring compiler) and use that change to hide what it grants from its own
 diff. Building from base means one fixed, already-reviewed tool derives both
 surfaces, so a head-only compiler change can never doctor its own review. A
-pinned, independently released `aps` distribution — verified the way `aps
-verify-release` checks a signed release — is a stronger choice still, if your
-project has one; building from the base commit below is the from-source
-fallback.
+pinned, independently released `aps` distribution is a stronger choice still,
+if your project has one; building from the base commit below is the
+from-source fallback.
 
 Read the review policy from that same base checkout too
 (`/tmp/base/apsides.surface-policy.json` below), never from the head
@@ -235,19 +234,10 @@ write access against the fork's own, unreviewed code.
 The sticky comment gives reviewers the same Markdown `aps diff` prints
 locally, so `git worktree add` and re-running the two `aps compile` steps by
 hand reproduces exactly what the job saw. See
-[build and deploy](/guides/build-and-deploy/) for what `aps compile` and `aps
-build` each establish, and the [reference map](/reference/) for the deployment
-review contract a signed release's `aps deploy` performs separately.
+[build and deploy](/guides/build-and-deploy/) for what `aps compile`, `aps
+build` and `aps deploy` each establish.
 
-This PR-time diff and the deploy-time review are separate mechanisms that end
-up checking the same surface two different ways: this workflow's `aps diff`
-compares two independently compiled `surface.json` files as a merge gate,
-while `aps deploy`'s reviewed `ReviewMetadata` (`apsides.dev/review-metadata/v3`)
-carries its own `surfaceDigest` — the sha256 of the canonical `surface.json`
-bytes, derived by the same `derive_surface` function — plus its own
-`handlers`/`egress`/`outputs` catalogs. `aps deploy` independently recomputes
-that digest from the release actually being deployed and requires it to equal
-both the release's recorded `surface.json` digest and the reviewed
-`surfaceDigest`; a merged PR whose surface diff was approved here still gets
-an independent surface-binding check at deploy time, on the exact release
-artifact, not on this workflow's compiled copies.
+The diff is a merge gate only: `aps deploy` deploys whatever program it is
+given and does not check that its surface matches one approved here. Deploy
+from the merged commit, from a job that branch protection governs, so the
+reviewed surface is the one that reaches the cluster.

@@ -45,7 +45,7 @@ target/debug/aps compile \
 
 The output includes validated IR, a recomputed plan, capabilities, the
 `surface.json` deployment surface, test scenarios, source mapping, generated
-Rust controller source and integrity metadata. Compilation alone does not create a deployable release.
+Rust controller source and integrity metadata. Compilation alone does not build or deploy a controller; `aps deploy` does both.
 
 ## Inspect and check the plan
 
@@ -67,9 +67,8 @@ a fixture build of the controller on a disposable kind cluster; see
 ## Read the result honestly
 
 A successful local run shows that this checkout can compile and validate the
-example in the current environment. It does not establish release signatures,
-image reproducibility, Kubernetes authorization, controller activation,
-workload readiness or upgrade recovery.
+example in the current environment. It does not establish image
+reproducibility, a running controller or workload readiness.
 
 Continue with [TypeScript authoring](/guides/typescript-authoring/), generate a
 [typed custom resource from a CRD](/guides/custom-resources/), add an

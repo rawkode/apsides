@@ -7,8 +7,7 @@ An event handler is a TypeScript function the controller runs when one of its
 declared inputs changes. It can call declared HTTPS hosts and write keys into
 its own output `ConfigMap`, and a Deployment can roll out when that output
 changes. Everything it can read, reach and write is fixed at build time, is
-visible in `surface.json` and `aps diff`, and is bound to the deployment
-review.
+visible in `surface.json` and reviewable with `aps diff`.
 
 ## When to use a handler
 
@@ -330,10 +329,9 @@ contents never appear in it.
 In a pull request, `aps diff` reports added, removed and changed handlers and
 outputs, and added and removed egress rows. The `egress.added` and `handlers.added` policy rules
 require approval for new egress or new handlers; see
-[Surface diff in CI](/guides/surface-diff/). At deploy time the review lists the
-same sections next to permissions and Secret reads, and `aps deploy` refuses a
-release whose surface digest differs from the reviewed one; see
-[Build and deploy](/guides/build-and-deploy/).
+[Surface diff in CI](/guides/surface-diff/). To run handlers in a cluster,
+deploy the program with `aps deploy`; see
+[Build and deploy](/guides/build-and-deploy/#deploy).
 
 ## Current limitations
 
@@ -343,8 +341,6 @@ release whose surface digest differs from the reviewed one; see
 - No `NetworkPolicy` is generated for egress.
 - Fixture-mode controllers, and therefore `aps test --cluster`, verify handler
   bundles but do not execute handlers.
-- Live acceptance of handlers runs only on the pinned Kubernetes v1.34.3 kind
-  node, with a handler that makes no `fetch` calls.
 
 A runnable example of the flow above — a `feature-settings` input, a handler
 that fetches from `https://flags.example.com`, a handler output and a

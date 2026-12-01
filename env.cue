@@ -41,15 +41,12 @@ tasks: {
 		command: "sh"
 		args: ["scripts/surface_diff_check.sh", "work/surface-diff-check"]
 	}
+	cliTest: {command: "cargo", args: ["test", "--locked", "-p", "cli"]}
+	cliCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "cli", "--all-targets", "--", "-D", "warnings"]}
 	releaseTest: {command: "cargo", args: ["test", "--locked", "-p", "release"]}
 	releaseCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "release", "--all-targets", "--", "-D", "warnings"]}
-	coordinationTest: {command: "cargo", args: ["test", "--locked", "-p", "coordination"]}
-	inventoryTest: {command: "cargo", args: ["test", "--locked", "-p", "inventory"]}
 	compilerCoreTest: {command: "cargo", args: ["test", "--locked", "-p", "compiler-core"]}
-	inventoryCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "inventory", "--all-targets", "--", "-D", "warnings"]}
 	compilerCoreCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "compiler-core", "--all-targets", "--", "-D", "warnings"]}
-	coordinationCheck: {command: "sh", args: ["-c", "cargo clippy --locked -p coordination --all-targets -- -D warnings && cargo check --locked -p coordination --no-default-features"]}
-	registryRuntimeCheck: {command: "cargo", args: ["check", "--locked", "-p", "platform", "--no-default-features"]}
 	containerTest: {command: "cargo", args: ["test", "--locked", "-p", "container"]}
 	containerCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "container", "--all-targets", "--", "-D", "warnings"]}
 	packagingTest: {command: "cargo", args: ["test", "--locked", "-p", "packaging"]}
@@ -76,70 +73,8 @@ tasks: {
 		command: "sh"
 		args: ["-c", "sh scripts/reactor_fixture.sh examples/web-application/program.tsx work/reactor && rm -rf work/reactor/results && target/debug/aps test --cluster --release work/reactor/release --fixture-image work/reactor/fixture-image.tar --output work/reactor/results"]
 	}
-	// Builds and signs the releases the acceptance suite deploys (the CNPG
-	// initial, successor and cleanup examples, the cnpg-owner program and the
-	// handler-output program), fetches the pinned CNPG operator manifest and
-	// writes
-	// work/acceptance/inputs.json. Generates the CNPG types itself rather than
-	// depending on the types tasks: a dependency chain two tasks deep makes
-	// cuenv's module evaluation time out. Needs podman or Docker,
-	// cargo-cyclonedx on PATH and the pinned build images in that engine's
-	// store; see docs/reference/ACCEPTANCE.md.
-	acceptancePrepare: {
-		dependsOn: [build, install]
-		command: "sh"
-		args: ["-c", "deno run --allow-all packages/compiler/src/crds.ts https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml Cluster examples/cnpg/.aps/crds/cnpg.ts v1 && deno run --allow-all packages/compiler/src/crds.ts https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml Cluster examples/cnpg/initial/.aps/crds/cnpg.ts v1 && deno run --allow-all packages/compiler/src/crds.ts https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml Cluster examples/cnpg/cleanup/.aps/crds/cnpg.ts v1 && deno run --allow-all packages/compiler/src/crds.ts https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_backups.yaml Backup examples/cnpg/cleanup/.aps/crds/backup.ts v1 && cargo run --locked -p acceptance --bin acceptance-prepare -- --output work/acceptance"]
-	}
-	// Runs every acceptance scenario, each on its own kind cluster, against
-	// what acceptancePrepare wrote. Needs kind on podman or Docker and the
-	// pinned kind node image in that engine's store. CI runs the same scenarios split across the four
-	// tasks after it.
-	acceptanceTest: {
-		command: "sh"
-		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture"]
-	}
-	acceptanceUpgradeTest: {
-		command: "sh"
-		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture upgrade:: uncertain:: collision::"]
-	}
-	acceptancePhasesTest: {
-		command: "sh"
-		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture phases::"]
-	}
-	acceptanceCleanupTest: {
-		command: "sh"
-		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture cleanup::"]
-	}
-	acceptanceCredentialsTest: {
-		command: "sh"
-		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture credentials:: handlers::"]
-	}
-	// Builds examples/web-application twice with `aps build --cache disabled`
-	// and requires identical outputs, file for file (spec §28
-	// reproducibility). Needs podman or Docker, cargo-cyclonedx on PATH and
-	// the pinned build images in that engine's store. CI runs it nightly; the
-	// compile half runs in the CLI tests on every change.
-	reproducibleBuild: {
-		dependsOn: [build, install]
-		command: "cargo"
-		args: ["run", "--locked", "-p", "acceptance", "--bin", "acceptance-reproduce", "--", "--output", "work/reproducible-build"]
-	}
-	// Builds examples/web-application once with Docker and once with podman,
-	// both with `aps build --cache disabled`, and requires identical outputs
-	// apart from the engine each records as a host tool. Needs both engines,
-	// cargo-cyclonedx on PATH and the pinned build images in both stores. CI
-	// runs it nightly.
-	engineParityBuild: {
-		dependsOn: [build, install]
-		command: "cargo"
-		args: ["run", "--locked", "-p", "acceptance", "--bin", "acceptance-reproduce", "--", "--output", "work/engine-parity", "--engines", "docker,podman"]
-	}
-	acceptanceCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "acceptance", "--all-targets", "--", "-D", "warnings"]}
 	runtimeTest: {command: "cargo", args: ["test", "--locked", "-p", "runtime"]}
 	runtimeCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "runtime", "--all-targets", "--", "-D", "warnings"]}
-	previewTest: {command: "cargo", args: ["test", "--locked", "-p", "platform", "--features", "deployer", "preview_"]}
-	registryTest: {command: "cargo", args: ["test", "--locked", "-p", "deploy", "-p", "platform", "-p", "cli", "--features", "platform/deployer"]}
-	registryCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "deploy", "-p", "platform", "-p", "cli", "--features", "platform/deployer", "--all-targets", "--", "-D", "warnings"]}
 	authorCompilerTest: {
 		dependsOn: [install]
 		command: "deno"

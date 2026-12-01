@@ -4,7 +4,7 @@ description: Documentation for the Apsides compiled Kubernetes controller toolch
 template: splash
 hero:
   title: Compiled reactive GitOps for Kubernetes
-  tagline: Author a bounded resource graph with TSX components, compile it into a fixed plan and native controller, then let privileged CI verify and deploy each generation.
+  tagline: Author a bounded resource graph with TSX components, compile it into a fixed plan and native controller, then deploy it into a cluster with one command.
   actions:
     - text: Get started
       link: /getting-started/
@@ -32,15 +32,12 @@ remain active wire names. TypeScript authoring uses `@apsides/kubernetes`.
 <div class="architecture-flow">
   <div><strong>Declare</strong><span>TSX components describe fixed resources, selected observations, rollout reactions and sandboxed event handlers.</span></div>
   <div><strong>Compile</strong><span>The source closure is evaluated with denied host permissions and becomes validated IR.</span></div>
-  <div><strong>Review</strong><span>Capabilities, handler egress, force risks, lifecycle policy, release integrity and provenance are checked, and deployment binds to the reviewed surface.</span></div>
-  <div><strong>Deploy</strong><span>Privileged CI stages a native controller generation, quiesces the old writer and publishes inventory.</span></div>
+  <div><strong>Review</strong><span>Capabilities, handler egress, force risks and lifecycle policy are recorded in a reviewable surface that `aps diff` compares between versions.</span></div>
+  <div><strong>Deploy</strong><span>`aps deploy` builds the native controller image and applies it with exactly the RBAC its capabilities need.</span></div>
 </div>
 
 Reconciliation uses Kubernetes Server-Side Apply (SSA) only. Force is opt-in at
-the domain or resource level and remains subject to independent policy. Resource
-history is metadata-only inventory through an `InventoryStore` trait, with
-SQLite as the default local backend. OCI is an optional way to
-distribute the new release; upgrades do not require retrieving historical OCI
-artifacts.
+the domain or resource level. The controller creates declared objects that are
+absent and updates only objects it already owns.
 
 [Follow the first local workflow →](/getting-started/)

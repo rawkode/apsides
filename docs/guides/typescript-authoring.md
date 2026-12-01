@@ -113,8 +113,8 @@ security model.
 
 Controller `force` and `prune` options set defaults. Resources may override
 `force` and `deletionPolicy` independently. Force requests SSA field ownership
-takeover subject to policy; it does not bypass adoption or UID checks. A removed
-resource's previous deletion policy controls whether cleanup deletes or orphans it.
+takeover and is recorded as a surface risk. `aps deploy` deletes no managed
+resources, so a resource removed from the program is left in place.
 
 ## Compiler-owned metadata
 

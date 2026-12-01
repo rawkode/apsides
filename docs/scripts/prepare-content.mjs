@@ -8,7 +8,6 @@ const pages = [
   ["404.md", "404.md"],
   ["getting-started.md", "getting-started.md"],
   ["concepts/architecture.md", "concepts/architecture.md"],
-  ["concepts/inventory-prune-upgrades.md", "concepts/inventory-prune-upgrades.md"],
   ["guides/typescript-authoring.md", "guides/typescript-authoring.md"],
   ["guides/build-and-deploy.md", "guides/build-and-deploy.md"],
   ["guides/custom-resources.md", "guides/custom-resources.md"],
@@ -18,19 +17,10 @@ const pages = [
 ];
 
 const references = [
-  ["reference/ACCEPTANCE.md", "reference/acceptance.md", "Acceptance suite"],
-  ["reference/ARTIFACT-RESOLUTION.md", "reference/artifact-resolution.md", "Optional OCI release retrieval"],
-  ["reference/AUDIT.md", "reference/audit.md", "Transition audit history"],
   ["reference/CLI-DISTRIBUTION.md", "reference/cli-distribution.md", "CLI distribution"],
-  ["reference/DEPLOYMENT-CONTRACT.md", "reference/deployment-contract.md", "Provider-neutral deployment protocol"],
-  ["reference/DEPLOYMENT-PERMISSIONS.md", "reference/deployment-permissions.md", "Deployment permissions"],
-  ["reference/INVENTORY.md", "reference/inventory.md", "Resource inventory"],
   ["reference/IR-CONTRACT.md", "reference/ir-contract.md", "IR contract"],
   ["reference/OCI-PACKAGING.md", "reference/oci-packaging.md", "Native controller OCI packaging"],
-  ["reference/PLATFORM-CONTRACT.md", "reference/platform-contract.md", "Platform contract"],
-  ["reference/REVIEW-CONTRACT.md", "reference/review-contract.md", "Deployment review contract"],
   ["reference/SPEC.md", "reference/spec.md", "Apsides specification"],
-  ["reference/STATE-CAPACITY.md", "reference/state-capacity.md", "State capacity admission"],
   ["reference/STATUS.md", "reference/status.md", "Apsides implementation status"],
   ["reference/TOOLCHAIN.md", "reference/toolchain.md", "Toolchain choices"],
 ];
