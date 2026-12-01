@@ -23,16 +23,11 @@ HASH_CHUNK_BYTES = 1024 * 1024
 # Every root workspace member: the copied Cargo.toml lists them all, and cargo
 # refuses to load a workspace with a missing member.
 CRATES = (
-    "acceptance",
     "cli",
     "compiler-core",
     "container",
-    "coordination",
-    "deploy",
     "engine",
-    "inventory",
     "packaging",
-    "platform",
     "release",
     "runtime",
     "test-cluster",

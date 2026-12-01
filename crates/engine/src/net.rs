@@ -1,8 +1,7 @@
 //! Network primitives for `op_apsides_fetch` (see `ops.rs`): the "accept
 //! global unicast only" address classifier, a reusable DNS resolver handle
-//! (real `hickory-resolver`, built once by the caller before any Landlock
-//! lockdown -- see [`EgressResolver`] -- or a fixture-mode `host -> addrs`
-//! override), address vetting + first-successful-connect dialing across
+//! (real `hickory-resolver`, built once by the caller -- see
+//! [`EgressResolver`] -- or a fixture-mode `host -> addrs` override), address vetting + first-successful-connect dialing across
 //! every resolved candidate, and an HTTP/1.1-over-TLS request built on
 //! `hyper`'s low-level connection API over a dedicated `rustls`
 //! `ClientConfig` (webpki roots, no client auth, no OS trust store, no OS
@@ -196,8 +195,8 @@ pub enum ResolveError {
 
 /// An immutable DNS resolver *configuration* for `apsides.fetch`.
 ///
-/// Built **once**, by the caller, before any Landlock lockdown is applied
-/// (see [`resolver_config_from_resolv_conf`]'s doc comment). One
+/// Built **once**, by the caller, at startup (see
+/// [`resolver_config_from_resolv_conf`]'s doc comment). One
 /// `EgressResolver` is shared (via `Arc`) across every `HandlerInvocation`
 /// for the process's lifetime.
 ///
@@ -272,11 +271,8 @@ impl EgressResolver {
 ///
 /// This function itself performs **no I/O**: the caller reads the file (see
 /// [`EgressResolver`]'s doc comment on why this crate never reads it
-/// itself) and passes the contents in -- deliberately, so a caller that
-/// must read the file *before* applying a filesystem lockdown (Landlock)
-/// can do so and hand the already-read bytes to this pure function
-/// afterward, with no code path here that could ever need file access of
-/// its own.
+/// itself) and passes the contents in, so no code path here ever needs
+/// file access of its own.
 ///
 /// # Errors
 ///

@@ -1044,32 +1044,6 @@ fn derive_plan(ir: &Ir, inputs: &BTreeMap<String, &Input>) -> Result<CompiledPla
             source: reaction.source.clone(),
         });
     }
-    request(
-        &mut requests,
-        "activation-check",
-        "ConfigMap",
-        &domain.control_namespace,
-        &format!("apsides-activation-{}", domain.id),
-        "get",
-    )?;
-    request(
-        &mut requests,
-        "platform-policy-check",
-        "ConfigMap",
-        &domain.control_namespace,
-        &format!("apsides-policy-{}", domain.id),
-        "get",
-    )?;
-    for verb in ["get", "update"] {
-        request(
-            &mut requests,
-            "runtime-inventory",
-            "ConfigMap",
-            &domain.control_namespace,
-            &format!("apsides-inventory-{}", domain.id),
-            verb,
-        )?;
-    }
     gaps.insert("rbac-patch-not-field-restricted".to_owned());
     gaps.insert("rbac-update-not-field-restricted".to_owned());
     if ir

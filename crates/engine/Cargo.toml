@@ -28,18 +28,14 @@ serde_json = "1"
 # `ensure_platform_initialized` installs this as V8's entropy source
 # (`v8::V8::set_entropy_source`), so `Math.random`/the internal
 # string-hash seed/the platform RNG never fall back to a time-based seed
-# under Landlock lockdown, which denies `/dev/urandom` like every other
-# path (see the Apsides v0.3 plan, Phase 5c). On this pinned version's
-# Linux backend for `x86_64`/`aarch64`-class targets
-# (`linux_android_with_fallback`), `getrandom::fill` calls the
-# `getrandom(2)` syscall directly and only touches `/dev/urandom` if that
-# syscall itself is unavailable, which Landlock does not make it -- so
-# this needs no file access under lockdown. No non-default features:
-# the syscall backend is already the default for these targets.
+# when `/dev/urandom` is unreadable. On this pinned version's Linux backend
+# for `x86_64`/`aarch64`-class targets (`linux_android_with_fallback`),
+# `getrandom::fill` calls the `getrandom(2)` syscall directly and only
+# touches `/dev/urandom` if that syscall itself is unavailable. No
+# non-default features: the syscall backend is already the default for
+# these targets.
 getrandom = "0.3"
-# Phase 5b `op_apsides_fetch`: promoted from dev-dependencies (Phase 5a used
-# these only in tests/common/mod.rs's `https_get_via_hickory` spike helper).
-# hickory-resolver: explicit-nameserver DNS resolution (no glibc
+# `op_apsides_fetch`: hickory-resolver: explicit-nameserver DNS resolution (no glibc
 # getaddrinfo/`/etc/resolv.conf`) so a resolved address can be vetted before
 # connecting; rustls/tokio-rustls/webpki-roots: a dedicated TLS client
 # config (compiled-in root store, no native OS trust store, no client
@@ -74,15 +70,6 @@ hyper-util = { version = "=0.1.20", features = ["tokio"] }
 # fixture. Default features (`crypto`, `pem`, `ring`) match the `ring`
 # crypto backend already chosen for `rustls`/`tokio-rustls` above.
 rcgen = { version = "0.14", optional = true }
-# Phase 5c filesystem lockdown (see the Apsides v0.3 plan, "5c. Filesystem
-# lockdown"): promoted from `[dev-dependencies]` (where the Phase 5a spike
-# gate first proved the deny-all-before-any-thread ordering in
-# `tests/landlock_order.rs`/`tests/landlock_fs.rs`) to a normal dependency,
-# so `src/lockdown.rs` can expose the same, now-production, lockdown
-# primitives for `runtime::start` to call. Needs no `unsafe` (confirmed by
-# the crate's own docs and this crate's own workspace-lint-clean use of it),
-# so it does not touch the `unsafe_code = "deny"` policy.
-landlock = "0.4"
 
 [features]
 # Review round 5 (decision): the only entry point exposed without this
@@ -106,22 +93,12 @@ test-util = ["dep:rcgen"]
 engine = { path = ".", features = ["test-util"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
 
-# `harness = false`: this binary's `fn main()` controls thread creation
-# order itself (Landlock deny-all on the main thread, *then* V8 platform
-# init, *then* the tokio runtime -- see the file for why), which libtest's
-# default per-`#[test]`-thread harness would not let it guarantee.
-[[test]]
-name = "landlock_order"
-path = "tests/landlock_order.rs"
-harness = false
-
-# `harness = false`: this binary's `fn main()` re-execs itself as a child
-# process that applies a real Landlock lockdown on its own main thread --
-# see the file for why two separate processes, not just two isolates in
-# one, and why that rules out mutating this process's own environment
-# (`std::env::set_var` is `unsafe` as of the 2024 edition, which the
-# workspace's `unsafe_code = "deny"` lint applies to every target of this
-# crate with no exception).
+# `harness = false`: this binary's `fn main()` re-execs itself as two
+# child processes, each of which initializes the V8 platform from scratch,
+# so their seeds are independent -- see the file for why that rules out
+# mutating this process's own environment (`std::env::set_var` is `unsafe`
+# as of the 2024 edition, which the workspace's `unsafe_code = "deny"` lint
+# applies to every target of this crate with no exception).
 [[test]]
 name = "entropy_source"
 path = "tests/entropy_source.rs"

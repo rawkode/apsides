@@ -9,14 +9,14 @@
 //! ([`BufferedOutputSink`]); once (and only if) the handler returns
 //! successfully, every declared output is committed with exactly one
 //! server-side apply each, through
-//! `production::commit_handler_outputs` -- the same authority/claim
-//! re-check reconciler mutations use, under field manager
-//! `apsides-handler-<domainId>`.
+//! `production::commit_handler_outputs` -- the same
+//! uid/resourceVersion-preconditioned write reconciler updates use, under
+//! field manager `apsides-handler-<domainId>`.
 //!
 //! `HandlerRuntime` is driven only by
 //! [`crate::production::ProductionController`]: fixture mode verifies the
 //! embedded bundles against the IR but never executes them (see
-//! `crate::run_locked`). See this module's own tests (a fake `kube::Client`
+//! `crate::run`). See this module's own tests (a fake `kube::Client`
 //! built the same way `production.rs`'s own test module builds one) for
 //! coverage of the dispatch, queue, backoff, and revision-computation
 //! behavior in isolation from that larger harness, and `production.rs`'s
@@ -31,10 +31,9 @@ use compiler_core::{CompiledPlan, Handler, InputMode, Output};
 use kube::Client;
 use kube::api::{Api, ApiResource, DynamicObject};
 use kube::core::GroupVersionKind;
-use platform::RuntimeCondition;
 use serde_json::{Map, Value, json};
 
-use crate::{Observation, RuntimeError};
+use crate::{Observation, RuntimeCondition, RuntimeError};
 
 /// Distinct from [`compiler_core::REVISION_ANNOTATION`] (`apsides.dev/revision`,
 /// the rollout-input revision on a *reacting* resource's desired state):
@@ -63,9 +62,8 @@ const fn budget_as_usize(value: u64) -> usize {
 /// Hard cap on `apsides.fetch` response bytes across one whole invocation.
 /// Not named by the IR (only a per-handler `timeoutMillis`/`maxHeapBytes`
 /// budget is declared) -- from `compiler_core::handler_budgets`, the
-/// single shared source this crate and `platform`'s controller-pod memory
-/// formula both derive from (see the Apsides v0.3 plan, Phase 5b review
-/// item C).
+/// single shared source this crate and the controller-pod memory formula
+/// both derive from.
 const MAX_FETCH_BYTES_TOTAL: usize =
     budget_as_usize(compiler_core::HANDLER_FETCH_BUDGET_TOTAL_BYTES);
 /// Hard cap on concurrent `apsides.fetch` calls within one invocation.
@@ -451,7 +449,7 @@ fn backoff_duration(attempt: u32, base: Duration, max: Duration) -> Duration {
 /// The outcome of [`HandlerRuntime::invoke`]'s commit step: a plain error
 /// code (an ordinary invocation/commit failure -- folded into a
 /// `RuntimeCondition` plus backoff by `dispatch_ready`), or a fatal
-/// [`RuntimeError`] (`Terminating`/`Platform`) that must abort the whole
+/// [`RuntimeError`] (`Terminating`) that must abort the whole
 /// reconcile cycle immediately, the same way a reconciler resource apply
 /// does.
 enum InvokeCommitError {
@@ -724,12 +722,10 @@ impl HandlerRuntime {
 
     /// Computes revisions, enqueues changed handlers, and dispatches at
     /// most one ready queued entry (global concurrency 1, and at most one
-    /// dispatch per cycle -- see the Apsides v0.3 plan, Phase 5b,
-    /// "Delivery", and review item E: reconciles and inventory publishing
-    /// must never be starved by a busy handler queue). Returns the
-    /// conditions to fold into the cycle's existing conditions list, or
-    /// `Err` only for a fatal error (`RuntimeError::Terminating` /
-    /// `RuntimeError::Platform`) that must abort the whole reconcile cycle
+    /// dispatch per cycle, so reconciles are never starved by a busy
+    /// handler queue). Returns the conditions to fold into the cycle's
+    /// existing conditions list, or `Err` only for a fatal error
+    /// (`RuntimeError::Terminating`) that must abort the whole reconcile cycle
     /// the same way a reconciler resource apply does -- every other
     /// failure is already folded into a `RuntimeCondition` plus backoff
     /// before this returns.
@@ -994,9 +990,9 @@ impl HandlerRuntime {
     /// Runs `handler`'s isolate (returning `InvokeCommitError::Code` for
     /// any engine-side failure), then -- only if it returned `Ok` --
     /// commits every declared output through
-    /// `production::commit_handler_outputs`, the SAME authority/claim
-    /// re-check path reconciler mutations use (review item E; "reuse that
-    /// path, don't duplicate it"). Returns the committed uid of every
+    /// `production::commit_handler_outputs`, the same
+    /// uid/resourceVersion-preconditioned write reconciler updates use.
+    /// Returns the committed uid of every
     /// output actually committed, so the caller can refresh
     /// `HandlerState::output_uids`.
     ///
@@ -1087,9 +1083,7 @@ impl HandlerRuntime {
                     &outcome,
                 );
                 outcome.map_err(|error| match error {
-                    RuntimeError::Terminating | RuntimeError::Platform(_) => {
-                        InvokeCommitError::Fatal(error)
-                    }
+                    RuntimeError::Terminating => InvokeCommitError::Fatal(error),
                     other => InvokeCommitError::Code(format!("HANDLER_COMMIT_FAILED:{other}")),
                 })
             }

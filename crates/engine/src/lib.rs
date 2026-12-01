@@ -39,16 +39,12 @@
 //! entry point therefore builds (or obtains) its runtime *before* calling
 //! [`begin_invocation`], never after.
 
-mod lockdown;
 mod net;
 mod ops;
 #[cfg(feature = "test-util")]
 pub mod test_support;
 mod v8_alloc;
 
-pub use lockdown::{
-    LockdownError, LockdownOutcome, apply_deny_all_or_fail_closed, count_process_threads,
-};
 pub use net::{EgressResolver, ResolveError, resolver_config_from_resolv_conf};
 /// Mirrored by `compiler_core::HANDLER_FETCH_REQUEST_BODY_BYTES` for the
 /// controller-pod memory formula -- see that constant's doc comment. A
@@ -665,10 +661,8 @@ pub fn entropy_source_invocation_count() -> usize {
 /// Must run before the first `JsRuntime` is constructed anywhere in the
 /// process; [`prepare_isolate`] (the crate's only `JsRuntime::new` call
 /// site) calls it, so nothing else in this crate needs to. Exposed
-/// publicly only so a caller that also needs to coordinate with something
-/// outside this crate (e.g. applying a Landlock lockdown before V8 spawns
-/// its worker threads — see `tests/landlock_order.rs`) can force it at a
-/// specific point.
+/// publicly so a caller can force platform initialization (and V8's
+/// worker thread pool) at a point of its choosing.
 pub fn ensure_platform_initialized() {
     PLATFORM_INIT.call_once(|| {
         // Must happen before `JsRuntime::init_platform`/`v8::V8::initialize`;
@@ -678,10 +672,10 @@ pub fn ensure_platform_initialized() {
         // first thing in `deno_core` that can trigger that, so this call
         // must come strictly first, which the `Once` above guarantees.
         v8::V8::set_flags_from_string(SPIKE_V8_FLAGS);
-        // Under a Landlock lockdown (see the Apsides v0.3 plan, Phase 5c),
-        // `/dev/urandom` is denied like every other path. Without an
-        // explicit entropy source, V8 silently falls back to a time-based
-        // seed for the platform RNG (used for, among other things, mmap/ASLR
+        // Without an installed entropy source, V8 reads `/dev/urandom` and
+        // silently falls back to a time-based seed if that read fails (a
+        // minimal container image, or a sandbox that hides device nodes):
+        // a time-based seed for the platform RNG (used for, among other things, mmap/ASLR
         // hints) and for each isolate's own RNG (`Math.random` and the
         // internal string-hash seed -- a predictable hash seed reopens hash
         // flooding through attacker-influenced input, e.g. an
@@ -692,9 +686,9 @@ pub fn ensure_platform_initialized() {
         // route through `linux_android_with_fallback`, which calls the
         // syscall first and only touches `/dev/urandom` if the syscall
         // itself is unavailable -- ENOSYS on a pre-3.17 kernel, or EPERM
-        // under a seccomp filter that blocks it; Landlock is neither), so
-        // this needs no file access under lockdown. Set before platform
-        // init, per `v8::V8::set_entropy_source`'s own contract.
+        // under a seccomp filter that blocks it), so this needs no file
+        // access at all. Set before platform init, per
+        // `v8::V8::set_entropy_source`'s own contract.
         v8::V8::set_entropy_source(|buffer| {
             ENTROPY_SOURCE_CALLS.fetch_add(1, Ordering::Relaxed);
             getrandom::fill(buffer).is_ok()
@@ -857,7 +851,7 @@ pub const FIXTURE_ACKNOWLEDGEMENT: &str = "disposable-cluster-only";
 /// config surface that could supply one), and nothing may ever build one
 /// from anything a request or a handler's own event payload could
 /// influence -- the same posture as `runtime`'s own
-/// `FIXTURE_ACKNOWLEDGEMENT` constant and `allowNoLandlock` escape hatch.
+/// `FIXTURE_ACKNOWLEDGEMENT` constant.
 #[derive(Debug, Clone)]
 pub struct FixtureEgressOverride {
     pub acknowledgement: String,
@@ -964,7 +958,7 @@ pub struct HandlerInvocation<'a> {
     pub sink: Arc<dyn OutputSink>,
     /// The shared, built-once DNS resolver `apsides.fetch` dials through
     /// -- see [`EgressResolver::new`]'s doc comment for why this must be
-    /// built once by the caller (before any Landlock lockdown) and reused
+    /// built once by the caller and reused
     /// across every invocation, never rebuilt per call. `None` is only
     /// valid when every host `egress.allowed` lists is also covered by
     /// `egress.resolver_override` (fixture/test mode); a real deployment

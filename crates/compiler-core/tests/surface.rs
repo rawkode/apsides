@@ -243,32 +243,13 @@ fn permission(
 }
 
 /// The complete, exact permission set for `web_application()`: the
-/// reconciler's control-plane bookkeeping (activation check, platform policy
-/// check, runtime inventory — merged onto one row since they share
-/// namespace/apiGroup/resource), its own rollout-key secret, and every
-/// declared or observed object's own read/write authority. `patch` is never
-/// claimed on `external-settings` (an external input, never written), and
-/// `update` is never claimed on the activation/policy `ConfigMap`s (which the
-/// reconciler only ever reads) — each verb keeps only the names capabilities
-/// actually requested it for, never every name in the group.
+/// reconciler's own rollout-key secret and every declared or observed
+/// object's own read/write authority. `patch` is never claimed on
+/// `external-settings` (an external input, never written); each verb keeps
+/// only the names capabilities actually requested it for, never every name in
+/// the group.
 fn expected_permissions() -> Vec<SurfacePermission> {
     vec![
-        permission(
-            "apsides-system",
-            "",
-            "configmaps",
-            vec![
-                verb(
-                    "get",
-                    &[
-                        "apsides-activation-team-api-production",
-                        "apsides-inventory-team-api-production",
-                        "apsides-policy-team-api-production",
-                    ],
-                ),
-                verb("update", &["apsides-inventory-team-api-production"]),
-            ],
-        ),
         permission(
             "apsides-system",
             "",

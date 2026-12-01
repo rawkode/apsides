@@ -6,7 +6,9 @@
 use kube::api::{PatchParams, ValidationDirective};
 use serde_json::Value;
 
-use crate::Result;
+use crate::RuntimeError;
+
+type Result<T> = std::result::Result<T, RuntimeError>;
 
 #[derive(Clone, Copy)]
 pub enum ApplyPrecondition<'a> {
@@ -43,8 +45,8 @@ impl ConditionalApplyRequest {
 
 /// Clone a desired object and add the exact UID/resourceVersion preconditions for strict SSA.
 ///
-/// The caller remains responsible for authenticated claim checks, fresh absence/existence
-/// evidence, dry-run interpretation, and revalidation immediately before a live write.
+/// The caller remains responsible for ownership checks, fresh absence/existence evidence,
+/// dry-run interpretation, and revalidation immediately before a live write.
 /// The caller must also bind the desired apiVersion/kind to its selected API endpoint.
 /// Existing UID/resourceVersion fields in the desired value are discarded before the supplied
 /// precondition is installed; the caller's desired value is never modified.
@@ -58,27 +60,23 @@ pub fn conditional_apply_request(
     force: bool,
     precondition: ApplyPrecondition<'_>,
 ) -> Result<ConditionalApplyRequest> {
-    if !super::valid_name(name)
-        || !super::valid_namespace(namespace)
+    if !valid_name(name)
+        || !valid_namespace(namespace)
         || field_manager.is_empty()
         || field_manager.len() > 128
         || field_manager.chars().any(char::is_control)
     {
-        return Err(super::invalid(
-            "conditional apply request parameters are invalid",
-        ));
+        return Err(invalid("conditional apply request parameters are invalid"));
     }
     let mut payload = desired.clone();
     let metadata = payload
         .get_mut("metadata")
         .and_then(Value::as_object_mut)
-        .ok_or_else(|| super::invalid("conditional apply desired metadata is invalid"))?;
+        .ok_or_else(|| invalid("conditional apply desired metadata is invalid"))?;
     if metadata.get("name").and_then(Value::as_str) != Some(name)
         || metadata.get("namespace").and_then(Value::as_str) != Some(namespace)
     {
-        return Err(super::invalid(
-            "conditional apply desired metadata is invalid",
-        ));
+        return Err(invalid("conditional apply desired metadata is invalid"));
     }
     metadata.remove("uid");
     metadata.remove("resourceVersion");
@@ -97,7 +95,7 @@ pub fn conditional_apply_request(
             resource_version,
         } => {
             if uid.is_empty() || uid.chars().any(char::is_control) {
-                return Err(super::invalid("conditional apply UID is invalid"));
+                return Err(invalid("conditional apply UID is invalid"));
             }
             validate_version(resource_version)?;
             metadata.insert("uid".into(), Value::String(uid.into()));
@@ -114,11 +112,33 @@ pub fn conditional_apply_request(
 
 fn validate_version(value: &str) -> Result<()> {
     if value.is_empty() || value == "0" || value.chars().any(char::is_control) {
-        return Err(super::invalid(
-            "conditional apply resource version is invalid",
-        ));
+        return Err(invalid("conditional apply resource version is invalid"));
     }
     Ok(())
+}
+
+fn invalid(message: &str) -> RuntimeError {
+    RuntimeError::Plan(message.into())
+}
+
+fn valid_namespace(value: &str) -> bool {
+    value.len() <= 63 && !value.contains('.') && valid_name(value)
+}
+
+fn valid_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 253
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
 }
 
 #[cfg(test)]
@@ -251,7 +271,7 @@ mod tests {
         let private = "private-version";
         let error = attempt(&valid, &format!("bad\n{private}"), "apsides-example")
             .err()
-            .ok_or_else(|| super::super::invalid("invalid private version was accepted"))?
+            .ok_or_else(|| invalid("invalid private version was accepted"))?
             .to_string();
         assert!(!error.contains(private));
         Ok(())

@@ -11,7 +11,7 @@
 //!
 //! Every `#[test]` here returns `Result<(), String>` and propagates
 //! failures with `?`/explicit `Err(...)` returns, matching this crate's
-//! established convention (see `tests/landlock_fs.rs`) of never using
+//! established convention of never using
 //! `unwrap`/`expect`/`panic!`/`unreachable!` -- all denied by the
 //! workspace's clippy lints, including in test code.
 

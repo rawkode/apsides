@@ -1,7 +1,17 @@
+//! Production mode: a long-running controller inside the cluster, using
+//! the Pod's automounted service account identity.
+//!
+//! Each cycle applies the plan's `ConfigMap`s, runs any ready event
+//! handler, evaluates rollouts, and applies the remaining resources, then
+//! waits for a watched input to change (or the poll interval to elapse).
+//! The controller creates absent objects and updates only objects its own
+//! field manager already owns; it never adopts an object some other writer
+//! created.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     convert::Infallible,
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -9,33 +19,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-use base64::Engine as _;
 use compiler_core::{
     CompiledPlan, InputMode, InputSnapshot, Resource, RolloutKey, RolloutOutcome, evaluate_rollout,
 };
-use deploy::{ResourceIdentity, RuntimeObservation};
-use hickory_resolver::config::{NameServerConfig, ResolverConfig};
 use http_body_util::Full;
 use hyper::{Request, Response, StatusCode, body::Bytes, service::service_fn};
 use hyper_util::rt::TokioIo;
+use k8s_openapi::api::core::v1::Secret;
 use kube::{
-    Client, Config,
+    Api, Client, Config,
     api::{DynamicObject, ListParams, Patch},
 };
-use platform::{
-    ActivationStatus, ApplyPrecondition, ApprovedClaim, RuntimeAuthority, RuntimeBinding,
-    RuntimeCondition, RuntimeInventory, SCHEMA_VERSION, VerifiedActivation, Versioned,
-    conditional_apply_request,
-};
-use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Write as _;
 use tokio::sync::{Mutex, RwLock, watch};
 
 use crate::{
-    KubeRuntimeClient, LockdownState, Observation, RuntimeClient, RuntimeError, block_reason,
-    insert_revision, manager_main_resource_entries, normalized_object, validate_exact_apply_owner,
+    KubeRuntimeClient, Observation, RuntimeClient, RuntimeCondition, RuntimeError, block_reason,
+    insert_revision, manager_main_resource_entries, normalized_object,
+    ssa_request::{ApplyPrecondition, conditional_apply_request},
+    validate_exact_apply_owner, validate_existing_owner,
 };
 
 const MAX_DIAGNOSTIC_CONDITIONS: usize = 256;
@@ -43,41 +47,26 @@ const MAX_POLL_MILLIS: u64 = 30_000;
 const MAX_BACKOFF_MILLIS: u64 = 60_000;
 const MAX_MUTATION_INTERVAL_MILLIS: u64 = 60_000;
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ApiAccess {
-    Proxy,
-}
-
-const PROXY_CA_PATH: &str = "/etc/apsides/proxy/ca.crt";
-const PROXY_CERT_PATH: &str = "/etc/apsides/proxy/tls.crt";
-const PROXY_KEY_PATH: &str = "/etc/apsides/proxy/tls.key";
-/// Read once, in `read_production_startup_files`, during `startup::start`'s
-/// synchronous phase, before Landlock lockdown -- see the Apsides v0.3
-/// plan, Phase 5c. Every production startup reads this file: the proxy
-/// Service is reached by hostname (`apsides-proxy-<generation>.<namespace>.svc`),
-/// so DNS is needed on every (re)connect, independent of whether any
-/// declared handler also has egress hosts.
+/// Read at startup, only when some declared handler has egress hosts: the
+/// handler egress resolver takes its nameservers from it (see
+/// `engine::resolver_config_from_resolv_conf`).
 const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
-
-/// Small, fixed upper bounds for each proxy identity file -- a CA bundle,
-/// leaf certificate or private key is at most a few KiB in practice; these
-/// are generous enough for a multi-certificate chain while still bounding
-/// how much of `read_production_startup_files`'s one-shot pre-lockdown read
-/// budget any single file can consume.
-const PROXY_CA_MAX_BYTES: u64 = 64 * 1024;
-const PROXY_CERT_MAX_BYTES: u64 = 64 * 1024;
-const PROXY_KEY_MAX_BYTES: u64 = 64 * 1024;
 const RESOLV_CONF_MAX_BYTES: u64 = 64 * 1024;
 
-/// Explicit production startup data. None of these values grants authority;
-/// protected platform records must independently match the binding.
+/// Exact byte length of the rollout key held in
+/// `apsides-rollout-key-<domainId>`.
+const ROLLOUT_KEY_BYTES: usize = 32;
+const MAX_ROLLOUT_KEY_ID_BYTES: usize = 253;
+
+/// Production startup configuration, read from the file named by
+/// [`crate::CONFIG_PATH_ENV`]. None of these values grants authority: the
+/// controller's permissions are exactly its service account's RBAC.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProductionConfig {
-    pub api_access: ApiAccess,
-    pub control_namespace: String,
-    pub binding: RuntimeBinding,
+    /// Must equal the embedded IR's digest, so an image/config mismatch
+    /// fails at startup instead of reconciling the wrong plan.
+    pub ir_digest: String,
     pub poll_interval_millis: u64,
     pub base_backoff_millis: u64,
     pub max_backoff_millis: u64,
@@ -90,18 +79,7 @@ pub struct ProductionConfig {
 struct DiagnosticSnapshot {
     schema_version: &'static str,
     domain: String,
-    build_digest: String,
-    generation: String,
-    /// The effective filesystem-lockdown state established at startup
-    /// (`startup::start`, before this controller's diagnostics server ever
-    /// binds) -- see the Apsides v0.3 plan, Phase 5c. Always
-    /// `LockdownState::Landlock` or `LockdownState::LandlockPartial` in
-    /// practice, never `NoneFixture`: `start` fails closed before reaching
-    /// `run_production` at all when the kernel enforces nothing, since
-    /// production mode never accepts the fixture-only `allowNoLandlock`
-    /// escape hatch. Exposed anyway so the fail-closed contract is directly
-    /// observable, not merely asserted by tests elsewhere.
-    lockdown: LockdownState,
+    ir_digest: String,
     phase: DiagnosticPhase,
     cache: CacheState,
     blocked_targets: usize,
@@ -128,8 +106,7 @@ struct DiagnosticCondition {
     resource_id: Option<String>,
 }
 
-/// One declared handler's dispatch status -- see the Apsides v0.3 plan,
-/// Phase 5b, "Conditions and observability". `queue_depth` is 0 or 1: the
+/// One declared handler's dispatch status. `queue_depth` is 0 or 1: the
 /// queue coalesces per handler (see `handlers::HandlerRuntime::enqueue`),
 /// so at most one event is ever pending for a given handler at once.
 #[derive(Clone, Serialize)]
@@ -148,7 +125,6 @@ enum DiagnosticPhase {
     Ready,
     Degraded,
     Draining,
-    Inactive,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -173,14 +149,12 @@ struct Diagnostics {
 }
 
 impl Diagnostics {
-    fn new(binding: &RuntimeBinding, lockdown: LockdownState) -> Self {
+    fn new(domain: &str, ir_digest: &str) -> Self {
         Self {
             snapshot: RwLock::new(DiagnosticSnapshot {
                 schema_version: "apsides.dev/runtime-status/v1",
-                domain: binding.domain_id.clone(),
-                build_digest: binding.build_digest.clone(),
-                generation: binding.generation_id.clone(),
-                lockdown,
+                domain: domain.to_owned(),
+                ir_digest: ir_digest.to_owned(),
                 phase: DiagnosticPhase::Starting,
                 cache: CacheState::Pending,
                 blocked_targets: 0,
@@ -313,336 +287,87 @@ pub(crate) struct ProductionController {
     plan: CompiledPlan,
     config: ProductionConfig,
     kube: KubeRuntimeClient,
-    authority: RuntimeAuthority,
     diagnostics: Arc<Diagnostics>,
     terminating: Arc<AtomicBool>,
     last_mutation: Mutex<Option<Instant>>,
-    last_successful_apply: Mutex<BTreeMap<ResourceIdentity, (String, String)>>,
+    /// The live `resourceVersion` and desired-state digest of each
+    /// resource's last successful apply, keyed by resource id. An existing
+    /// object whose version and desired state both still match is skipped
+    /// without even a dry-run.
+    last_successful_apply: Mutex<BTreeMap<String, (String, String)>>,
     /// `None` for a domain with no declared handlers (no isolate, no
     /// background writer task, no DNS resolver ever built). `Some` is
     /// behind a `Mutex` for interior mutability -- every `&self` reconcile
     /// method needs `&mut` access to run one dispatch cycle, and handler
-    /// dispatch is itself serialized to global concurrency 1 (see the
-    /// Apsides v0.3 plan, Phase 5b), so the lock is never contended.
+    /// dispatch is itself serialized to global concurrency 1, so the lock
+    /// is never contended.
     handler_runtime: Option<Mutex<crate::handlers::HandlerRuntime>>,
 }
 
-struct CycleResult {
-    observations: Vec<RuntimeObservation>,
-    conditions: Vec<RuntimeCondition>,
-}
-
 enum CycleControl {
-    Continue,
     Terminate,
     Retry(&'static str),
 }
 
-/// Everything `read_production_startup_files` reads from the filesystem and
-/// derives from those bytes, during `startup::start`'s synchronous
-/// pre-lockdown phase: the proxy client identity, already converted into
-/// the exact in-memory shapes `kube::Config` takes (never a file path), and
-/// the DNS material `kube_connector::build_client` needs to reach the proxy
-/// Service by hostname without glibc's `getaddrinfo`.
-pub(crate) struct ProductionStartupFiles {
-    /// `PROXY_CA_PATH`'s PEM bundle, parsed into DER certificates --
-    /// `kube::Config::root_cert`'s exact shape. `root_cert_file` is never
-    /// set: the file is read exactly once, here.
-    root_cert_der: Vec<Vec<u8>>,
-    /// `PROXY_CERT_PATH`'s PEM bytes, base64-encoded --
-    /// `kube::Config::auth_info::client_certificate_data`'s exact shape
-    /// (`kube-client` base64-decodes it straight back to these same bytes;
-    /// see `AuthInfo::load_client_certificate`). `client_certificate` (the
-    /// file-path field) is never set.
-    client_certificate_data: String,
-    /// `PROXY_KEY_PATH`'s PEM bytes, base64-encoded, the same way as
-    /// `client_certificate_data` above.
-    client_key_data: SecretString,
-    /// The proxy's certificate SAN / mTLS SNI, and (unlike the brief
-    /// Phase 5c revision this replaces) `cluster_url`'s host too --
-    /// `apsides-proxy-<generation>.<namespace>.svc`, unchanged from before
-    /// Phase 5c. This is not itself a resolvable DNS record; real cluster
-    /// DNS only serves the fully-qualified `<name>.<namespace>.svc.<cluster-domain>`
-    /// form, reached the same way glibc's `getaddrinfo` always reached it
-    /// here: `resolv.conf`'s `search`-list expansion, gated by `ndots` --
-    /// see `kube_resolver_config`/`kube_resolver_ndots` and
-    /// `kube_connector::build_resolver`. Deriving the cluster domain
-    /// ourselves from a single assumed `resolv.conf` line (the previous
-    /// revision's approach) broke wherever the node's search list carries
-    /// extra, cloud-injected suffixes after the three standard Kubernetes
-    /// ones (EKS appends `ec2.internal`, GKE appends `c.<project>.internal
-    /// google.internal`, GitHub Actions runners append an Azure suffix --
-    /// see `crates/test-cluster/src/manifests.rs`'s `sentinel_host`, which
-    /// works around the identical problem for an unrelated probe): the
-    /// *real* cluster domain is not reliably the search list's last entry
-    /// once another suffix follows it. Replicating full search-list
-    /// expansion has no such assumption to get wrong.
-    server_name: String,
-    /// `https://<server_name>:8443` -- the same short, non-FQDN host
-    /// `server_name` names. Resolved through `kube_resolver_config`'s
-    /// search list, exactly as glibc resolved it before Phase 5c.
-    cluster_url: http::Uri,
-    /// `RESOLV_CONF_PATH`'s `nameserver` *and* `search` lines, for
-    /// `kube_connector::build_client`'s own hickory resolver --
-    /// deliberately including the search list (unlike
-    /// `engine::resolver_config_from_resolv_conf`, used only for
-    /// already-FQDN handler egress hosts, which must never have a search
-    /// list applied to them).
-    kube_resolver_config: ResolverConfig,
-    /// `RESOLV_CONF_PATH`'s `options ndots:N` value (glibc/hickory's
-    /// shared default, 1, if absent or malformed) -- see
-    /// `kube_connector::build_resolver`.
-    kube_resolver_ndots: usize,
-    /// `RESOLV_CONF_PATH`'s raw contents, for `HandlerRuntime::new`'s own
-    /// (separately built, handler-egress-only) resolver config -- see the
-    /// Apsides v0.3 plan, Phase 5b.
-    resolv_conf_contents: String,
-}
-
-/// Reads every file `ProductionConfig` needs and converts each into the
-/// in-memory shape its consumer takes -- see [`ProductionStartupFiles`].
-/// Called once, by `startup::start`, before Landlock lockdown; nothing
-/// downstream of it (`run_production` and everything it calls) ever opens
-/// a file again.
+/// Runs production mode until termination is requested.
 ///
 /// # Errors
 ///
-/// Returns an error if the generation identifier is not a DNS label, if
-/// any required file is missing, oversized or not UTF-8 (`resolv.conf`
-/// only) or not valid PEM (the CA bundle only), or if `resolv.conf` has no
-/// `nameserver` line.
-pub(crate) fn read_production_startup_files(
-    config: &ProductionConfig,
-) -> Result<ProductionStartupFiles, RuntimeError> {
-    let ApiAccess::Proxy = config.api_access;
-    let generation = &config.binding.generation_id;
-    if !valid_dns_label(generation) {
-        return Err(RuntimeError::Configuration(
-            "proxy generation identifier is not a DNS label".into(),
-        ));
-    }
-    let server_name = format!(
-        "apsides-proxy-{generation}.{}.svc",
-        config.control_namespace
-    );
-
-    let ca_pem = crate::read_bounded_file(
-        std::path::Path::new(PROXY_CA_PATH),
-        PROXY_CA_MAX_BYTES,
-        "proxy client CA",
-    )?;
-    let cert_pem = crate::read_bounded_file(
-        std::path::Path::new(PROXY_CERT_PATH),
-        PROXY_CERT_MAX_BYTES,
-        "proxy client certificate",
-    )?;
-    let key_pem = crate::read_bounded_file(
-        std::path::Path::new(PROXY_KEY_PATH),
-        PROXY_KEY_MAX_BYTES,
-        "proxy client key",
-    )?;
-    let resolv_conf_bytes = crate::read_bounded_file(
-        std::path::Path::new(RESOLV_CONF_PATH),
-        RESOLV_CONF_MAX_BYTES,
-        "resolv.conf",
-    )?;
-    let resolv_conf_contents = String::from_utf8(resolv_conf_bytes)
-        .map_err(|_error| RuntimeError::Configuration("resolv.conf is not UTF-8".into()))?;
-
-    let root_cert_der = parse_ca_der(&ca_pem)?;
-    let client_certificate_data = base64::engine::general_purpose::STANDARD.encode(&cert_pem);
-    let client_key_data =
-        SecretString::from(base64::engine::general_purpose::STANDARD.encode(&key_pem));
-
-    let (kube_resolver_config, kube_resolver_ndots) = proxy_resolver_config(&resolv_conf_contents)?;
-    let cluster_url = format!("https://{server_name}:8443")
-        .parse()
-        .map_err(|_| RuntimeError::Configuration("invalid fixed proxy API URL".into()))?;
-
-    Ok(ProductionStartupFiles {
-        root_cert_der,
-        client_certificate_data,
-        client_key_data,
-        server_name,
-        cluster_url,
-        kube_resolver_config,
-        kube_resolver_ndots,
-        resolv_conf_contents,
-    })
-}
-
-/// Parses a PEM bundle into the DER-encoded `CERTIFICATE` blocks it
-/// contains, in file order -- `kube::Config::root_cert`'s exact shape.
-/// Mirrors `kube_client::config::certs` (which is `pub(crate)` to that
-/// crate, not reusable directly).
-///
-/// # Errors
-///
-/// Returns an error if the bytes are not valid PEM, or contain no
-/// `CERTIFICATE` block at all.
-fn parse_ca_der(pem_bytes: &[u8]) -> Result<Vec<Vec<u8>>, RuntimeError> {
-    let blocks = pem::parse_many(pem_bytes)
-        .map_err(|error| RuntimeError::Configuration(format!("proxy client CA: {error}")))?;
-    let der: Vec<Vec<u8>> = blocks
-        .into_iter()
-        .filter(|block| block.tag() == "CERTIFICATE")
-        .map(pem::Pem::into_contents)
-        .collect();
-    if der.is_empty() {
-        return Err(RuntimeError::Configuration(
-            "proxy client CA contains no CERTIFICATE PEM blocks".into(),
-        ));
-    }
-    Ok(der)
-}
-
-/// Parses `nameserver`, `search`, and `options ndots:N` directives out of
-/// `resolv.conf`-shaped `contents` into a hickory [`ResolverConfig`]
-/// (nameservers *and* the search list) and the `ndots` value -- together,
-/// the exact glibc `getaddrinfo` search-list-expansion inputs the proxy's
-/// short, non-FQDN hostname (`apsides-proxy-<generation>.<namespace>.svc`)
-/// depended on before Phase 5c (see [`ProductionStartupFiles::server_name`]'s
-/// doc comment for why deriving a single assumed "cluster domain" instead
-/// is not equivalent). `ndots` defaults to `1` -- glibc's and hickory's
-/// shared default -- if `resolv.conf` sets no `options ndots:N` at all;
-/// Kubernetes pods normally set `ndots:5`.
-///
-/// Deliberately separate from `engine::resolver_config_from_resolv_conf`
-/// (used only for already-FQDN handler egress hosts, which must never
-/// have this search list applied to them -- see that function's own doc
-/// comment on why a handler-egress lookup has nothing for `ndots`/search
-/// expansion to usefully do). Only the *last* `search` line counts, the
-/// same way `resolv.conf(5)` documents for `search`/`domain` (kubelet
-/// only ever writes one, but a hand-edited or multi-source file could
-/// have more).
-///
-/// This function performs no I/O: the caller reads `resolv.conf` and hands
-/// the contents in (see `read_production_startup_files`), the same
-/// discipline `engine::resolver_config_from_resolv_conf` documents for the
-/// same reason.
-///
-/// # Errors
-///
-/// Returns `Err` if no `nameserver` line yields a parseable IP address.
-fn proxy_resolver_config(contents: &str) -> Result<(ResolverConfig, usize), RuntimeError> {
-    let mut ips: Vec<IpAddr> = Vec::new();
-    let mut search: Vec<hickory_proto::rr::Name> = Vec::new();
-    let mut ndots: usize = 1;
-    for line in contents.lines() {
-        let uncommented = line.split(['#', ';']).next().unwrap_or("");
-        let mut tokens = uncommented.split_whitespace();
-        match tokens.next() {
-            Some("nameserver") => {
-                if let Some(ip) = tokens.next().and_then(|token| token.parse::<IpAddr>().ok()) {
-                    ips.push(ip);
-                }
-            }
-            Some("search") => {
-                search = tokens
-                    .filter_map(|domain| hickory_proto::rr::Name::from_ascii(domain).ok())
-                    .collect();
-            }
-            Some("options") => {
-                for option in tokens {
-                    if let Some(value) = option
-                        .strip_prefix("ndots:")
-                        .and_then(|value| value.parse::<usize>().ok())
-                    {
-                        ndots = value;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if ips.is_empty() {
-        return Err(RuntimeError::Configuration(
-            "resolv.conf has no nameserver line".into(),
-        ));
-    }
-    let name_servers = ips.into_iter().map(NameServerConfig::udp_and_tcp).collect();
-    Ok((
-        ResolverConfig::from_parts(None, search, name_servers),
-        ndots,
-    ))
-}
-
+/// Returns an error if the configuration does not match the embedded IR,
+/// the in-cluster Kubernetes configuration is unavailable, a required
+/// startup file cannot be read, or the diagnostics listener cannot bind.
 pub(crate) async fn run_production(
     plan: &CompiledPlan,
     config: ProductionConfig,
-    files: ProductionStartupFiles,
     handlers: &'static [(&'static str, &'static str)],
-    lockdown: LockdownState,
 ) -> Result<(), RuntimeError> {
     validate_production_config(plan, &config)?;
+    let resolv_conf_contents = if plan
+        .ir
+        .handlers
+        .iter()
+        .any(|handler| !handler.egress.is_empty())
+    {
+        let bytes = crate::read_bounded_file(
+            std::path::Path::new(RESOLV_CONF_PATH),
+            RESOLV_CONF_MAX_BYTES,
+            "resolv.conf",
+        )?;
+        Some(
+            String::from_utf8(bytes)
+                .map_err(|_| RuntimeError::Configuration("resolv.conf is not UTF-8".into()))?,
+        )
+    } else {
+        None
+    };
     crate::install_rustls_provider()?;
-    let mut kube_config = production_kube_config(&files);
+    let mut kube_config = Config::incluster().map_err(|error| {
+        RuntimeError::Configuration(format!("in-cluster Kubernetes configuration: {error}"))
+    })?;
     kube_config.connect_timeout = Some(Duration::from_secs(5));
     kube_config.read_timeout = Some(Duration::from_secs(15));
     kube_config.write_timeout = Some(Duration::from_secs(15));
     kube_config.default_retry = false;
-    let client = crate::kube_connector::build_client(
-        &kube_config,
-        files.kube_resolver_config.clone(),
-        files.kube_resolver_ndots,
-    )?;
+    let client = Client::try_from(kube_config)
+        .map_err(|error| RuntimeError::Configuration(error.to_string()))?;
     run_production_with_client(
         plan,
         config,
         client,
-        &files.resolv_conf_contents,
+        resolv_conf_contents.as_deref(),
         handlers,
-        lockdown,
     )
     .await
-}
-
-/// Builds the `kube::Config` for the proxy connection entirely from
-/// already-in-memory data (see [`ProductionStartupFiles`]): `root_cert` as
-/// DER certificates, `auth_info.client_certificate_data`/`client_key_data`
-/// as base64 PEM. `root_cert_file`, `auth_info.client_certificate` and
-/// `auth_info.client_key` (the file-path fields) are never set -- nothing
-/// this `Config` is used to build ever opens a file, including on
-/// reconnect (see `kube_connector::build_client`).
-fn production_kube_config(files: &ProductionStartupFiles) -> Config {
-    let mut kube_config = Config::new(files.cluster_url.clone());
-    kube_config.root_cert = Some(files.root_cert_der.clone());
-    kube_config.auth_info.client_certificate_data = Some(files.client_certificate_data.clone());
-    kube_config.auth_info.client_key_data = Some(files.client_key_data.clone());
-    kube_config.tls_server_name = Some(files.server_name.clone());
-    kube_config
-}
-
-fn valid_dns_label(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 51
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        && value
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && value
-            .as_bytes()
-            .last()
-            .is_some_and(u8::is_ascii_alphanumeric)
 }
 
 async fn run_production_with_client(
     plan: &CompiledPlan,
     config: ProductionConfig,
     client: Client,
-    resolv_conf_contents: &str,
+    resolv_conf_contents: Option<&str>,
     handlers: &'static [(&'static str, &'static str)],
-    lockdown: LockdownState,
 ) -> Result<(), RuntimeError> {
-    let authority = RuntimeAuthority::new(
-        client.clone(),
-        &config.control_namespace,
-        config.binding.clone(),
-    )?;
-    let diagnostics = Arc::new(Diagnostics::new(&config.binding, lockdown));
+    let diagnostics = Arc::new(Diagnostics::new(&plan.ir.domain.id, &plan.ir_digest));
     let listener = tokio::net::TcpListener::bind(config.diagnostics_bind)
         .await
         .map_err(|error| RuntimeError::Configuration(format!("diagnostics listener: {error}")))?;
@@ -654,18 +379,13 @@ async fn run_production_with_client(
     let handler_runtime = if plan.ir.handlers.is_empty() {
         None
     } else {
-        // `resolv_conf_contents` was already read once, before Landlock
-        // lockdown, by `read_production_startup_files` -- `HandlerRuntime::new`
-        // itself never reads the file, only parses the contents it is
-        // handed. See the Apsides v0.3 plan, Phase 5b review item 3 and
-        // Phase 5c.
         let mut runtime = crate::handlers::HandlerRuntime::new(
             plan,
             handlers,
             crate::handlers::handler_field_manager(&plan.ir.domain.id),
             Duration::from_millis(config.base_backoff_millis),
             Duration::from_millis(config.max_backoff_millis),
-            Some(resolv_conf_contents),
+            resolv_conf_contents,
         )?;
         runtime.seed_from_annotations(plan, &client).await;
         Some(Mutex::new(runtime))
@@ -678,7 +398,6 @@ async fn run_production_with_client(
             plan.ir.domain.budgets.max_concurrent_requests,
             &plan.ir.domain.id,
         ),
-        authority,
         diagnostics,
         terminating,
         last_mutation: Mutex::new(None),
@@ -700,13 +419,9 @@ fn validate_production_config(
             "test-only IR cannot run in production mode".into(),
         ));
     }
-    if config.binding.ir_digest != plan.ir_digest
-        || config.binding.domain_id != plan.ir.domain.id
-        || config.binding.cluster_binding != plan.ir.domain.cluster_binding
-        || config.control_namespace != plan.ir.domain.control_namespace
-    {
+    if config.ir_digest != plan.ir_digest {
         return Err(RuntimeError::Configuration(
-            "production binding does not match the validated embedded IR".into(),
+            "production IR digest does not match the validated embedded IR".into(),
         ));
     }
     if !(100..=MAX_POLL_MILLIS).contains(&config.poll_interval_millis)
@@ -722,12 +437,62 @@ fn validate_production_config(
     Ok(())
 }
 
+/// Whether the plan needs the domain's rollout key: only an observed
+/// sensitive input contributes keyed (HMAC) material to a rollout revision.
+fn requires_rollout_key(plan: &CompiledPlan) -> bool {
+    plan.ir
+        .inputs
+        .iter()
+        .any(|input| matches!(input.mode, InputMode::Observed) && input.sensitive)
+}
+
+/// The control-namespace Secret holding the domain's rollout key.
+fn rollout_key_secret_name(domain_id: &str) -> String {
+    format!("apsides-rollout-key-{domain_id}")
+}
+
+/// Validates the rollout-key Secret's data: exactly the keys `keyId` (a
+/// DNS-name-shaped UTF-8 identifier) and `key` (exactly
+/// [`ROLLOUT_KEY_BYTES`] bytes). Errors never include Secret content.
+fn rollout_key_from_secret(secret: &Secret) -> Result<RolloutKey, RuntimeError> {
+    let malformed = || RuntimeError::Kubernetes("rollout-key-malformed".into());
+    let data = secret.data.as_ref().ok_or_else(malformed)?;
+    let id = data
+        .get("keyId")
+        .and_then(|value| std::str::from_utf8(&value.0).ok())
+        .filter(|id| valid_rollout_key_id(id))
+        .ok_or_else(malformed)?;
+    let key = data.get("key").ok_or_else(malformed)?;
+    if key.0.len() != ROLLOUT_KEY_BYTES || data.len() != 2 {
+        return Err(malformed());
+    }
+    Ok(RolloutKey {
+        id: id.to_owned(),
+        bytes: key.0.clone(),
+    })
+}
+
+fn valid_rollout_key_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_ROLLOUT_KEY_ID_BYTES
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.')
+        })
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+}
+
 impl ProductionController {
     /// Whether shutdown has been requested -- checked by
     /// `handlers::HandlerRuntime` (which does not otherwise touch this
     /// struct's fields) immediately before dispatching a handler
-    /// invocation, so a shutdown in progress never starts a new one (see
-    /// the Apsides v0.3 plan, Phase 5b review item E).
+    /// invocation, so a shutdown in progress never starts a new one.
     pub(crate) fn is_terminating(&self) -> bool {
         self.terminating.load(Ordering::Acquire)
     }
@@ -749,43 +514,13 @@ impl ProductionController {
                     .await;
                 return Ok(());
             }
-            let Ok(activation) = self.authority.read_activation().await else {
-                self.retry(&mut attempt, "activation-unavailable", &mut shutdown)
-                    .await?;
-                continue;
-            };
-            match activation.value.status {
-                ActivationStatus::Draining => {
-                    self.diagnostics.clear_pending_trigger();
-                    if self.drain(activation).await.is_ok() {
-                        return Ok(());
-                    }
-                    self.retry(&mut attempt, "drain-publication-failed", &mut shutdown)
-                        .await?;
-                    continue;
-                }
-                ActivationStatus::Inactive => {
-                    self.diagnostics.clear_pending_trigger();
-                    self.diagnostics
-                        .update(
-                            DiagnosticPhase::Inactive,
-                            CacheState::Pending,
-                            &[],
-                            Some("activation-inactive"),
-                        )
-                        .await;
-                    return Ok(());
-                }
-                ActivationStatus::Active => {}
-            }
 
             if let Some(enqueued) = pending_trigger.take() {
                 self.diagnostics.trigger_consumed(enqueued.elapsed());
             }
 
-            let conditions = match self.active_cycle().await {
+            let conditions = match self.cycle().await {
                 Ok(conditions) => conditions,
-                Err(CycleControl::Continue) => continue,
                 Err(CycleControl::Terminate) => return Ok(()),
                 Err(CycleControl::Retry(reason)) => {
                     self.retry(&mut attempt, reason, &mut shutdown).await?;
@@ -815,46 +550,22 @@ impl ProductionController {
         }
     }
 
-    async fn active_cycle(&self) -> Result<Vec<RuntimeCondition>, CycleControl> {
-        let verified = self.authority.verify(&self.plan).await.map_err(|error| {
-            if matches!(error, platform::Error::Inactive) {
-                CycleControl::Continue
-            } else {
-                CycleControl::Retry("authority-verification-failed")
-            }
-        })?;
-        let mut previous = self
-            .authority
-            .read_inventory()
-            .await
-            .map_err(|_| CycleControl::Retry("inventory-unavailable"))?;
+    async fn cycle(&self) -> Result<Vec<RuntimeCondition>, CycleControl> {
         let key = self
-            .rollout_key(&verified)
+            .rollout_key()
             .await
             .map_err(|_| CycleControl::Retry("rollout-key-unavailable"))?;
-        let cycle = self
-            .reconcile(key.as_ref(), &verified, &mut previous)
+        let conditions = self
+            .reconcile(key.as_ref())
             .await
             .map_err(|error| match error {
-                RuntimeError::Platform(platform::Error::Inactive) => CycleControl::Continue,
                 RuntimeError::Terminating => CycleControl::Terminate,
-                _ => CycleControl::Retry("reconciliation-authority-failed"),
+                _ => CycleControl::Retry("reconciliation-failed"),
             })?;
         self.diagnostics
             .reconciliations
             .fetch_add(1, Ordering::Relaxed);
-        let next = inventory_for(
-            &self.config.binding,
-            &verified,
-            cycle.observations,
-            cycle.conditions.clone(),
-            false,
-        );
-        self.authority
-            .publish_inventory(&previous, &verified, next)
-            .await
-            .map_err(|_| CycleControl::Retry("inventory-publication-failed"))?;
-        Ok(cycle.conditions)
+        Ok(conditions)
     }
 
     async fn record_cycle(
@@ -894,9 +605,8 @@ impl ProductionController {
                 std::io::stderr().lock(),
                 "{}",
                 serde_json::json!({
-                    "domain": self.config.binding.domain_id,
-                    "build": self.config.binding.build_digest,
-                    "generation": self.config.binding.generation_id,
+                    "domain": self.plan.ir.domain.id,
+                    "irDigest": self.plan.ir_digest,
                     "status": if reason.is_some() { "degraded" } else { "ready" },
                     "reasonCode": reason.as_deref(),
                 })
@@ -938,7 +648,7 @@ impl ProductionController {
         let capped = exponential.min(self.config.max_backoff_millis);
         let jitter_bound = capped / 4 + 1;
         let jitter = (u64::from(*attempt).wrapping_mul(2_654_435_761)
-            ^ self.config.binding.generation_id.len() as u64)
+            ^ self.plan.ir.domain.id.len() as u64)
             % jitter_bound;
         *attempt = attempt.saturating_add(1);
         tokio::select! {
@@ -947,36 +657,37 @@ impl ProductionController {
         }
     }
 
-    async fn rollout_key(
-        &self,
-        authority: &VerifiedActivation,
-    ) -> Result<Option<RolloutKey>, RuntimeError> {
-        if authority.state().rollout_key_id.is_none() {
+    /// Reads the domain's rollout key from its control-namespace Secret,
+    /// fresh every cycle so a rotated key takes effect without a restart.
+    /// `None` (and no API call) when the plan has no observed sensitive
+    /// input.
+    async fn rollout_key(&self) -> Result<Option<RolloutKey>, RuntimeError> {
+        if !requires_rollout_key(&self.plan) {
             return Ok(None);
         }
-        let key = self.authority.load_rollout_key(authority).await?;
-        Ok(Some(RolloutKey {
-            id: key.id,
-            bytes: key.bytes.expose_secret().to_vec(),
-        }))
+        let domain = &self.plan.ir.domain;
+        let api: Api<Secret> = Api::namespaced(self.kube.client.clone(), &domain.control_namespace);
+        // The API error is discarded, not interpolated: its body could
+        // reflect Secret material.
+        let secret = api
+            .get(&rollout_key_secret_name(&domain.id))
+            .await
+            .map_err(|_| RuntimeError::Kubernetes("rollout-key-lookup-failed".into()))?;
+        rollout_key_from_secret(&secret).map(Some)
     }
 
     async fn reconcile(
         &self,
         key: Option<&RolloutKey>,
-        verified: &VerifiedActivation,
-        inventory: &mut Versioned<RuntimeInventory>,
-    ) -> Result<CycleResult, RuntimeError> {
+    ) -> Result<Vec<RuntimeCondition>, RuntimeError> {
         let mut applied = BTreeSet::new();
-        let mut observations = validated_inventory_observations(inventory, verified)?;
         let mut conditions = Vec::new();
         // The uid this very cycle's reconciler apply observed for each
         // handler output, keyed by the output's resource id -- NOT
         // re-derived from a later, separate GET. `commit_handler_outputs`
         // binds its commit to this value so a handler output replaced
         // (deleted and recreated under the same name) while the handler
-        // ran can never receive that handler's data; see the Apsides v0.3
-        // plan, Phase 5b runtime-integration review (uid-binding item).
+        // ran can never receive that handler's data.
         let mut output_uids = BTreeMap::new();
 
         for resource in self
@@ -986,17 +697,14 @@ impl ProductionController {
             .iter()
             .filter(|resource| resource.kind == "ConfigMap")
         {
-            match self.apply(resource, &resource.desired, inventory).await {
-                Ok(observation) => {
+            match self.apply(resource, &resource.desired).await {
+                Ok(uid) => {
                     if resource.handler_output {
-                        output_uids.insert(resource.id.clone(), observation.uid.clone());
+                        output_uids.insert(resource.id.clone(), uid);
                     }
-                    observations.insert(observation.identity.clone(), observation);
                     applied.insert(resource.id.clone());
                 }
-                Err(error @ (RuntimeError::Platform(_) | RuntimeError::Terminating)) => {
-                    return Err(error);
-                }
+                Err(RuntimeError::Terminating) => return Err(RuntimeError::Terminating),
                 Err(error) => conditions.push(condition_for(resource, &error)),
             }
         }
@@ -1048,38 +756,30 @@ impl ProductionController {
                     }
                 }
             }
-            match self.apply(resource, &desired, inventory).await {
-                Ok(observation) => {
-                    observations.insert(observation.identity.clone(), observation);
-                }
-                Err(error @ (RuntimeError::Platform(_) | RuntimeError::Terminating)) => {
-                    return Err(error);
-                }
+            match self.apply(resource, &desired).await {
+                Ok(_uid) => {}
+                Err(RuntimeError::Terminating) => return Err(RuntimeError::Terminating),
                 Err(error) => conditions.push(condition_for(resource, &error)),
             }
         }
         conditions.truncate(MAX_DIAGNOSTIC_CONDITIONS);
-        Ok(CycleResult {
-            observations: observations.into_values().collect(),
-            conditions,
-        })
+        Ok(conditions)
     }
 
-    async fn apply(
-        &self,
-        resource: &Resource,
-        desired: &Value,
-        inventory: &mut Versioned<RuntimeInventory>,
-    ) -> Result<RuntimeObservation, RuntimeError> {
-        if self.terminating.load(Ordering::Acquire) {
+    /// Applies `desired` for `resource` and returns the live object's uid.
+    ///
+    /// An exact-name list decides the path: an absent object is created
+    /// with a create-only apply bound to the list's `resourceVersion`; an
+    /// existing object is updated only when the reconciler's field manager
+    /// already holds exact `Apply` ownership of it, and is otherwise left
+    /// untouched with an `ownership-conflict` error.
+    async fn apply(&self, resource: &Resource, desired: &Value) -> Result<String, RuntimeError> {
+        if self.is_terminating() {
             return Err(RuntimeError::Terminating);
         }
-        let initial = self.authority.verify(&self.plan).await?;
-        validated_inventory_observations(inventory, &initial)?;
-        let approved = approved_claim(&initial, resource)?.clone();
         let api = self.kube.resource_api(resource)?;
         let selector = format!("metadata.name={}", resource.name);
-        let listed = api
+        let mut listed = api
             .list(&ListParams::default().fields(&selector))
             .await
             .map_err(|_| {
@@ -1100,9 +800,29 @@ impl ProductionController {
                 resource.kind, resource.name
             )));
         }
-        let (applied, created) =
-            apply_preflight_result(self, &api, resource, desired, &approved, inventory, listed)
-                .await?;
+        let manager = &self.kube.field_manager;
+        let applied = if let Some(existing) = listed.items.pop() {
+            let (uid, _version) =
+                validate_existing_owner(&existing, resource, manager).map_err(|_| {
+                    RuntimeError::Kubernetes(format!(
+                        "ownership-conflict:{}/{}",
+                        resource.kind, resource.name
+                    ))
+                })?;
+            apply_existing_bound(self, &api, resource, desired, &uid, existing, manager).await?
+        } else {
+            self.mutation_spacing().await;
+            let created = apply_absent(
+                self,
+                &api,
+                resource,
+                desired,
+                listed.metadata.resource_version.as_deref(),
+            )
+            .await?;
+            self.diagnostics.mutations.fetch_add(1, Ordering::Relaxed);
+            created
+        };
         let uid = applied
             .metadata
             .uid
@@ -1114,20 +834,9 @@ impl ProductionController {
                     resource.kind, resource.name
                 ))
             })?;
-        let observation = RuntimeObservation {
-            identity: identity(resource)?,
-            uid,
-        };
-        if created {
-            let next = inventory_with_observation(inventory, &initial, observation.clone());
-            *inventory = self
-                .authority
-                .publish_inventory(inventory, &initial, next)
-                .await?;
-        }
         self.remember_successful_apply(resource, desired, &applied)
             .await?;
-        Ok(observation)
+        Ok(uid)
     }
 
     async fn mutation_spacing(&self) {
@@ -1159,7 +868,7 @@ impl ProductionController {
             .last_successful_apply
             .lock()
             .await
-            .get(&identity(resource)?)
+            .get(&resource.id)
             .is_some_and(|(cached_version, cached_digest)| {
                 cached_version == version && cached_digest == &desired_digest
             }))
@@ -1182,12 +891,12 @@ impl ProductionController {
         let desired_digest = compiler_core::digest(desired)
             .map_err(|error| RuntimeError::Plan(error.to_string()))?;
         let mut cache = self.last_successful_apply.lock().await;
-        cache.insert(identity(resource)?, (version, desired_digest));
+        cache.insert(resource.id.clone(), (version, desired_digest));
         let retained = cache
             .iter()
-            .map(|(identity, (resource_version, desired_digest))| {
+            .map(|(resource_id, (resource_version, desired_digest))| {
                 serde_json::json!({
-                    "identity": identity,
+                    "resourceId": resource_id,
                     "resourceVersion": resource_version,
                     "desiredDigest": desired_digest,
                 })
@@ -1200,120 +909,17 @@ impl ProductionController {
             .apply_cache_shape(cache.len(), serialized_bytes);
         Ok(())
     }
-
-    async fn drain(
-        &self,
-        activation: Versioned<platform::ActivationState>,
-    ) -> Result<(), RuntimeError> {
-        self.diagnostics
-            .update(
-                DiagnosticPhase::Draining,
-                CacheState::Pending,
-                &[],
-                Some("activation-draining"),
-            )
-            .await;
-        let previous = self.authority.read_inventory().await?;
-        let next = RuntimeInventory {
-            schema_version: SCHEMA_VERSION.into(),
-            binding: self.config.binding.clone(),
-            activation_uid: activation.uid,
-            activation_resource_version: activation.resource_version,
-            observations: previous.value.observations.clone(),
-            conditions: vec![RuntimeCondition {
-                reason_code: "drained".into(),
-                resource_name: None,
-            }],
-            drained: true,
-        };
-        self.authority
-            .publish_drained_inventory(&previous, next)
-            .await?;
-        Ok(())
-    }
 }
 
-async fn apply_preflight_result(
+/// Creates an absent object with a strict, create-only server-side apply:
+/// carrying the empty exact-name list's own nonzero `resourceVersion`
+/// makes the apply conflict if any object of this identity appears before
+/// either the dry-run or the real request.
+async fn apply_absent(
     controller: &ProductionController,
-    api: &kube::Api<DynamicObject>,
+    api: &Api<DynamicObject>,
     resource: &Resource,
     desired: &Value,
-    approved: &ApprovedClaim,
-    inventory: &Versioned<RuntimeInventory>,
-    mut listed: kube::api::ObjectList<DynamicObject>,
-) -> Result<(DynamicObject, bool), RuntimeError> {
-    let Some(existing) = listed.items.pop() else {
-        if approved.claim.uid.is_some() || !approved.allow_create {
-            return Err(RuntimeError::Kubernetes(format!(
-                "claim-forbids-create:{}/{}",
-                resource.kind, resource.name
-            )));
-        }
-        controller.mutation_spacing().await;
-        let object = apply_absent_claimed(
-            controller,
-            api,
-            resource,
-            desired,
-            approved,
-            listed.metadata.resource_version.as_deref(),
-        )
-        .await?;
-        controller
-            .diagnostics
-            .mutations
-            .fetch_add(1, Ordering::Relaxed);
-        return Ok((object, true));
-    };
-    let wanted = identity(resource)?;
-    let inventory_uid = inventory
-        .value
-        .observations
-        .iter()
-        .find(|observation| observation.identity == wanted)
-        .map(|observation| observation.uid.as_str());
-    if approved
-        .claim
-        .uid
-        .as_deref()
-        .zip(inventory_uid)
-        .is_some_and(|(protected, narrowed)| protected != narrowed)
-    {
-        return Err(RuntimeError::Platform(platform::Error::Invalid(
-            "protected claim UID differs from runtime inventory".into(),
-        )));
-    }
-    let expected_uid = approved
-        .claim
-        .uid
-        .as_deref()
-        .or(inventory_uid)
-        .ok_or_else(|| {
-            RuntimeError::Kubernetes(format!(
-                "claim-forbids-existing:{}/{}",
-                resource.kind, resource.name
-            ))
-        })?;
-    let object = apply_existing_claimed(
-        controller,
-        api,
-        resource,
-        desired,
-        approved,
-        expected_uid,
-        existing,
-        &controller.kube.field_manager,
-    )
-    .await?;
-    Ok((object, false))
-}
-
-async fn apply_absent_claimed(
-    controller: &ProductionController,
-    api: &kube::Api<DynamicObject>,
-    resource: &Resource,
-    desired: &Value,
-    approved: &ApprovedClaim,
     list_version: Option<&str>,
 ) -> Result<DynamicObject, RuntimeError> {
     let list_version = list_version
@@ -1334,15 +940,16 @@ async fn apply_absent_claimed(
             list_resource_version: list_version,
         },
     )?;
-    let dry_run = request.dry_run_params();
-    api.patch(&resource.name, &dry_run, &Patch::Apply(request.payload()))
-        .await
-        .map_err(|error| write_api_error("conditional-create-dry-run", resource, &error))?;
-    if controller.terminating.load(Ordering::Acquire) {
+    api.patch(
+        &resource.name,
+        &request.dry_run_params(),
+        &Patch::Apply(request.payload()),
+    )
+    .await
+    .map_err(|error| write_api_error("conditional-create-dry-run", resource, &error))?;
+    if controller.is_terminating() {
         return Err(RuntimeError::Terminating);
     }
-    let current = controller.authority.verify(&controller.plan).await?;
-    ensure_same_claim(approved, approved_claim(&current, resource)?)?;
     let created = api
         .patch(
             &resource.name,
@@ -1355,37 +962,36 @@ async fn apply_absent_claimed(
         &created,
         resource,
         &controller.kube.field_manager,
-        "conditional claim create",
+        "conditional create",
     )?;
     Ok(created)
 }
 
-/// The authority/claim re-check reconciler mutations use before their real
-/// (non-dry-run) SSA write: re-verify the activation, and confirm the
-/// claim this write was approved under has not changed since. Generalized
-/// over `field_manager` (rather than always using
-/// `controller.kube.field_manager`) so `commit_handler_outputs` can reuse
-/// this exact path, under the distinct `apsides-handler-<domainId>`
-/// manager, instead of duplicating it -- see the Apsides v0.3 plan, Phase
-/// 5b review item E.
+/// Updates an existing object, already known to be the controller's own,
+/// with a strict server-side apply preconditioned on `expected_uid` and
+/// the object's current `resourceVersion`, so a replacement or concurrent
+/// update between the read and the write makes the write conflict instead
+/// of landing on the wrong object.
 ///
-/// `last_successful_apply`'s cache-skip is keyed only by resource identity,
-/// not by `field_manager`, so a resource written by two different managers
+/// Callers establish that the object is the controller's own before
+/// calling: the reconciler by its field manager's exact `Apply` ownership
+/// (`validate_existing_owner`), a handler commit by the uid this cycle's
+/// reconciler apply observed. `field_manager` is the manager this write is
+/// made under -- the reconciler's own, or `apsides-handler-<domainId>` for
+/// a handler commit.
+///
+/// `last_successful_apply`'s cache-skip is keyed only by resource id, not
+/// by `field_manager`, so a resource written by two different managers
 /// (a handler output: metadata by the reconciler, `data` by the handler)
 /// shares one cache slot -- interleaving between the two managers just
 /// occasionally misses the early-exit and falls through to an extra
 /// dry-run round-trip; `already_owned`/the dry-run-vs-existing comparison
 /// below are both scoped to `field_manager` and stay correct regardless.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each argument is a distinct, independently-owned piece of one write's identity/claim/precondition state; bundling them into a struct would only move the same field list one level up"
-)]
-async fn apply_existing_claimed(
+async fn apply_existing_bound(
     controller: &ProductionController,
-    api: &kube::Api<DynamicObject>,
+    api: &Api<DynamicObject>,
     resource: &Resource,
     desired: &Value,
-    approved: &ApprovedClaim,
     expected_uid: &str,
     existing: DynamicObject,
     field_manager: &str,
@@ -1395,7 +1001,7 @@ async fn apply_existing_claimed(
         || existing.metadata.uid.as_deref() != Some(expected_uid)
     {
         return Err(RuntimeError::Kubernetes(format!(
-            "claim-uid-mismatch:{}/{}",
+            "object-uid-mismatch:{}/{}",
             resource.kind, resource.name
         )));
     }
@@ -1411,7 +1017,8 @@ async fn apply_existing_claimed(
             ))
         })?;
     let already_owned =
-        validate_exact_apply_owner(&existing, resource, field_manager, "claim preflight").is_ok();
+        validate_exact_apply_owner(&existing, resource, field_manager, "ownership preflight")
+            .is_ok();
     if already_owned
         && controller
             .successful_apply_is_current(resource, desired, &existing)
@@ -1430,20 +1037,21 @@ async fn apply_existing_claimed(
             resource_version: version,
         },
     )?;
-    let dry_run = request.dry_run_params();
     let projected = api
-        .patch(&resource.name, &dry_run, &Patch::Apply(request.payload()))
+        .patch(
+            &resource.name,
+            &request.dry_run_params(),
+            &Patch::Apply(request.payload()),
+        )
         .await
         .map_err(|error| write_api_error("conditional-dry-run", resource, &error))?;
     if already_owned && normalized_object(&existing)? == normalized_object(&projected)? {
         return Ok(existing);
     }
     controller.mutation_spacing().await;
-    if controller.terminating.load(Ordering::Acquire) {
+    if controller.is_terminating() {
         return Err(RuntimeError::Terminating);
     }
-    let current = controller.authority.verify(&controller.plan).await?;
-    ensure_same_claim(approved, approved_claim(&current, resource)?)?;
     let applied = api
         .patch(
             &resource.name,
@@ -1458,7 +1066,7 @@ async fn apply_existing_claimed(
             resource.kind, resource.name
         )));
     }
-    validate_exact_apply_owner(&applied, resource, field_manager, "conditional claim SSA")?;
+    validate_exact_apply_owner(&applied, resource, field_manager, "conditional apply")?;
     controller
         .diagnostics
         .mutations
@@ -1471,21 +1079,18 @@ async fn apply_existing_claimed(
 /// One server-side apply per output the handler *declared*
 /// (`handler_outputs`, not just the ones it actually wrote this
 /// invocation), each containing that output's *complete* `data` map plus
-/// the `apsides.dev/handler-input-revision` annotation -- see the Apsides
-/// v0.3 plan, Phase 5b review item 1. An output the handler wrote this
-/// invocation gets exactly the keys `written` holds for it; an output it
-/// did **not** write is left untouched *and* re-applied with its own
-/// current live `data` unchanged, so the annotation stamp never drops data
-/// a previous invocation already wrote there.
+/// the `apsides.dev/handler-input-revision` annotation. An output the
+/// handler wrote this invocation gets exactly the keys `written` holds for
+/// it; an output it did **not** write is re-applied with the handler's own
+/// previously-written live `data` unchanged, so the annotation stamp never
+/// drops data a previous invocation already wrote there.
 ///
-/// Every commit goes through [`apply_existing_claimed`] -- the SAME
-/// authority/claim re-check reconciler mutations use -- under
+/// Every commit goes through [`apply_existing_bound`] -- the same
+/// uid/resourceVersion-preconditioned write reconciler updates use -- under
 /// `field_manager` (`apsides-handler-<domainId>`, distinct from the
-/// reconciler's own manager), so a handler commit can never bypass that
-/// re-check (review item E; "reuse that path, don't duplicate it").
-/// `controller.is_terminating()` is checked before each output's commit,
-/// not just once for the whole batch, so a shutdown mid-commit stops as
-/// early as possible.
+/// reconciler's own manager). `controller.is_terminating()` is checked
+/// before each output's commit, not just once for the whole batch, so a
+/// shutdown mid-commit stops as early as possible.
 ///
 /// If any output's commit fails, the whole invocation counts as failed
 /// (the caller does not advance `known_revision` or clear backoff) --
@@ -1504,9 +1109,11 @@ async fn apply_existing_claimed(
 /// reconciler apply* observed for it (see `reconcile`'s `output_uids`
 /// map) -- never a uid re-derived from this function's own GET of the
 /// live object, which would make the uid precondition trivially true
-/// against itself. If the live object's uid no longer matches, the
-/// output was deleted and recreated (or otherwise replaced) while the
-/// handler ran, and the commit is refused with a
+/// against itself. That binding is also what establishes the object as
+/// the controller's own: the reconciler only returns a uid for an object
+/// it created or already owned. If the live object's uid no longer
+/// matches, the output was deleted and recreated (or otherwise replaced)
+/// while the handler ran, and the commit is refused with a
 /// `handler-output-replaced` error instead of silently writing the
 /// handler's data into the replacement object; the caller retries the
 /// same event next cycle, once the reconciler has observed the
@@ -1514,11 +1121,11 @@ async fn apply_existing_claimed(
 ///
 /// # Errors
 ///
-/// Returns `Err` if an output id is undeclared, has no backing resource,
-/// no approved claim or no bound uid from this cycle, if the live
-/// object's uid no longer matches that bound uid
-/// (`handler-output-replaced`), or if any step of its commit fails --
-/// including `RuntimeError::Terminating` if shutdown was requested.
+/// Returns `Err` if an output id is undeclared, has no backing resource or
+/// no bound uid from this cycle, if the live object's uid no longer
+/// matches that bound uid (`handler-output-replaced`), or if any step of
+/// its commit fails -- including `RuntimeError::Terminating` if shutdown
+/// was requested.
 pub(crate) async fn commit_handler_outputs(
     controller: &ProductionController,
     handler_outputs: &[String],
@@ -1530,7 +1137,7 @@ pub(crate) async fn commit_handler_outputs(
 ) -> Result<BTreeMap<String, String>, RuntimeError> {
     let mut committed_uids = BTreeMap::new();
     for output_id in handler_outputs {
-        if controller.terminating.load(Ordering::Acquire) {
+        if controller.is_terminating() {
             return Err(RuntimeError::Terminating);
         }
         let output = outputs_by_id.get(output_id).ok_or_else(|| {
@@ -1559,10 +1166,10 @@ pub(crate) async fn commit_handler_outputs(
         let api = controller.kube.resource_api(resource)?;
         // The raw `kube::Error` is discarded, not interpolated: an API
         // error body can echo back request/response content, and this
-        // reason ends up in the world-readable diagnostics conditions
-        // list -- the same discipline `write_api_error` and the
-        // reconciler's own ownership-preflight GET/LIST calls already
-        // apply to every other Kubernetes error this crate surfaces.
+        // reason ends up in the diagnostics conditions list -- the same
+        // discipline `write_api_error` and the reconciler's own
+        // ownership-preflight LIST apply to every other Kubernetes error
+        // this module surfaces.
         let existing = api.get(&output.name).await.map_err(|_error| {
             RuntimeError::Kubernetes(format!(
                 "handler-output-read-failed:{}/{}",
@@ -1575,7 +1182,6 @@ pub(crate) async fn commit_handler_outputs(
                 resource.kind, resource.name
             )));
         }
-        let uid = bound_uid.clone();
         let data: serde_json::Map<String, Value> = written.get(output_id).map_or_else(
             || handler_owned_data_keys(&existing, field_manager),
             |keys| {
@@ -1596,15 +1202,12 @@ pub(crate) async fn commit_handler_outputs(
             },
             "data": Value::Object(data),
         });
-        let initial = controller.authority.verify(&controller.plan).await?;
-        let approved = approved_claim(&initial, resource)?.clone();
-        let applied = apply_existing_claimed(
+        let applied = apply_existing_bound(
             controller,
             &api,
             resource,
             &desired,
-            &approved,
-            &uid,
+            bound_uid,
             existing,
             field_manager,
         )
@@ -1617,7 +1220,7 @@ pub(crate) async fn commit_handler_outputs(
             .uid
             .clone()
             .filter(|uid| !uid.is_empty())
-            .unwrap_or(uid);
+            .unwrap_or_else(|| bound_uid.clone());
         committed_uids.insert(output_id.clone(), applied_uid);
     }
     Ok(committed_uids)
@@ -1656,41 +1259,6 @@ fn handler_owned_data_keys(
             Some((key, value))
         })
         .collect()
-}
-
-fn approved_claim<'a>(
-    authority: &'a VerifiedActivation,
-    resource: &Resource,
-) -> Result<&'a ApprovedClaim, RuntimeError> {
-    let wanted = identity(resource)?;
-    authority
-        .state()
-        .approved_claims
-        .iter()
-        .find(|approved| approved.claim.identity == wanted)
-        .ok_or_else(|| {
-            RuntimeError::Kubernetes(format!(
-                "approved-claim-missing:{}/{}",
-                resource.kind, resource.name
-            ))
-        })
-}
-
-fn ensure_same_claim(
-    expected: &ApprovedClaim,
-    current: &ApprovedClaim,
-) -> Result<(), RuntimeError> {
-    if expected == current {
-        Ok(())
-    } else {
-        Err(RuntimeError::Kubernetes(
-            "approved-claim-changed-before-write".into(),
-        ))
-    }
-}
-
-fn identity(resource: &Resource) -> Result<ResourceIdentity, RuntimeError> {
-    deploy::resource_identity(resource).map_err(|error| RuntimeError::Plan(error.to_string()))
 }
 
 fn snapshots(
@@ -1749,12 +1317,12 @@ fn write_api_error(operation: &str, resource: &Resource, error: &kube::Error) ->
 
 fn condition_for(resource: &Resource, error: &RuntimeError) -> RuntimeCondition {
     let reason = match error {
-        RuntimeError::Platform(platform::Error::Inactive) => "activation-not-active",
-        RuntimeError::Platform(_) => "authority-verification-failed",
+        RuntimeError::Kubernetes(message) if message.starts_with("ownership-conflict:") => {
+            "ownership-conflict"
+        }
         RuntimeError::Kubernetes(message) if message.contains("conflict") => {
             "field-or-version-conflict"
         }
-        RuntimeError::Kubernetes(message) if message.contains("claim") => "claim-rejected",
         RuntimeError::Kubernetes(message) if message.contains("write-unauthorized") => {
             "kubernetes-write-unauthorized"
         }
@@ -1770,81 +1338,6 @@ fn condition_for(resource: &Resource, error: &RuntimeError) -> RuntimeCondition 
     RuntimeCondition {
         reason_code: reason.into(),
         resource_name: Some(resource.id.clone()),
-    }
-}
-
-fn validated_inventory_observations(
-    inventory: &Versioned<RuntimeInventory>,
-    authority: &VerifiedActivation,
-) -> Result<BTreeMap<ResourceIdentity, RuntimeObservation>, RuntimeError> {
-    if inventory.value.drained
-        || inventory.value.activation_uid != authority.uid()
-        || inventory.value.observations.len() > authority.state().approved_claims.len()
-    {
-        return Err(RuntimeError::Platform(platform::Error::Invalid(
-            "runtime inventory is not bound to the active generation".into(),
-        )));
-    }
-    let approved = authority
-        .state()
-        .approved_claims
-        .iter()
-        .map(|claim| &claim.claim.identity)
-        .collect::<BTreeSet<_>>();
-    let mut observations = BTreeMap::new();
-    for observation in &inventory.value.observations {
-        if !approved.contains(&observation.identity)
-            || observation.uid.is_empty()
-            || observation.uid.len() > 128
-            || observations
-                .insert(observation.identity.clone(), observation.clone())
-                .is_some()
-        {
-            return Err(RuntimeError::Platform(platform::Error::Invalid(
-                "runtime inventory contains an invalid ownership narrowing".into(),
-            )));
-        }
-    }
-    Ok(observations)
-}
-
-fn inventory_with_observation(
-    previous: &Versioned<RuntimeInventory>,
-    authority: &VerifiedActivation,
-    observation: RuntimeObservation,
-) -> RuntimeInventory {
-    let mut observations = previous
-        .value
-        .observations
-        .iter()
-        .cloned()
-        .map(|item| (item.identity.clone(), item))
-        .collect::<BTreeMap<_, _>>();
-    observations.insert(observation.identity.clone(), observation);
-    inventory_for(
-        &previous.value.binding,
-        authority,
-        observations.into_values().collect(),
-        previous.value.conditions.clone(),
-        false,
-    )
-}
-
-fn inventory_for(
-    binding: &RuntimeBinding,
-    authority: &VerifiedActivation,
-    observations: Vec<RuntimeObservation>,
-    conditions: Vec<RuntimeCondition>,
-    drained: bool,
-) -> RuntimeInventory {
-    RuntimeInventory {
-        schema_version: SCHEMA_VERSION.into(),
-        binding: binding.clone(),
-        activation_uid: authority.uid().into(),
-        activation_resource_version: authority.resource_version().into(),
-        observations,
-        conditions,
-        drained,
     }
 }
 
@@ -1932,12 +1425,11 @@ async fn diagnostics_response<B>(
 mod tests {
     type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
     use super::*;
-    use compiler_core::{CompiledPlan, PermissionCeiling, digest, parse_and_validate};
-    use deploy::{ClaimState, ProtectedClaim};
+    use compiler_core::{CompiledPlan, parse_and_validate};
     use http::{Method, Response};
     use http_body_util::BodyExt;
+    use k8s_openapi::ByteString;
     use kube::client::Body;
-    use platform::{ActivationState, PolicyState};
     use serde_json::json;
     use std::{collections::VecDeque, sync::Mutex as StdMutex};
     use tower::service_fn;
@@ -1967,130 +1459,47 @@ mod tests {
 
     type Calls = Arc<StdMutex<Vec<(Method, String, Value)>>>;
 
-    fn plan() -> TestResult<CompiledPlan> {
+    fn plan_with_inputs(inputs: &Value) -> TestResult<CompiledPlan> {
         Ok(parse_and_validate(&json!({
             "schemaVersion":"apsides.dev/ir/v2", "testOnly":false,
             "domain":{"id":"example","namespace":"workload","controlNamespace":"control","clusterBinding":"cluster-a","policyRef":"platform/example","enforcement":"api-bound","minKubernetesVersion":"1.34","budgets":{"maxResources":8,"maxInputs":8,"maxReactions":8,"maxObjectBytes":262_144,"maxQueueDepth":8,"maxConcurrentRequests":2}},
             "resources":[{"id":"config","apiVersion":"v1","kind":"ConfigMap","name":"config","namespace":"workload","desired":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"config","namespace":"workload"},"data":{"value":"approved"}},"lifecycle":{"deletionPolicy":"orphan"},"source":{"file":"program.ts","line":1,"column":1}}],
-            "inputs":[],"reactions":[],"handlers":[],"outputs":[],"provenance":{"compiler":"apsides/0.1","inputs":[{"path":"program.ts","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}
+            "inputs":inputs,"reactions":[],"handlers":[],"outputs":[],"provenance":{"compiler":"apsides/0.1","inputs":[{"path":"program.ts","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}
         }).to_string())?)
     }
 
-    fn policy(plan: &CompiledPlan) -> PolicyState {
-        let domain = &plan.ir.domain;
-        let ceiling = PermissionCeiling {
-            policy_ref: domain.policy_ref.clone(),
-            domain_id: domain.id.clone(),
-            cluster_binding: domain.cluster_binding.clone(),
-            workload_namespace: domain.namespace.clone(),
-            control_namespace: domain.control_namespace.clone(),
-            capabilities: plan.capabilities.clone(),
-            accepted_enforcement_gaps: plan.enforcement_gaps.clone(),
-            accepted_indirect_risks: plan.indirect_risks.clone(),
-        };
-        PolicyState {
-            image_pull_secrets: vec![],
-            schema_version: SCHEMA_VERSION.into(),
-            runtime_ceiling: ceiling.clone(),
-            cleanup_ceiling: ceiling,
-        }
+    fn plan() -> TestResult<CompiledPlan> {
+        plan_with_inputs(&json!([]))
     }
 
-    fn activation(
-        plan: &CompiledPlan,
-        policy: &PolicyState,
-        uid: Option<&str>,
-    ) -> TestResult<ActivationState> {
-        Ok(ActivationState {
-            schema_version: SCHEMA_VERSION.into(),
-            binding: RuntimeBinding {
-                domain_id: "example".into(),
-                cluster_binding: "cluster-a".into(),
-                generation_id: "generation-a".into(),
-                build_digest: format!("sha256:{}", "a".repeat(64)),
-                ir_digest: plan.ir_digest.clone(),
-                policy_digest: digest(policy)?,
-                capability_digest: digest(&plan.capabilities)?,
-                service_account_name: "apsides-example-generation-a".into(),
-                controller_image: format!("example.invalid/controller@sha256:{}", "b".repeat(64)),
-                max_handler_heap_bytes: 0,
-            },
-            status: ActivationStatus::Active,
-            approved_claims: vec![ApprovedClaim {
-                claim: ProtectedClaim {
-                    identity: ResourceIdentity {
-                        api_group: String::new(),
-                        resource: "configmaps".into(),
-                        namespace: "workload".into(),
-                        name: "config".into(),
-                    },
-                    domain_id: "example".into(),
-                    generation_id: "generation-a".into(),
-                    transition_id: "transition-a".into(),
-                    state: ClaimState::Active,
-                    uid: uid.map(str::to_owned),
-                },
-                deletion_policy: compiler_core::DeletionPolicy::Orphan,
-                allow_create: true,
-            }],
-            rollout_key_id: None,
+    fn sensitive_plan() -> TestResult<CompiledPlan> {
+        plan_with_inputs(&json!([
+            {"id":"credentials","apiVersion":"v1","kind":"Secret","name":"credentials","namespace":"workload","mode":"observed","projection":["data"],"sensitive":true,"missing":"block-dependent-mutations","source":{"file":"program.ts","line":1,"column":1}}
+        ]))
+    }
+
+    fn production_config(plan: &CompiledPlan) -> TestResult<ProductionConfig> {
+        Ok(ProductionConfig {
+            ir_digest: plan.ir_digest.clone(),
+            poll_interval_millis: 100,
+            base_backoff_millis: 100,
+            max_backoff_millis: 1_000,
+            min_mutation_interval_millis: 10,
+            diagnostics_bind: "127.0.0.1:0".parse()?,
         })
     }
 
-    fn control_object(
-        name: &str,
-        state: &impl Serialize,
-        uid: &str,
-        rv: &str,
-    ) -> TestResult<Value> {
-        Ok(
-            json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":name,"namespace":"control","uid":uid,"resourceVersion":rv},"data":{"state.json":serde_json::to_string(state)?}}),
-        )
+    fn owned_by(manager: &str) -> Value {
+        json!([{"apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:data":{"f:value":{}}},"manager":manager,"operation":"Apply"}])
     }
 
     fn target_object(value: &str, uid: &str, rv: &str) -> Value {
         json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"config","namespace":"workload","uid":uid,"resourceVersion":rv,
-            "managedFields":[{"apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:data":{"f:value":{}}},"manager":"apsides-example","operation":"Apply"}]},"data":{"value":value}})
+            "managedFields":owned_by("apsides-example")},"data":{"value":value}})
     }
 
     fn target_list(items: &[Value], rv: &str) -> Value {
         json!({"apiVersion":"v1","kind":"ConfigMapList","metadata":{"resourceVersion":rv},"items":items})
-    }
-
-    fn inventory(
-        activation_uid: &str,
-        activation_rv: &str,
-        observations: Vec<RuntimeObservation>,
-    ) -> TestResult<RuntimeInventory> {
-        Ok(RuntimeInventory {
-            schema_version: SCHEMA_VERSION.into(),
-            binding: activation(&plan()?, &policy(&plan()?), None)?.binding,
-            activation_uid: activation_uid.into(),
-            activation_resource_version: activation_rv.into(),
-            observations,
-            conditions: vec![],
-            drained: false,
-        })
-    }
-
-    fn versioned_inventory(value: RuntimeInventory, rv: &str) -> Versioned<RuntimeInventory> {
-        Versioned {
-            value,
-            uid: "inventory-uid".into(),
-            resource_version: rv.into(),
-        }
-    }
-
-    fn target_observation() -> RuntimeObservation {
-        RuntimeObservation {
-            identity: ResourceIdentity {
-                api_group: String::new(),
-                resource: "configmaps".into(),
-                namespace: "workload".into(),
-                name: "config".into(),
-            },
-            uid: "target-uid".into(),
-        }
     }
 
     /// A fixture problem inside the mock transport, which itself cannot fail.
@@ -2155,38 +1564,16 @@ mod tests {
         (Client::new(service, "control"), calls)
     }
 
-    fn controller(
-        plan: &CompiledPlan,
-        activation: &ActivationState,
-        client: Client,
-    ) -> TestResult<ProductionController> {
-        let config = ProductionConfig {
-            api_access: ApiAccess::Proxy,
-            control_namespace: "control".into(),
-            binding: activation.binding.clone(),
-            poll_interval_millis: 100,
-            base_backoff_millis: 100,
-            max_backoff_millis: 1_000,
-            min_mutation_interval_millis: 10,
-            diagnostics_bind: "127.0.0.1:0".parse()?,
-        };
+    fn controller(plan: &CompiledPlan, client: Client) -> TestResult<ProductionController> {
         Ok(ProductionController {
             plan: plan.clone(),
-            authority: RuntimeAuthority::new(
-                client.clone(),
-                "control",
-                activation.binding.clone(),
-            )?,
             kube: KubeRuntimeClient::from_client(client, 2, "example"),
-            diagnostics: Arc::new(Diagnostics::new(
-                &activation.binding,
-                LockdownState::Landlock,
-            )),
+            diagnostics: Arc::new(Diagnostics::new(&plan.ir.domain.id, &plan.ir_digest)),
             terminating: Arc::new(AtomicBool::new(false)),
             last_mutation: Mutex::new(None),
             last_successful_apply: Mutex::new(BTreeMap::new()),
             handler_runtime: None,
-            config,
+            config: production_config(plan)?,
         })
     }
 
@@ -2198,265 +1585,116 @@ mod tests {
     }
 
     #[test]
-    fn api_access_rejects_ambient_alternatives() {
-        assert!(serde_json::from_str::<ApiAccess>("\"proxy\"").is_ok());
-        assert!(serde_json::from_str::<ApiAccess>("\"inCluster\"").is_err());
-        assert!(serde_json::from_str::<ApiAccess>("\"kubeconfig\"").is_err());
-        assert!(serde_json::from_str::<ApiAccess>("{\"proxy\":\"https://example\"}").is_err());
-    }
-
-    /// A syntactically valid, arbitrary (not cryptographically real) PEM
-    /// `CERTIFICATE` block -- `parse_ca_der` only checks PEM structure and
-    /// the block tag, never certificate validity (the same as
-    /// `kube::Config::root_cert`'s own contract: it is trusted TLS
-    /// material, not independently re-validated at `Config`-construction
-    /// time).
-    const TEST_CA_PEM: &str =
-        "-----BEGIN CERTIFICATE-----\nZmFrZS1jYS1kYXRh\n-----END CERTIFICATE-----\n";
-
-    fn test_startup_files() -> TestResult<ProductionStartupFiles> {
-        Ok(ProductionStartupFiles {
-            root_cert_der: parse_ca_der(TEST_CA_PEM.as_bytes())?,
-            client_certificate_data: base64::engine::general_purpose::STANDARD
-                .encode(b"fake-cert-pem"),
-            client_key_data: SecretString::from(
-                base64::engine::general_purpose::STANDARD.encode(b"fake-key-pem"),
-            ),
-            server_name: "apsides-proxy-generation-a.control.svc".into(),
-            cluster_url: "https://apsides-proxy-generation-a.control.svc:8443"
-                .parse()
-                .map_err(|error| format!("{error}"))?,
-            kube_resolver_config: ResolverConfig::from_parts(
-                None,
-                vec![
-                    hickory_proto::rr::Name::from_ascii("control.svc.cluster.local")
-                        .map_err(|error| error.to_string())?,
-                ],
-                vec![hickory_resolver::config::NameServerConfig::udp_and_tcp(
-                    "127.0.0.1"
-                        .parse::<std::net::IpAddr>()
-                        .map_err(|e| e.to_string())?,
-                )],
-            ),
-            kube_resolver_ndots: 5,
-            resolv_conf_contents: "nameserver 127.0.0.1\n".into(),
-        })
-    }
-
-    /// `production_kube_config` builds a `kube::Config` entirely from
-    /// [`ProductionStartupFiles`]'s in-memory fields: `root_cert` as DER,
-    /// `client_certificate_data`/`client_key_data` as base64 PEM, and
-    /// (critically for the Apsides v0.3 plan, Phase 5c) never sets
-    /// `root_cert_file`, `auth_info.client_certificate` or
-    /// `auth_info.client_key` -- the three file-path fields that would
-    /// make `kube-client` open a file again after Landlock lockdown.
-    #[test]
-    fn production_kube_config_uses_only_in_memory_mtls_identity() -> TestResult {
-        let files = test_startup_files()?;
-        let config = production_kube_config(&files);
-        assert_eq!(
-            config.cluster_url.to_string(),
-            "https://apsides-proxy-generation-a.control.svc:8443/"
-        );
-        assert_eq!(
-            config.tls_server_name.as_deref(),
-            Some("apsides-proxy-generation-a.control.svc")
-        );
-        assert!(config.root_cert_file.is_none());
-        assert!(config.auth_info.client_certificate.is_none());
-        assert!(config.auth_info.client_key.is_none());
-        assert_eq!(config.root_cert, Some(vec![b"fake-ca-data".to_vec()]));
-        assert_eq!(
-            config.auth_info.client_certificate_data.as_deref(),
-            Some(
-                base64::engine::general_purpose::STANDARD
-                    .encode(b"fake-cert-pem")
-                    .as_str()
-            )
-        );
-        assert_eq!(
-            config
-                .auth_info
-                .client_key_data
-                .as_ref()
-                .map(ExposeSecret::expose_secret),
-            Some(
-                base64::engine::general_purpose::STANDARD
-                    .encode(b"fake-key-pem")
-                    .as_str()
-            )
-        );
-        assert!(config.auth_info.token.is_none());
-        assert!(config.auth_info.token_file.is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn parse_ca_der_extracts_only_certificate_blocks() -> TestResult {
-        let der = parse_ca_der(TEST_CA_PEM.as_bytes())?;
-        assert_eq!(der, vec![b"fake-ca-data".to_vec()]);
-        Ok(())
-    }
-
-    #[test]
-    fn parse_ca_der_rejects_a_bundle_with_no_certificate_block() {
-        let key_only = "-----BEGIN PRIVATE KEY-----\nZmFrZQ==\n-----END PRIVATE KEY-----\n";
-        assert!(parse_ca_der(key_only.as_bytes()).is_err());
-    }
-
-    /// A plain Kubernetes-standard resolv.conf: no cloud-injected search
-    /// suffixes, `ndots:5`.
-    #[test]
-    fn proxy_resolver_config_reads_plain_kubernetes_search_and_ndots() -> TestResult {
-        let contents = "nameserver 10.0.0.10\nsearch control.svc.cluster.local svc.cluster.local cluster.local\noptions ndots:5\n";
-        let (config, ndots) = proxy_resolver_config(contents)?;
-        assert_eq!(ndots, 5);
-        assert_eq!(
-            search_strings(&config),
-            vec![
-                "control.svc.cluster.local",
-                "svc.cluster.local",
-                "cluster.local"
-            ]
-        );
-        Ok(())
-    }
-
-    /// EKS appends `ec2.internal` after the three standard Kubernetes
-    /// search domains.
-    #[test]
-    fn proxy_resolver_config_keeps_the_eks_search_suffix() -> TestResult {
-        let contents = "nameserver 10.0.0.10\nsearch control.svc.cluster.local svc.cluster.local cluster.local ec2.internal\noptions ndots:5\n";
-        let (config, ndots) = proxy_resolver_config(contents)?;
-        assert_eq!(ndots, 5);
-        assert_eq!(
-            search_strings(&config),
-            vec![
-                "control.svc.cluster.local",
-                "svc.cluster.local",
-                "cluster.local",
-                "ec2.internal",
-            ]
-        );
-        Ok(())
-    }
-
-    /// GKE appends two extra search domains.
-    #[test]
-    fn proxy_resolver_config_keeps_the_gke_search_suffixes() -> TestResult {
-        let contents = "nameserver 10.0.0.10\nsearch control.svc.cluster.local svc.cluster.local cluster.local c.my-project.internal google.internal\noptions ndots:5\n";
-        let (config, ndots) = proxy_resolver_config(contents)?;
-        assert_eq!(ndots, 5);
-        assert_eq!(
-            search_strings(&config),
-            vec![
-                "control.svc.cluster.local",
-                "svc.cluster.local",
-                "cluster.local",
-                "c.my-project.internal",
-                "google.internal",
-            ]
-        );
-        Ok(())
-    }
-
-    /// GitHub Actions runners (and other Azure-hosted nodes) append an
-    /// Azure-assigned search suffix -- see
-    /// `crates/test-cluster/src/manifests.rs`'s `sentinel_host`, which
-    /// works around this exact same shape for an unrelated probe.
-    #[test]
-    fn proxy_resolver_config_keeps_the_azure_search_suffix() -> TestResult {
-        let contents = "nameserver 10.0.0.10\nsearch control.svc.cluster.local svc.cluster.local cluster.local xy0123456789abcdefghijklmnop.bx.internal.cloudapp.net\noptions ndots:5\n";
-        let (config, ndots) = proxy_resolver_config(contents)?;
-        assert_eq!(ndots, 5);
-        assert_eq!(
-            search_strings(&config),
-            vec![
-                "control.svc.cluster.local",
-                "svc.cluster.local",
-                "cluster.local",
-                "xy0123456789abcdefghijklmnop.bx.internal.cloudapp.net",
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn proxy_resolver_config_defaults_ndots_to_one_without_an_options_line() -> TestResult {
-        let (_, ndots) = proxy_resolver_config("nameserver 10.0.0.10\nsearch example.\n")?;
-        assert_eq!(ndots, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn proxy_resolver_config_fails_closed_with_no_nameserver_line() {
-        assert!(proxy_resolver_config("search example.\noptions ndots:5\n").is_err());
-    }
-
-    /// The handler-egress resolver config (`engine::resolver_config_from_resolv_conf`,
-    /// built separately by `HandlerRuntime::new` from the same
-    /// `resolv_conf_contents` this struct also carries) must never see a
-    /// search list -- handler hosts are always already-FQDN. Proves the
-    /// two configs built from one `resolv.conf` genuinely differ, not just
-    /// that each looks right read in isolation.
-    #[test]
-    fn proxy_resolver_config_has_a_search_list_the_handler_egress_config_must_not() -> TestResult {
-        let contents = "nameserver 10.0.0.10\nsearch control.svc.cluster.local svc.cluster.local cluster.local\noptions ndots:5\n";
-        let (proxy_config, _) = proxy_resolver_config(contents)?;
-        assert!(!search_strings(&proxy_config).is_empty());
-        let handler_config = engine::resolver_config_from_resolv_conf(contents)
-            .map_err(|error| error.to_string())?;
-        assert!(handler_config.search().is_empty());
-        assert!(handler_config.domain().is_none());
-        Ok(())
-    }
-
-    fn search_strings(config: &ResolverConfig) -> Vec<String> {
-        config
-            .search()
-            .iter()
-            .map(|name| name.to_ascii().trim_end_matches('.').to_owned())
-            .collect()
-    }
-
-    /// `startup_reads_before_lock` (see the Apsides v0.3 plan, Phase 5c):
-    /// `/etc/apsides/proxy/ca.crt` does not exist in this test environment
-    /// (nothing in this repository's test suites creates it -- only a real
-    /// platform executor does, inside a real pod), so this exercises the
-    /// real, unmocked read path and its real fail-closed error, not a
-    /// simulated one. Proves the read happens (and fails clearly) entirely
-    /// independent of Landlock: nothing about this test applies any
-    /// lockdown at all.
-    #[test]
-    fn read_production_startup_files_fails_clearly_when_the_proxy_ca_is_missing() -> TestResult {
+    fn production_config_must_match_the_embedded_ir_and_bounds() -> TestResult {
         let plan = plan()?;
-        let config = ProductionConfig {
-            api_access: ApiAccess::Proxy,
-            control_namespace: plan.ir.domain.control_namespace.clone(),
-            binding: RuntimeBinding {
-                domain_id: plan.ir.domain.id.clone(),
-                cluster_binding: plan.ir.domain.cluster_binding.clone(),
-                generation_id: "generation-a".into(),
-                build_digest: format!("sha256:{}", "1".repeat(64)),
-                ir_digest: plan.ir_digest,
-                policy_digest: format!("sha256:{}", "3".repeat(64)),
-                capability_digest: format!("sha256:{}", "4".repeat(64)),
-                service_account_name: "controller".into(),
-                controller_image: format!("example/controller@sha256:{}", "5".repeat(64)),
-                max_handler_heap_bytes: 0,
-            },
-            poll_interval_millis: 1_000,
-            base_backoff_millis: 100,
-            max_backoff_millis: 1_000,
-            min_mutation_interval_millis: 10,
-            diagnostics_bind: "127.0.0.1:0".parse().map_err(|e| format!("{e}"))?,
-        };
-        let error = read_production_startup_files(&config)
+        let config = production_config(&plan)?;
+        validate_production_config(&plan, &config)?;
+
+        let mut mismatched = config.clone();
+        mismatched.ir_digest = format!("sha256:{}", "f".repeat(64));
+        let error = validate_production_config(&plan, &mismatched)
             .err()
-            .ok_or("expected a missing-file error")?;
+            .ok_or("a mismatched IR digest must be rejected")?;
+        assert!(error.to_string().contains("IR digest"), "{error}");
+
+        let mut unbounded = config.clone();
+        unbounded.poll_interval_millis = MAX_POLL_MILLIS + 1;
+        assert!(validate_production_config(&plan, &unbounded).is_err());
+        let mut inverted = config;
+        inverted.max_backoff_millis = inverted.base_backoff_millis - 1;
+        assert!(validate_production_config(&plan, &inverted).is_err());
+        Ok(())
+    }
+
+    fn rollout_secret(entries: &[(&str, &[u8])]) -> Secret {
+        Secret {
+            data: Some(
+                entries
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), ByteString(value.to_vec())))
+                    .collect(),
+            ),
+            ..Secret::default()
+        }
+    }
+
+    #[test]
+    fn rollout_key_secret_requires_exactly_a_key_id_and_32_byte_key() -> TestResult {
+        let key = [7_u8; ROLLOUT_KEY_BYTES];
+        let parsed =
+            rollout_key_from_secret(&rollout_secret(&[("keyId", b"example"), ("key", &key)]))?;
+        assert_eq!(parsed.id, "example");
+        assert_eq!(parsed.bytes, key.to_vec());
+
+        let short = [7_u8; ROLLOUT_KEY_BYTES - 1];
+        let long = [7_u8; ROLLOUT_KEY_BYTES + 1];
+        for entries in [
+            vec![("keyId", b"example".as_slice()), ("key", short.as_slice())],
+            vec![("keyId", b"example".as_slice()), ("key", long.as_slice())],
+            vec![("key", key.as_slice())],
+            vec![("keyId", b"example".as_slice())],
+            vec![
+                ("keyId", b"example".as_slice()),
+                ("key", key.as_slice()),
+                ("extra", b"x".as_slice()),
+            ],
+            vec![("keyId", b"".as_slice()), ("key", key.as_slice())],
+            vec![("keyId", b"Not Valid".as_slice()), ("key", key.as_slice())],
+            vec![("keyId", [0xff_u8].as_slice()), ("key", key.as_slice())],
+        ] {
+            let error = rollout_key_from_secret(&rollout_secret(&entries))
+                .err()
+                .ok_or("a malformed rollout key Secret must be rejected")?;
+            assert!(!error.to_string().contains("example"), "{error}");
+        }
+        assert!(rollout_key_from_secret(&Secret::default()).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rollout_key_is_not_read_without_an_observed_sensitive_input() -> TestResult {
+        let plan = plan()?;
+        let (client, calls) = wire(vec![]);
+        let runtime = controller(&plan, client)?;
+        assert!(runtime.rollout_key().await?.is_none());
         assert!(
-            error.to_string().contains("proxy client CA"),
-            "expected the error to name the missing file: {error}"
+            calls
+                .lock()
+                .map_err(|_| "calls mutex is poisoned")?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rollout_key_is_read_from_the_domain_secret_in_the_control_namespace() -> TestResult {
+        let plan = sensitive_plan()?;
+        let key = [9_u8; ROLLOUT_KEY_BYTES];
+        let secret = serde_json::to_value(Secret {
+            metadata: kube::api::ObjectMeta {
+                name: Some("apsides-rollout-key-example".into()),
+                namespace: Some("control".into()),
+                ..kube::api::ObjectMeta::default()
+            },
+            ..rollout_secret(&[("keyId", b"example"), ("key", &key)])
+        })?;
+        let (client, calls) = wire(vec![secret]);
+        let runtime = controller(&plan, client)?;
+        let loaded = runtime
+            .rollout_key()
+            .await?
+            .ok_or("an observed sensitive input requires the rollout key")?;
+        assert_eq!(loaded.id, "example");
+        assert_eq!(loaded.bytes, key.to_vec());
+        let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, Method::GET);
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/namespaces/control/secrets/apsides-rollout-key-example"),
+            "{}",
+            calls[0].1
         );
         Ok(())
     }
@@ -2464,19 +1702,8 @@ mod tests {
     #[tokio::test]
     async fn diagnostics_never_include_input_values_or_key_material() -> TestResult {
         let diagnostics = Arc::new(Diagnostics::new(
-            &RuntimeBinding {
-                domain_id: "domain".into(),
-                cluster_binding: "cluster".into(),
-                generation_id: "generation".into(),
-                build_digest: format!("sha256:{}", "1".repeat(64)),
-                ir_digest: format!("sha256:{}", "2".repeat(64)),
-                policy_digest: format!("sha256:{}", "3".repeat(64)),
-                capability_digest: format!("sha256:{}", "4".repeat(64)),
-                service_account_name: "controller".into(),
-                controller_image: format!("example/controller@sha256:{}", "5".repeat(64)),
-                max_handler_heap_bytes: 0,
-            },
-            LockdownState::Landlock,
+            "domain",
+            &format!("sha256:{}", "2".repeat(64)),
         ));
         diagnostics
             .update(
@@ -2518,6 +1745,8 @@ mod tests {
         assert!(!body.contains("secret-value"));
         assert!(!body.contains("rollout-key"));
         let body: Value = serde_json::from_str(body)?;
+        assert_eq!(body["domain"], "domain");
+        assert_eq!(body["irDigest"], format!("sha256:{}", "2".repeat(64)));
         assert_eq!(body["applyCacheEntries"], 2);
         assert_eq!(body["applyCacheSerializedBytes"], 123);
         assert_eq!(body["pendingCoalescedTriggers"], 0);
@@ -2542,9 +1771,7 @@ mod tests {
     async fn completed_cycle_conditions_remain_visible_during_backoff()
     -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let plan = plan()?;
-        let policy = policy(&plan);
-        let activation = activation(&plan, &policy, None)?;
-        let runtime = controller(&plan, &activation, wire(vec![]).0)?;
+        let runtime = controller(&plan, wire(vec![]).0)?;
         let mut last_reason = None;
         let mut attempt = 0;
         for (index, reason) in ["input-missing", "field-or-version-conflict"]
@@ -2619,9 +1846,7 @@ mod tests {
     async fn operational_retry_replaces_stale_completed_cycle_diagnostics()
     -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let plan = plan()?;
-        let policy = policy(&plan);
-        let activation = activation(&plan, &policy, None)?;
-        let runtime = controller(&plan, &activation, wire(vec![]).0)?;
+        let runtime = controller(&plan, wire(vec![]).0)?;
         runtime
             .record_cycle(
                 &[RuntimeCondition {
@@ -2633,7 +1858,7 @@ mod tests {
             .await;
         let (shutdown, mut receiver) = watch::channel(false);
         let mut attempt = 0;
-        let waiting = runtime.retry(&mut attempt, "activation-unavailable", &mut receiver);
+        let waiting = runtime.retry(&mut attempt, "rollout-key-unavailable", &mut receiver);
         tokio::pin!(waiting);
         if !matches!(
             futures_util::poll!(waiting.as_mut()),
@@ -2647,7 +1872,7 @@ mod tests {
             || body["blockedTargets"] != 0
             || body["conditions"] != json!([])
             || body["fieldOrVersionConflicts"] != 0
-            || body["lastReasonCode"] != "activation-unavailable"
+            || body["lastReasonCode"] != "rollout-key-unavailable"
             || body["errors"] != 1
             || diagnostic_json(&runtime.diagnostics, "/readyz").await?.0
                 != StatusCode::SERVICE_UNAVAILABLE
@@ -2663,9 +1888,7 @@ mod tests {
     async fn diagnostic_conditions_are_bounded_and_exclude_api_values()
     -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let plan = plan()?;
-        let policy = policy(&plan);
-        let activation = activation(&plan, &policy, None)?;
-        let runtime = controller(&plan, &activation, wire(vec![]).0)?;
+        let runtime = controller(&plan, wire(vec![]).0)?;
         let resource = plan.ir.resources.first().ok_or("test resource missing")?;
         let api_error = kube::Error::Api(
             kube::core::Status::failure("private-api-value", "private-api-value")
@@ -2693,18 +1916,22 @@ mod tests {
         {
             return Err("diagnostic conditions lost bounds or disclosed API values".into());
         }
-        for phase in [DiagnosticPhase::Draining, DiagnosticPhase::Inactive] {
-            runtime
-                .diagnostics
-                .update(phase, CacheState::Pending, &[], Some("activation-inactive"))
-                .await;
-            let (_, body) = diagnostic_json(&runtime.diagnostics, "/status").await?;
-            if body["conditions"] != json!([])
-                || body["blockedTargets"] != 0
-                || body["fieldOrVersionConflicts"] != 0
-            {
-                return Err("inactive diagnostic state retained old conditions".into());
-            }
+        runtime
+            .diagnostics
+            .update(
+                DiagnosticPhase::Draining,
+                CacheState::Pending,
+                &[],
+                Some("termination-requested"),
+            )
+            .await;
+        let (_, body) = diagnostic_json(&runtime.diagnostics, "/status").await?;
+        if body["conditions"] != json!([])
+            || body["blockedTargets"] != 0
+            || body["fieldOrVersionConflicts"] != 0
+            || body["phase"] != "draining"
+        {
+            return Err("draining diagnostic state retained old conditions".into());
         }
         Ok(())
     }
@@ -2720,149 +1947,35 @@ mod tests {
         }).to_string())?)
     }
 
-    fn handler_output_activation(
-        plan: &CompiledPlan,
-        policy: &PolicyState,
-    ) -> TestResult<ActivationState> {
-        Ok(ActivationState {
-            schema_version: SCHEMA_VERSION.into(),
-            binding: RuntimeBinding {
-                domain_id: "example".into(),
-                cluster_binding: "cluster-a".into(),
-                generation_id: "generation-a".into(),
-                build_digest: format!("sha256:{}", "a".repeat(64)),
-                ir_digest: plan.ir_digest.clone(),
-                policy_digest: digest(policy)?,
-                capability_digest: digest(&plan.capabilities)?,
-                service_account_name: "apsides-example-generation-a".into(),
-                controller_image: format!("example.invalid/controller@sha256:{}", "b".repeat(64)),
-                max_handler_heap_bytes: 0,
-            },
-            status: ActivationStatus::Active,
-            approved_claims: vec![ApprovedClaim {
-                claim: ProtectedClaim {
-                    identity: ResourceIdentity {
-                        api_group: String::new(),
-                        resource: "configmaps".into(),
-                        namespace: "workload".into(),
-                        name: "flags".into(),
-                    },
-                    domain_id: "example".into(),
-                    generation_id: "generation-a".into(),
-                    transition_id: "transition-a".into(),
-                    state: ClaimState::Active,
-                    uid: None,
-                },
-                deletion_policy: compiler_core::DeletionPolicy::Orphan,
-                allow_create: true,
-            }],
-            rollout_key_id: None,
-        })
-    }
-
     fn handler_output_object(uid: &str, rv: &str) -> Value {
         json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"flags","namespace":"workload","uid":uid,"resourceVersion":rv,
             "labels":{"apsides.dev/handler-output":"flags"},
             "managedFields":[{"apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:metadata":{"f:labels":{}}},"manager":"apsides-example","operation":"Apply"}]}})
     }
 
-    fn handler_output_inventory(
-        binding: &RuntimeBinding,
-        activation_uid: &str,
-        activation_rv: &str,
-        observations: Vec<RuntimeObservation>,
-    ) -> RuntimeInventory {
-        RuntimeInventory {
-            schema_version: SCHEMA_VERSION.into(),
-            binding: binding.clone(),
-            activation_uid: activation_uid.into(),
-            activation_resource_version: activation_rv.into(),
-            observations,
-            conditions: vec![],
-            drained: false,
-        }
-    }
-
-    /// The Apsides v0.3 plan, Phase 5b: "The reconciler's own SSA of
-    /// outputs must still never claim `data`." Drives `apply()` -- the
-    /// reconciler's real apply path, the same one `reconcile()`'s
-    /// `ConfigMap` loop uses for every handler-output resource -- against a
-    /// handler-output resource whose `desired` carries only `metadata`
-    /// (as the compiler always emits for one; see `validate.rs`'s
-    /// `validate_handler_output_label`), and asserts every request body
-    /// this crate ever sends for it lacks a `data` key, using field
-    /// manager `apsides-<domainId>` (the reconciler's own), never
+    /// "The reconciler's own SSA of outputs must never claim `data`."
+    /// Drives `apply()` -- the reconciler's real apply path, the same one
+    /// `reconcile()`'s `ConfigMap` loop uses for every handler-output
+    /// resource -- against a handler-output resource whose `desired`
+    /// carries only `metadata` (as the compiler always emits for one; see
+    /// `validate.rs`'s `validate_handler_output_label`), and asserts every
+    /// request body this crate ever sends for it lacks a `data` key, using
+    /// field manager `apsides-<domainId>` (the reconciler's own), never
     /// `apsides-handler-<domainId>`.
     #[tokio::test]
     async fn reconcilers_own_apply_of_a_handler_output_never_claims_data() -> TestResult {
         let plan = handler_output_plan()?;
-        let policy = policy(&plan);
-        let activation = handler_output_activation(&plan, &policy)?;
-        let previous_value =
-            handler_output_inventory(&activation.binding, "activation-uid", "19", vec![]);
-        let mut previous = versioned_inventory(previous_value.clone(), "18");
-        let observation = RuntimeObservation {
-            identity: ResourceIdentity {
-                api_group: String::new(),
-                resource: "configmaps".into(),
-                namespace: "workload".into(),
-                name: "flags".into(),
-            },
-            uid: "flags-uid".into(),
-        };
-        let next_value = handler_output_inventory(
-            &activation.binding,
-            "activation-uid",
-            "20",
-            vec![observation],
-        );
         let responses = vec![
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
             target_list(&[], "30"),
             handler_output_object("flags-uid", "31"),
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
             handler_output_object("flags-uid", "32"),
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object(
-                "apsides-inventory-example",
-                &previous_value,
-                "inventory-uid",
-                "18",
-            )?,
-            control_object(
-                "apsides-inventory-example",
-                &next_value,
-                "inventory-uid",
-                "21",
-            )?,
         ];
         let (client, calls) = wire(responses);
-        let controller = controller(&plan, &activation, client)?;
-        let observed = controller
-            .apply(
-                &plan.ir.resources[0],
-                &plan.ir.resources[0].desired,
-                &mut previous,
-            )
+        let controller = controller(&plan, client)?;
+        let uid = controller
+            .apply(&plan.ir.resources[0], &plan.ir.resources[0].desired)
             .await?;
-        assert_eq!(observed.uid, "flags-uid");
+        assert_eq!(uid, "flags-uid");
         let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
         let patches: Vec<_> = calls
             .iter()
@@ -2873,8 +1986,7 @@ mod tests {
             2,
             "expected exactly the dry-run and real create PATCH"
         );
-        for (method, query, body) in &patches {
-            let _ = method;
+        for (_method, query, body) in &patches {
             assert!(
                 query.contains("fieldManager=apsides-example"),
                 "handler-output resources are still owned by the reconciler's own field manager, query={query}"
@@ -2892,209 +2004,127 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claimed_absent_create_reverifies_activation_after_dry_run() -> TestResult {
+    async fn absent_create_is_bound_to_the_list_resource_version() -> TestResult {
         let plan = plan()?;
-        let policy = policy(&plan);
-        let activation = activation(&plan, &policy, None)?;
-        let previous_value = inventory("activation-uid", "19", vec![])?;
-        let mut previous = versioned_inventory(previous_value.clone(), "18");
-        let next_value = inventory("activation-uid", "20", vec![target_observation()])?;
-        let responses = vec![
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
+        let (client, calls) = wire(vec![
             target_list(&[], "30"),
             target_object("approved", "target-uid", "31"),
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
             target_object("approved", "target-uid", "32"),
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object(
-                "apsides-inventory-example",
-                &previous_value,
-                "inventory-uid",
-                "18",
-            )?,
-            control_object(
-                "apsides-inventory-example",
-                &next_value,
-                "inventory-uid",
-                "21",
-            )?,
-        ];
-        let (client, calls) = wire(responses);
-        let controller = controller(&plan, &activation, client)?;
-        let observed = controller
-            .apply(
-                &plan.ir.resources[0],
-                &plan.ir.resources[0].desired,
-                &mut previous,
-            )
-            .await?;
-        assert_eq!(observed.uid, "target-uid");
-        let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
-        assert_eq!(calls.len(), 10);
-        assert_eq!(calls[0].0, Method::GET);
-        assert_eq!(calls[1].0, Method::GET);
-        assert!(calls[2].1.contains("fieldSelector=metadata.name%3Dconfig"));
-        assert!(calls[3].1.contains("dryRun=All"));
-        assert!(calls[3].1.contains("fieldValidation=Strict"));
-        assert_eq!(
-            calls[4].0,
-            Method::GET,
-            "activation must be reread before mutation"
-        );
-        assert_eq!(
-            calls[5].0,
-            Method::GET,
-            "policy must be revalidated before mutation"
-        );
-        assert_eq!(calls[6].0, Method::PATCH);
-        assert!(!calls[6].1.contains("dryRun=All"));
-        assert!(calls[6].1.contains("fieldValidation=Strict"));
-        assert_eq!(
-            calls[6]
-                .2
-                .pointer("/metadata/resourceVersion")
-                .and_then(Value::as_str),
-            Some("30")
-        );
-        assert!(calls.iter().all(|call| call.0 != Method::POST));
-        assert_eq!(calls[7].0, Method::GET, "activation gates UID persistence");
-        assert_eq!(
-            calls[8].0,
-            Method::GET,
-            "inventory CAS rereads current state"
-        );
-        assert_eq!(calls[9].0, Method::PUT, "created UID is durably recorded");
-        assert_eq!(previous.value.observations[0].uid, "target-uid");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn uidless_claim_never_adopts_a_preexisting_object() -> TestResult {
-        let plan = plan()?;
-        let policy = policy(&plan);
-        let activation = activation(&plan, &policy, None)?;
-        let (client, calls) = wire(vec![
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
-            target_list(&[target_object("foreign", "foreign-uid", "30")], "30"),
         ]);
-        let controller = controller(&plan, &activation, client)?;
-        let mut previous = versioned_inventory(inventory("activation-uid", "20", vec![])?, "18");
-        let error = controller
-            .apply(
-                &plan.ir.resources[0],
-                &plan.ir.resources[0].desired,
-                &mut previous,
-            )
-            .await
-            .err()
-            .ok_or("expected this call to fail")?;
-        assert!(error.to_string().contains("claim-forbids-existing"));
+        let controller = controller(&plan, client)?;
+        let uid = controller
+            .apply(&plan.ir.resources[0], &plan.ir.resources[0].desired)
+            .await?;
+        assert_eq!(uid, "target-uid");
         let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
         assert_eq!(calls.len(), 3);
-        assert!(calls.iter().all(|call| call.0 != Method::PATCH));
+        assert_eq!(calls[0].0, Method::GET);
+        assert!(calls[0].1.contains("fieldSelector=metadata.name%3Dconfig"));
+        assert_eq!(calls[1].0, Method::PATCH);
+        assert!(calls[1].1.contains("dryRun=All"));
+        assert!(calls[1].1.contains("fieldValidation=Strict"));
+        assert_eq!(calls[2].0, Method::PATCH);
+        assert!(!calls[2].1.contains("dryRun=All"));
+        assert!(calls[2].1.contains("fieldValidation=Strict"));
+        assert!(!calls[2].1.contains("force=true"));
+        for call in &calls[1..] {
+            assert_eq!(
+                call.2
+                    .pointer("/metadata/resourceVersion")
+                    .and_then(Value::as_str),
+                Some("30"),
+                "both create requests carry the empty list's resourceVersion"
+            );
+            assert!(call.2.pointer("/metadata/uid").is_none());
+        }
+        assert!(calls.iter().all(|call| call.0 != Method::POST));
         Ok(())
     }
 
     #[tokio::test]
-    async fn uidless_claim_resumes_only_from_bound_inventory_uid() -> TestResult {
+    async fn an_object_not_owned_by_the_controller_is_never_adopted() -> TestResult {
         let plan = plan()?;
-        let policy = policy(&plan);
-        let activation = activation(&plan, &policy, None)?;
-        let mut previous = versioned_inventory(
-            inventory("activation-uid", "20", vec![target_observation()])?,
-            "18",
-        );
-        let existing = target_object("approved", "target-uid", "30");
+        for foreign in [
+            // Owned by another writer.
+            json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"config","namespace":"workload","uid":"foreign-uid","resourceVersion":"30",
+                "managedFields":owned_by("kubectl")},"data":{"value":"foreign"}}),
+            // No managed fields at all.
+            json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"config","namespace":"workload","uid":"foreign-uid","resourceVersion":"30"},"data":{"value":"foreign"}}),
+            // Touched by the controller's manager through a non-apply update.
+            json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"config","namespace":"workload","uid":"foreign-uid","resourceVersion":"30",
+                "managedFields":[{"apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:data":{"f:value":{}}},"manager":"apsides-example","operation":"Update"}]},"data":{"value":"foreign"}}),
+        ] {
+            let (client, calls) = wire(vec![target_list(&[foreign], "30")]);
+            let controller = controller(&plan, client)?;
+            let resource = &plan.ir.resources[0];
+            let error = controller
+                .apply(resource, &resource.desired)
+                .await
+                .err()
+                .ok_or("a foreign object must not be adopted")?;
+            assert_eq!(
+                condition_for(resource, &error).reason_code,
+                "ownership-conflict"
+            );
+            let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
+            assert_eq!(calls.len(), 1);
+            assert!(calls.iter().all(|call| call.0 != Method::PATCH));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_owned_object_is_updated_with_uid_and_version_preconditions() -> TestResult {
+        let plan = plan()?;
+        let existing = target_object("stale", "target-uid", "30");
         let (client, calls) = wire(vec![
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
             target_list(std::slice::from_ref(&existing), "30"),
-            existing,
+            target_object("approved", "target-uid", "30"),
+            target_object("approved", "target-uid", "31"),
         ]);
-        let controller = controller(&plan, &activation, client)?;
-        let observed = controller
-            .apply(
-                &plan.ir.resources[0],
-                &plan.ir.resources[0].desired,
-                &mut previous,
-            )
+        let controller = controller(&plan, client)?;
+        let uid = controller
+            .apply(&plan.ir.resources[0], &plan.ir.resources[0].desired)
             .await?;
-        assert_eq!(observed.uid, "target-uid");
+        assert_eq!(uid, "target-uid");
         let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
-        assert_eq!(calls.len(), 4);
-        assert!(calls[3].1.contains("dryRun=All"));
+        assert_eq!(calls.len(), 3);
+        assert!(calls[1].1.contains("dryRun=All"));
+        assert!(!calls[2].1.contains("dryRun=All"));
+        for call in &calls[1..] {
+            assert_eq!(call.0, Method::PATCH);
+            assert_eq!(
+                call.2.pointer("/metadata/uid").and_then(Value::as_str),
+                Some("target-uid")
+            );
+            assert_eq!(
+                call.2
+                    .pointer("/metadata/resourceVersion")
+                    .and_then(Value::as_str),
+                Some("30")
+            );
+        }
+        assert_eq!(controller.diagnostics.mutations.load(Ordering::Relaxed), 1);
         Ok(())
     }
 
     #[tokio::test]
     async fn successful_apply_cache_skips_only_same_version_and_desired_state() -> TestResult {
         let plan = plan()?;
-        let policy = policy(&plan);
-        let activation = activation(&plan, &policy, None)?;
-        let mut previous = versioned_inventory(
-            inventory("activation-uid", "20", vec![target_observation()])?,
-            "18",
-        );
         let existing = target_object("approved", "target-uid", "30");
         let (client, calls) = wire(vec![
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
             target_list(std::slice::from_ref(&existing), "30"),
             existing.clone(),
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
             target_list(std::slice::from_ref(&existing), "30"),
         ]);
-        let controller = controller(&plan, &activation, client)?;
+        let controller = controller(&plan, client)?;
         for _ in 0..2 {
             controller
-                .apply(
-                    &plan.ir.resources[0],
-                    &plan.ir.resources[0].desired,
-                    &mut previous,
-                )
+                .apply(&plan.ir.resources[0], &plan.ir.resources[0].desired)
                 .await?;
         }
         let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
-        assert_eq!(calls.len(), 7);
+        assert_eq!(calls.len(), 3);
         assert_eq!(
             calls
                 .iter()
@@ -3102,52 +2132,29 @@ mod tests {
                 .count(),
             1
         );
+        assert_eq!(controller.diagnostics.mutations.load(Ordering::Relaxed), 0);
         Ok(())
     }
 
     #[tokio::test]
     async fn successful_apply_cache_invalidates_on_live_version_change() -> TestResult {
         let plan = plan()?;
-        let policy = policy(&plan);
-        let activation = activation(&plan, &policy, None)?;
-        let mut previous = versioned_inventory(
-            inventory("activation-uid", "20", vec![target_observation()])?,
-            "18",
-        );
         let existing = target_object("approved", "target-uid", "30");
         let drifted = target_object("approved", "target-uid", "31");
         let (client, calls) = wire(vec![
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
             target_list(std::slice::from_ref(&existing), "30"),
             existing,
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
             target_list(std::slice::from_ref(&drifted), "31"),
             drifted,
         ]);
-        let controller = controller(&plan, &activation, client)?;
+        let controller = controller(&plan, client)?;
         for _ in 0..2 {
             controller
-                .apply(
-                    &plan.ir.resources[0],
-                    &plan.ir.resources[0].desired,
-                    &mut previous,
-                )
+                .apply(&plan.ir.resources[0], &plan.ir.resources[0].desired)
                 .await?;
         }
         let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
-        assert_eq!(calls.len(), 8);
+        assert_eq!(calls.len(), 4);
         assert_eq!(
             calls
                 .iter()
@@ -3158,84 +2165,11 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn failed_created_uid_persistence_never_falls_back_to_manager_metadata() -> TestResult {
-        let plan = plan()?;
-        let policy = policy(&plan);
-        let activation = activation(&plan, &policy, None)?;
-        let mut previous = versioned_inventory(inventory("activation-uid", "20", vec![])?, "18");
-        let (client, _) = wire(vec![
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
-            target_list(&[], "30"),
-            target_object("approved", "target-uid", "31"),
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
-            target_object("approved", "target-uid", "32"),
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "21",
-            )?,
-        ]);
-        let runtime = controller(&plan, &activation, client)?;
-        let error = runtime
-            .apply(
-                &plan.ir.resources[0],
-                &plan.ir.resources[0].desired,
-                &mut previous,
-            )
-            .await
-            .err()
-            .ok_or("expected this call to fail")?;
-        assert!(error.to_string().contains("active inventory publication"));
-        assert!(previous.value.observations.is_empty());
-
-        let existing = target_object("approved", "target-uid", "32");
-        let (client, calls) = wire(vec![
-            control_object(
-                "apsides-activation-example",
-                &activation,
-                "activation-uid",
-                "20",
-            )?,
-            control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
-            target_list(&[existing], "32"),
-        ]);
-        let runtime = controller(&plan, &activation, client)?;
-        let error = runtime
-            .apply(
-                &plan.ir.resources[0],
-                &plan.ir.resources[0].desired,
-                &mut previous,
-            )
-            .await
-            .err()
-            .ok_or("expected this call to fail")?;
-        assert!(error.to_string().contains("claim-forbids-existing"));
-        assert_eq!(
-            calls.lock().map_err(|_| "calls mutex is poisoned")?.len(),
-            3
-        );
-        Ok(())
-    }
-
-    /// Phase 5b review items 1 and E: `commit_handler_outputs` is the fix
-    /// for "the SSA writes delete each other" (each declared output gets
-    /// exactly one server-side apply, carrying its complete `data` map),
-    /// and it must go through the exact same authority/claim re-check
-    /// (`apply_existing_claimed`) reconciler mutations use.
+    /// `commit_handler_outputs` gives each declared output exactly one
+    /// server-side apply carrying its complete `data` map (separate SSAs
+    /// under one field manager would delete each other's fields), through
+    /// the same uid/resourceVersion-preconditioned write
+    /// (`apply_existing_bound`) reconciler updates use.
     mod handler_commit {
         use super::*;
 
@@ -3298,54 +2232,6 @@ mod tests {
             }).to_string())?)
         }
 
-        fn handler_activation(
-            plan: &CompiledPlan,
-            policy: &PolicyState,
-            output_names: &[&str],
-        ) -> TestResult<ActivationState> {
-            let approved_claims = output_names
-                .iter()
-                .map(|name| ApprovedClaim {
-                    claim: ProtectedClaim {
-                        identity: ResourceIdentity {
-                            api_group: String::new(),
-                            resource: "configmaps".into(),
-                            namespace: "workload".into(),
-                            name: (*name).to_owned(),
-                        },
-                        domain_id: "example".into(),
-                        generation_id: "generation-a".into(),
-                        transition_id: "transition-a".into(),
-                        state: ClaimState::Active,
-                        uid: Some(format!("{name}-uid")),
-                    },
-                    deletion_policy: compiler_core::DeletionPolicy::Orphan,
-                    allow_create: false,
-                })
-                .collect();
-            Ok(ActivationState {
-                schema_version: SCHEMA_VERSION.into(),
-                binding: RuntimeBinding {
-                    domain_id: "example".into(),
-                    cluster_binding: "cluster-a".into(),
-                    generation_id: "generation-a".into(),
-                    build_digest: format!("sha256:{}", "a".repeat(64)),
-                    ir_digest: plan.ir_digest.clone(),
-                    policy_digest: digest(policy)?,
-                    capability_digest: digest(&plan.capabilities)?,
-                    service_account_name: "apsides-example-generation-a".into(),
-                    controller_image: format!(
-                        "example.invalid/controller@sha256:{}",
-                        "b".repeat(64)
-                    ),
-                    max_handler_heap_bytes: 8 * 1024 * 1024,
-                },
-                status: ActivationStatus::Active,
-                approved_claims,
-                rollout_key_id: None,
-            })
-        }
-
         fn outputs_by_id(plan: &CompiledPlan) -> BTreeMap<String, compiler_core::Output> {
             plan.ir
                 .outputs
@@ -3354,15 +2240,13 @@ mod tests {
                 .collect()
         }
 
-        /// The critical regression test for review item 1: a single SSA per
+        /// A single SSA per
         /// output carries the handler's *complete* written data map plus
         /// the revision annotation, not a series of field-clobbering
         /// partial writes.
         #[tokio::test]
         async fn commit_writes_the_complete_data_map_and_annotation_in_one_apply() -> TestResult {
             let plan = handler_plan()?;
-            let policy = policy(&plan);
-            let activation = handler_activation(&plan, &policy, &["flags"])?;
             let existing_flags = json!({
                 "apiVersion":"v1","kind":"ConfigMap",
                 "metadata":{"name":"flags","namespace":"workload","uid":"flags-uid","resourceVersion":"5"},
@@ -3380,27 +2264,9 @@ mod tests {
                     "managedFields":[{"apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:data":{},"f:metadata":{"f:annotations":{}}},"manager":"apsides-handler-example","operation":"Apply"}]},
                 "data":{"value":"on","other":"kept"},
             });
-            let responses = vec![
-                existing_flags,
-                control_object(
-                    "apsides-activation-example",
-                    &activation,
-                    "activation-uid",
-                    "20",
-                )?,
-                control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
-                projected_flags,
-                control_object(
-                    "apsides-activation-example",
-                    &activation,
-                    "activation-uid",
-                    "20",
-                )?,
-                control_object("apsides-policy-example", &policy, "policy-uid", "19")?,
-                applied_flags,
-            ];
+            let responses = vec![existing_flags, projected_flags, applied_flags];
             let (client, calls) = wire(responses);
-            let controller = controller(&plan, &activation, client)?;
+            let controller = controller(&plan, client)?;
             let mut written: crate::handlers::BufferedWrites = BTreeMap::new();
             written.insert(
                 "flags".to_owned(),
@@ -3423,7 +2289,7 @@ mod tests {
             );
 
             let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
-            assert_eq!(calls.len(), 7);
+            assert_eq!(calls.len(), 3);
             let real_patch = calls
                 .iter()
                 .rev()
@@ -3458,8 +2324,7 @@ mod tests {
             Ok(())
         }
 
-        /// The BLOCKING uid-binding regression test (Phase 5b
-        /// runtime-integration re-review): if the live object's uid no
+        /// If the live object's uid no
         /// longer matches the uid this cycle's own reconciler apply
         /// observed for it (bound via `output_uids`), the commit MUST
         /// refuse with `handler-output-replaced` and MUST NOT issue any
@@ -3470,8 +2335,6 @@ mod tests {
         async fn commit_refuses_an_output_replaced_since_the_reconciler_observed_it() -> TestResult
         {
             let plan = handler_plan()?;
-            let policy = policy(&plan);
-            let activation = handler_activation(&plan, &policy, &["flags"])?;
             // The live object now has a different uid than the reconciler's
             // own apply observed earlier this cycle -- as if it was deleted
             // and recreated under the same name while the handler ran.
@@ -3481,7 +2344,7 @@ mod tests {
                 "data":{},
             });
             let (client, calls) = wire(vec![existing_flags]);
-            let controller = controller(&plan, &activation, client)?;
+            let controller = controller(&plan, client)?;
             let mut written: crate::handlers::BufferedWrites = BTreeMap::new();
             written.insert(
                 "flags".to_owned(),
@@ -3513,34 +2376,13 @@ mod tests {
             Ok(())
         }
 
-        /// One `authority.verify()` round-trip's worth of wire responses
-        /// (activation, then policy) -- `commit_handler_outputs`/
-        /// `apply_existing_claimed` each call `verify()` once, so this
-        /// appears twice per committed output.
-        fn verify_responses(
-            activation: &ActivationState,
-            policy: &PolicyState,
-        ) -> TestResult<Vec<Value>> {
-            Ok(vec![
-                control_object(
-                    "apsides-activation-example",
-                    activation,
-                    "activation-uid",
-                    "20",
-                )?,
-                control_object("apsides-policy-example", policy, "policy-uid", "19")?,
-            ])
-        }
-
-        /// Review item 1's recommended contract: an output the handler did
+        /// An output the handler did
         /// *not* write this invocation is still stamped with the revision
         /// annotation, but its existing live `data` is carried forward
         /// unchanged in that same SSA -- never dropped.
         #[tokio::test]
         async fn commit_preserves_untouched_output_data_when_stamping() -> TestResult {
             let plan = handler_plan_two_outputs()?;
-            let policy = policy(&plan);
-            let activation = handler_activation(&plan, &policy, &["flags-a", "flags-b"])?;
             let existing_a = json!({
                 "apiVersion":"v1","kind":"ConfigMap",
                 "metadata":{"name":"flags-a","namespace":"workload","uid":"flags-a-uid","resourceVersion":"5"},
@@ -3580,17 +2422,13 @@ mod tests {
                 "data":{"previous":"kept-value"},
             });
             let mut responses = vec![existing_a];
-            responses.extend(verify_responses(&activation, &policy)?);
             responses.push(projected_a);
-            responses.extend(verify_responses(&activation, &policy)?);
             responses.push(applied_a);
             responses.push(existing_b);
-            responses.extend(verify_responses(&activation, &policy)?);
             responses.push(projected_b);
-            responses.extend(verify_responses(&activation, &policy)?);
             responses.push(applied_b);
             let (client, calls) = wire(responses);
-            let controller = controller(&plan, &activation, client)?;
+            let controller = controller(&plan, client)?;
             let mut written: crate::handlers::BufferedWrites = BTreeMap::new();
             written.insert(
                 "flags-a".to_owned(),
@@ -3709,13 +2547,9 @@ export { deriveKeys };
 
             /// `existing` (before any handler commit), `projected` (the dry-run
             /// response) and `applied` (the real commit response) for
-            /// `handler-derived`, plus the two `authority.verify()` round-trips
-            /// `commit_handler_outputs`/`apply_existing_claimed` each need --
-            /// see `run_cycle_commits_the_real_bundles_written_keys`.
-            fn commit_wire_responses(
-                activation: &ActivationState,
-                policy: &PolicyState,
-            ) -> TestResult<Vec<Value>> {
+            /// `handler-derived` -- see
+            /// `run_cycle_commits_the_real_bundles_written_keys`.
+            fn commit_wire_responses() -> Vec<Value> {
                 let existing = json!({
                     "apiVersion":"v1","kind":"ConfigMap",
                     "metadata":{"name":"handler-derived","namespace":"workload","uid":"handler-derived-uid","resourceVersion":"5",
@@ -3741,34 +2575,14 @@ export { deriveKeys };
                         ]},
                     "data":{"a":"1","b":"2"},
                 });
-                Ok(vec![
-                    existing,
-                    control_object(
-                        "apsides-activation-example",
-                        activation,
-                        "activation-uid",
-                        "20",
-                    )?,
-                    control_object("apsides-policy-example", policy, "policy-uid", "19")?,
-                    projected,
-                    control_object(
-                        "apsides-activation-example",
-                        activation,
-                        "activation-uid",
-                        "20",
-                    )?,
-                    control_object("apsides-policy-example", policy, "policy-uid", "19")?,
-                    applied,
-                ])
+                vec![existing, projected, applied]
             }
 
             #[tokio::test]
             async fn run_cycle_commits_the_real_bundles_written_keys() -> TestResult {
                 let plan = real_plan()?;
-                let policy = policy(&plan);
-                let activation = handler_activation(&plan, &policy, &["handler-derived"])?;
-                let (client, calls) = wire(commit_wire_responses(&activation, &policy)?);
-                let controller = controller(&plan, &activation, client)?;
+                let (client, calls) = wire(commit_wire_responses());
+                let controller = controller(&plan, client)?;
                 let (unused_client, _unused_calls) = wire(vec![]);
 
                 let mut handler_runtime = crate::handlers::HandlerRuntime::new(
@@ -3928,10 +2742,8 @@ export { consume };
                 #[tokio::test]
                 async fn a_downstream_handler_waits_for_its_settled_upstream() -> TestResult {
                     let plan = chain_plan()?;
-                    let policy = policy(&plan);
-                    let activation = handler_activation(&plan, &policy, &["handler-derived"])?;
-                    let (client, calls) = wire(commit_wire_responses(&activation, &policy)?);
-                    let controller = controller(&plan, &activation, client)?;
+                    let (client, calls) = wire(commit_wire_responses());
+                    let controller = controller(&plan, client)?;
                     let mut handler_runtime = crate::handlers::HandlerRuntime::new(
                         &plan,
                         CHAIN_HANDLERS,
