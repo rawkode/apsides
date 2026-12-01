@@ -118,10 +118,11 @@ export default async () => {
   }
 
   const handlerProgram = `import { Controller, On, useConfigMap, useHandlerOutput } from "@apsides/kubernetes";
+import { syncFlags } from "./handlers/sync-flags.ts";
 const HandlerApp = () => {
   const settings = useConfigMap({ id: "settings", name: "settings" });
   const flags = useHandlerOutput({ id: "flags", name: "flags" });
-  return <On trigger={settings.changed} handler="./handlers/sync-flags.ts#syncFlags" inputs={[settings]} egress={["api.example.com"]} outputs={[flags]} />;
+  return <On trigger={settings.changed} handler={syncFlags} inputs={[settings]} egress={["api.example.com"]} outputs={[flags]} />;
 };
 export default (
   <Controller id="handlers" namespace="workload" controlNamespace="apsides-system" clusterBinding="fixture" policyRef="platform/test" enforcement="api-bound" budgets={{maxResources:8,maxInputs:8,maxReactions:8,maxObjectBytes:32768,maxQueueDepth:8,maxConcurrentRequests:2}}>
@@ -152,8 +153,8 @@ export async function syncFlags(event: HandlerEvent<"settings">) {
     const ir = JSON.parse(await readFile(join(first.output, "ir.json"), "utf8"));
     assert.equal(ir.handlers.length, 1, "one handler declared");
     const handler = ir.handlers[0];
-    assert.equal(handler.module, "handlers/sync-flags.ts", "handler module is normalized");
-    assert.equal(handler.export, "syncFlags", "handler export parsed from the module reference string");
+    assert.equal(handler.module, "handlers/sync-flags.ts", "handler module is the lock-relative path of the defining module");
+    assert.equal(handler.export, "syncFlags", "handler export is the imported function's export name");
     assert.match(handler.bundleSha256, /^[0-9a-f]{64}$/, "bundleSha256 is a lowercase sha256 digest");
     assert.equal(ir.outputs.length, 1, "one output declared");
 
@@ -207,7 +208,7 @@ export async function syncFlags(event: HandlerEvent<"settings">) {
     // JavaScript handlers get the same output-id check under checkJs: a
     // declared literal compiles; an undeclared literal, or an id widened to
     // string, fails.
-    const jsProgram = handlerProgram.replace("./handlers/sync-flags.ts#syncFlags", "./handlers/sync-flags.js#syncFlags");
+    const jsProgram = handlerProgram.replace(`"./handlers/sync-flags.ts"`, `"./handlers/sync-flags.js"`);
     const jsWriter = (statement: string) => `/** @param {import("@apsides/kubernetes/handler").HandlerEvent<"settings">} event */\nexport async function syncFlags(event) {\n  const environment = event.inputs.settings.data.environment ?? "production";\n  ${statement}\n}\n`;
     const jsValid = await fixture({ "program.tsx": jsProgram, "handlers/sync-flags.js": jsWriter(`apsides.writeOutput("flags", "environment", environment);`) }, "program.tsx");
     await compileApsides(jsValid.sourcePath, jsValid.output);
@@ -230,13 +231,15 @@ export async function syncFlags(event: HandlerEvent<"settings">) {
     // may write its own handler's outputs. A module exporting both handlers
     // may write only the outputs they share.
     const twoHandlers = (first: string, second: string) => `import { Controller, On, useConfigMap, useHandlerOutput } from "@apsides/kubernetes";
+import { syncFlags } from "${first}";
+import { syncExtra } from "${second}";
 const HandlerApp = () => {
   const settings = useConfigMap({ id: "settings", name: "settings" });
   const flags = useHandlerOutput({ id: "flags", name: "flags" });
   const extra = useHandlerOutput({ id: "extra", name: "extra" });
   return <>
-    <On id="sync-flags" trigger={settings.changed} handler="${first}" inputs={[settings]} outputs={[flags]} />
-    <On id="sync-extra" trigger={settings.changed} handler="${second}" inputs={[settings]} outputs={[extra]} />
+    <On id="sync-flags" trigger={settings.changed} handler={syncFlags} inputs={[settings]} outputs={[flags]} />
+    <On id="sync-extra" trigger={settings.changed} handler={syncExtra} inputs={[settings]} outputs={[extra]} />
   </>;
 };
 export default (
@@ -248,19 +251,19 @@ export default (
     const writer = (name: string, output: string) => `export async function ${name}(event: HandlerEvent<"settings">) { apsides.writeOutput(${JSON.stringify(output)}, "environment", event.inputs.settings.data.environment ?? "production"); }\n`;
     const header = `import type { HandlerEvent } from "@apsides/kubernetes/handler";\n`;
     const separate = await fixture({
-      "program.tsx": twoHandlers("./handlers/sync-flags.ts#syncFlags", "./handlers/sync-extra.ts#syncExtra"),
+      "program.tsx": twoHandlers("./handlers/sync-flags.ts", "./handlers/sync-extra.ts"),
       "handlers/sync-flags.ts": header + writer("syncFlags", "flags"),
       "handlers/sync-extra.ts": header + writer("syncExtra", "extra"),
     }, "program.tsx");
     await compileApsides(separate.sourcePath, separate.output);
     const swapped = await fixture({
-      "program.tsx": twoHandlers("./handlers/sync-flags.ts#syncFlags", "./handlers/sync-extra.ts#syncExtra"),
+      "program.tsx": twoHandlers("./handlers/sync-flags.ts", "./handlers/sync-extra.ts"),
       "handlers/sync-flags.ts": header + writer("syncFlags", "extra"),
       "handlers/sync-extra.ts": header + writer("syncExtra", "extra"),
     }, "program.tsx");
     await assert.rejects(compileApsides(swapped.sourcePath, swapped.output), /handler type check failed for sync-flags \(apsides\.writeOutput accepts flags\)/, "a handler cannot write another handler's output");
     const shared = await fixture({
-      "program.tsx": twoHandlers("./handlers/sync.ts#syncFlags", "./handlers/sync.ts#syncExtra"),
+      "program.tsx": twoHandlers("./handlers/sync.ts", "./handlers/sync.ts"),
       "handlers/sync.ts": header + writer("syncFlags", "flags") + writer("syncExtra", "extra"),
     }, "program.tsx");
     await assert.rejects(compileApsides(shared.sourcePath, shared.output), /deno failed/, "a module shared by handlers with different outputs writes only the outputs they share");
@@ -268,7 +271,7 @@ export default (
     // a module that writes one handler's output cannot be imported by
     // another, but a helper taking a HandlerOutputId parameter can.
     const crossImport = await fixture({
-      "program.tsx": twoHandlers("./handlers/sync-flags.ts#syncFlags", "./handlers/sync-extra.ts#syncExtra"),
+      "program.tsx": twoHandlers("./handlers/sync-flags.ts", "./handlers/sync-extra.ts"),
       "handlers/sync-flags.ts": `import { KEY } from "./sync-extra.ts";\n` + header + writer("syncFlags", "flags").replace(`"environment"`, "KEY"),
       "handlers/sync-extra.ts": header + `export const KEY = "environment";\n` + writer("syncExtra", "extra"),
     }, "program.tsx");
@@ -276,14 +279,14 @@ export default (
     const helper = `import type { HandlerOutputId } from "@apsides/kubernetes/handler";\nexport function write(id: HandlerOutputId, value: string): void { apsides.writeOutput(id, "environment", value); }\n`;
     const helperWriter = (name: string, output: string) => `import { write } from "./write.ts";\n${header}export async function ${name}(event: HandlerEvent<"settings">) { write(${JSON.stringify(output)}, event.inputs.settings.data.environment ?? "production"); }\n`;
     const sharedHelper = await fixture({
-      "program.tsx": twoHandlers("./handlers/sync-flags.ts#syncFlags", "./handlers/sync-extra.ts#syncExtra"),
+      "program.tsx": twoHandlers("./handlers/sync-flags.ts", "./handlers/sync-extra.ts"),
       "handlers/sync-flags.ts": helperWriter("syncFlags", "flags"),
       "handlers/sync-extra.ts": helperWriter("syncExtra", "extra"),
       "handlers/write.ts": helper,
     }, "program.tsx");
     await compileApsides(sharedHelper.sourcePath, sharedHelper.output);
     const helperMisuse = await fixture({
-      "program.tsx": twoHandlers("./handlers/sync-flags.ts#syncFlags", "./handlers/sync-extra.ts#syncExtra"),
+      "program.tsx": twoHandlers("./handlers/sync-flags.ts", "./handlers/sync-extra.ts"),
       "handlers/sync-flags.ts": helperWriter("syncFlags", "extra"),
       "handlers/sync-extra.ts": helperWriter("syncExtra", "extra"),
       "handlers/write.ts": helper,
@@ -324,15 +327,46 @@ export default (
   }
 
   {
-    // A handler module absent from apsides.lock.json is rejected: it is
-    // never bundled from the filesystem outside the locked closure.
+    // A handler module absent from apsides.lock.json is rejected: the
+    // program cannot import it, so it is never bundled from the filesystem
+    // outside the locked closure.
     const unlockedProgram = handlerProgram.replace("./handlers/sync-flags.ts", "./handlers/unlocked.ts");
     const unlocked = await fixture({ "program.tsx": unlockedProgram, "handlers/sync-flags.ts": handlerModule }, "program.tsx");
     await assert.rejects(
       compileApsides(unlocked.sourcePath, unlocked.output),
-      /handler module is absent from the source lock/,
+      /TS2307[\s\S]*Cannot find module '[^'\n]*\/handlers\/unlocked\.ts'/,
       "an unlocked handler module must be rejected before bundling",
     );
+  }
+
+  {
+    // The handler's event type must accept exactly the inputs the <On>
+    // declares: the program type check rejects a mismatch at the element.
+    const mismatched = `import type { HandlerEvent } from "@apsides/kubernetes/handler";\nexport async function syncFlags(event: HandlerEvent<"other">) { return event.inputs.other.data; }\n`;
+    const program = handlerProgram.replaceAll(`"settings"`, `"feature-settings"`);
+    const broken = await fixture({ "program.tsx": program, "handlers/sync-flags.ts": mismatched }, "program.tsx");
+    await assert.rejects(compileApsides(broken.sourcePath, broken.output), /TS2322[\s\S]*is not assignable to type 'Handler<\"feature-settings\">'[\s\S]*source\/program\.tsx/, "a handler typed for another input id fails the program type check");
+  }
+
+  {
+    // An aliased import and a re-export through an index module both resolve
+    // to the module that defines the function and its own export name.
+    for (const [label, files] of [
+      ["an aliased import", {
+        "program.tsx": handlerProgram.replace("import { syncFlags } from", "import { syncFlags as sync } from").replace("handler={syncFlags}", "handler={sync}"),
+        "handlers/sync-flags.ts": handlerModule,
+      }],
+      ["a re-export through an index module", {
+        "program.tsx": handlerProgram.replace(`import { syncFlags } from "./handlers/sync-flags.ts";`, `import { sync } from "./handlers/index.ts";`).replace("handler={syncFlags}", "handler={sync}"),
+        "handlers/index.ts": `export { syncFlags as sync } from "./sync-flags.ts";\n`,
+        "handlers/sync-flags.ts": handlerModule,
+      }],
+    ] as const) {
+      const item = await fixture(files, "program.tsx");
+      await compileApsides(item.sourcePath, item.output);
+      const ir = JSON.parse(await readFile(join(item.output, "ir.json"), "utf8"));
+      assert.deepEqual([ir.handlers[0].module, ir.handlers[0].export], ["handlers/sync-flags.ts", "syncFlags"], `${label} resolves to the defining module`);
+    }
   }
 
   console.log("Apsides TSX source build passed: development JSX lowering, multi-source reproducibility, source provenance, SDK closure, isolated Deno config, and synchronous rendering.");

@@ -75,20 +75,26 @@ in the cluster is a declared event handler module.
 declares the managed `ConfigMap` it writes:
 
 ```tsx
+import { resolveFlags } from "./handlers/resolve-flags.ts";
+
 const settings = useConfigMap({ id: "feature-settings", name: "feature-settings" });
 const flags = useHandlerOutput({ id: "resolved-flags", name: "resolved-flags" });
 
 <On
   trigger={settings.changed}
-  handler="./handlers/resolve-flags.ts#resolveFlags"
+  handler={resolveFlags}
   inputs={[settings]}
   egress={["flags.example.com"]}
   outputs={[flags]}
 />
 ```
 
-- `handler` is a `"<module path>#<export>"` string, never a function. The path
-  is resolved from the directory holding `apsides.lock.json`.
+- `handler` is a named export of a locked module that the program imports.
+  Its `event` parameter is typed from `inputs`, so it must accept exactly the
+  declared input ids; give inputs explicit `id`s to get named keys. It runs in
+  the handler engine, not in the program, so it cannot use program-scope
+  values. The IR records the module that defines it, even when it is imported
+  under an alias or through a re-export.
 - The module must be listed in `apsides.lock.json`
   (`aps lock --source program.tsx --modules handlers/resolve-flags.ts`) and
   may import only other locked modules through relative specifiers, plus

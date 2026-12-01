@@ -230,13 +230,15 @@ Resource elements such as `ConfigMap`, `Deployment`, and `Service` grant lifecyc
 Event handlers are declared with the `On` element and a handler output with `useHandlerOutput`:
 
 ```tsx
+import { resolveFlags } from "./handlers/resolve-flags.ts";
+
 const settings = useConfigMap({ id: "feature-settings", name: "feature-settings" });
 const flags = useHandlerOutput({ id: "resolved-flags", name: "resolved-flags" });
 
 <On
   id="resolve-flags"
   trigger={settings.changed}
-  handler="./handlers/resolve-flags.ts#resolveFlags"
+  handler={resolveFlags}
   inputs={[settings]}
   egress={["flags.example.com"]}
   outputs={[flags]}
@@ -244,7 +246,7 @@ const flags = useHandlerOutput({ id: "resolved-flags", name: "resolved-flags" })
 <Deployment metadata={{ name: "api", namespace }} rolloutOn={[flags.data]} spec={apiSpec} />
 ```
 
-`handler` MUST be a module reference string, never a function: the module runs in a separate sandbox and cannot capture build-time closures or values. The module MUST be part of the locked source closure and MAY import only other locked modules, plus erased type-only imports of the SDK's handler declarations. The compiler MUST type-check every handler module in strict mode against the ECMAScript library and those declarations only, and MUST reject any remaining reference to a library global the sandbox does not install, so a handler that uses a global the sandbox does not provide fails the build. `useHandlerOutput` declares a managed ConfigMap that only its handler writes; its `.data` projection MAY feed `rolloutOn` like any other input projection. An `On` element grants no Kubernetes authority beyond the named reads and output writes the compiler derives from it.
+`handler` MUST be a named export of a locked module that the program imports. Its event parameter MUST accept exactly the input ids the element declares, which the program type check enforces. The function runs in a separate sandbox from its own bundled module, so it cannot capture program-scope values; the IR names the module that defines it, regardless of import aliases or re-exports. The module MUST be part of the locked source closure and MAY import only other locked modules, plus erased type-only imports of the SDK's handler declarations. The compiler MUST type-check every handler module in strict mode against the ECMAScript library and those declarations only, and MUST reject any remaining reference to a library global the sandbox does not install, so a handler that uses a global the sandbox does not provide fails the build. `useHandlerOutput` declares a managed ConfigMap that only its handler writes; its `.data` projection MAY feed `rolloutOn` like any other input projection. An `On` element grants no Kubernetes authority beyond the named reads and output writes the compiler derives from it.
 
 ## 9. Intermediate representation
 

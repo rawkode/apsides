@@ -10,11 +10,12 @@ use std::{fs, path::Path, process::Command};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const PROGRAM: &str = r#"import { Controller, Deployment, On, useConfigMap, useHandlerOutput } from "@apsides/kubernetes";
+import { syncFlags } from "./handlers/sync-flags.ts";
 const HandlerApp = () => {
   const settings = useConfigMap({ name: "settings" });
   const flags = useHandlerOutput({ name: "flags" });
   return <>
-    <On trigger={settings.changed} handler="./handlers/sync-flags.ts#syncFlags" inputs={[settings]} egress={["api.example.com"]} outputs={[flags]} />
+    <On trigger={settings.changed} handler={syncFlags} inputs={[settings]} egress={["api.example.com"]} outputs={[flags]} />
     <Deployment metadata={{name:"api",namespace:"workload"}} rolloutOn={[flags.data]} spec={{selector:{matchLabels:{app:"api"}},template:{metadata:{labels:{app:"api"}},spec:{containers:[{name:"api",image:"example.invalid/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}}} />
   </>;
 };

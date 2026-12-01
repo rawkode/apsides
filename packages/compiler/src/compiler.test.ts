@@ -172,13 +172,15 @@ try {
   // type-checks as an <On trigger> and the output itself as an <On inputs>
   // entry, and both lower to that output's Output-mode input.
   const chained = `import { Controller, On, useConfigMap, useHandlerOutput } from "@apsides/kubernetes";
+import { fetchRaw } from "./a.ts";
+import { derive } from "./b.ts";
 const Chain = () => {
   const settings = useConfigMap({ name: "settings" });
   const raw = useHandlerOutput({ id: "raw-flags", name: "raw-flags" });
   const derived = useHandlerOutput({ id: "derived", name: "derived" });
   return <>
-    <On id="fetch-raw" trigger={settings.changed} handler="./a.ts#fetchRaw" inputs={[settings]} egress={["flags.example.com"]} outputs={[raw]} />
-    <On id="derive" trigger={raw.changed} handler="./b.ts#derive" inputs={[raw]} outputs={[derived]} />
+    <On id="fetch-raw" trigger={settings.changed} handler={fetchRaw} inputs={[settings]} egress={["flags.example.com"]} outputs={[raw]} />
+    <On id="derive" trigger={raw.changed} handler={derive} inputs={[raw]} outputs={[derived]} />
   </>;
 };
 export default () => {
@@ -199,10 +201,10 @@ export default () => {
   assert.deepEqual(derive.inputs, [rawInput.id], "the downstream reads the upstream output");
   assert.deepEqual(derive.outputs, ["derived"]);
   assert.deepEqual(chainIR.handlers.find((handler: {id:string}) => handler.id === "fetch-raw").outputs, ["raw-flags"]);
-  const looped = chained.replace("trigger={raw.changed} handler=\"./b.ts#derive\" inputs={[raw]}", "trigger={derived.changed} handler=\"./b.ts#derive\" inputs={[raw, derived]}");
+  const looped = chained.replace("trigger={raw.changed} handler={derive} inputs={[raw]}", "trigger={derived.changed} handler={derive} inputs={[raw, derived]}");
   assert.notEqual(looped, chained, "the self-trigger rewrite applies");
   const loop = await fixture(looped, digest(looped), chainModules);
-  await rejectsWith(compileApsides(loop.sourcePath,loop.output), /handler derive may not trigger on or read its own output \(source\.tsx:8:\d+\)/, "self-triggering handler");
+  await rejectsWith(compileApsides(loop.sourcePath,loop.output), /handler derive may not trigger on or read its own output \(source\.tsx:10:\d+\)/, "self-triggering handler");
   const tamed = await fixture(valid.replace("return <Controller", "if ('b'.localeCompare('a') <= 0 || new Error().stack !== '') throw new Error('unsafe SES taming'); return <Controller"));
   await compileApsides(tamed.sourcePath,tamed.output);
   console.log("Apsides source build passed: locked snapshots, Deno typecheck, declared-input closure and denied capabilities with their diagnostics, two-build/two-evaluation equality, source maps, generated fixtures, preservation diff, and scenario coverage.");

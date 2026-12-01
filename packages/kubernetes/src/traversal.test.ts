@@ -1,6 +1,7 @@
 import { ConfigMap, Controller, Deployment, Fragment, On, defineNamespacedResource, useConfigMap, useHandlerOutput, useResourceRef, useSecret, type DataProjection, type DomainOptions, type ApsidesIR } from "./index.ts";
 import { jsxDEV } from "./jsx-dev-runtime.ts";
 import { renderExport } from "./compiler.ts";
+import { registerHandlerSource } from "./runtime.ts";
 
 const context = { provenance: { inputs: [{ path: "app.tsx", sha256: "a".repeat(64) }] } };
 const domain: Omit<DomainOptions, "provenance"> = {
@@ -176,7 +177,14 @@ assert(JSON.stringify(waddleIR.inputs.map((input) => input.id).sort()) === JSON.
 assert(waddleIR.reactions.every((reaction) => waddleIR.inputs.some((input) => input.id === reaction.inputs[0]) && reaction.target === "deployment-waddle-server"), "bounded reactions reference their inputs and target");
 assert(JSON.stringify(waddleIR) === JSON.stringify(compile(controller(element(Waddle, {}, 45)))), "bounded derived ids are deterministic");
 
-// Event handlers: <On> plus useHandlerOutput().
+// Event handlers: <On> plus useHandlerOutput(). The compiler registers each
+// locked module's named exports; these tests register their handlers directly.
+const handlerFrom = (module: string, exportName: string) => {
+  const handler = () => {};
+  registerHandlerSource(handler, module, exportName);
+  return handler;
+};
+const syncFlags = handlerFrom("handlers/sync-flags.ts", "syncFlags");
 const HandlerApp = () => {
   const settings = useConfigMap({ name: "settings" });
   const flags = useHandlerOutput({ name: "flags" });
@@ -184,7 +192,7 @@ const HandlerApp = () => {
     children: [
       element(On, {
         trigger: settings.changed,
-        handler: "./handlers/sync-flags.ts#syncFlags",
+        handler: syncFlags,
         inputs: [settings],
         egress: ["api.example.com"],
         outputs: [flags],
@@ -195,8 +203,8 @@ const HandlerApp = () => {
 };
 const handlerIR = compile(controller(element(HandlerApp, {}, 65)));
 assert(handlerIR.handlers.length === 1, "one handler declared");
-assert(handlerIR.handlers[0]!.module === "handlers/sync-flags.ts", "handler module is normalized");
-assert(handlerIR.handlers[0]!.export === "syncFlags", "handler export parsed from the module reference string");
+assert(handlerIR.handlers[0]!.module === "handlers/sync-flags.ts", "handler module is the registered locked module");
+assert(handlerIR.handlers[0]!.export === "syncFlags", "handler export is the registered export name");
 assert(handlerIR.handlers[0]!.egress.length === 1 && handlerIR.handlers[0]!.egress[0]!.host === "api.example.com", "handler egress lowered");
 assert(handlerIR.handlers[0]!.source.line === 70, "handler source retains its JSX location");
 assert(handlerIR.outputs.length === 1 && handlerIR.outputs[0]!.name === "flags", "one output declared");
@@ -204,23 +212,29 @@ const handlerOutputResource = handlerIR.resources.find((resource) => resource.id
 assert(handlerOutputResource?.handlerOutput === true, "output resource is flagged handlerOutput");
 assert(handlerIR.reactions.some((reaction) => handlerIR.inputs.some((input) => input.id === reaction.inputs[0] && input.mode === "output")), "output projection works in rolloutOn");
 
-// Passing a function as `handler` is a compile error, never silently accepted.
-throws(() => compile(controller(element(() => {
-  const settings = useConfigMap({ name: "settings" });
-  return element(On, {
-    trigger: settings.changed,
-    handler: (() => {}) as unknown as string,
-    inputs: [settings],
-    outputs: [],
-  }, 10);
-}, {}))), "not a function");
+// A re-registration (a re-export) keeps the defining module's source.
+registerHandlerSource(syncFlags, "handlers/index.ts", "sync");
+const reexportIR = compile(controller(element(HandlerApp, {}, 65)));
+assert(reexportIR.handlers[0]!.module === "handlers/sync-flags.ts" && reexportIR.handlers[0]!.export === "syncFlags", "a re-registration keeps the first source");
+
+// A handler that is not a function, or a function no locked module exports,
+// is rejected rather than silently accepted.
+for (const [handler, expected] of [
+  ["./handlers/sync-flags.ts#syncFlags", "On.handler must be a function"],
+  [() => {}, "On.handler must be a named export of a module in the source lock"],
+] as const) {
+  throws(() => compile(controller(element(() => {
+    const settings = useConfigMap({ name: "settings" });
+    return element(On, { trigger: settings.changed, handler, inputs: [settings], outputs: [] }, 10);
+  }, {}))), expected);
+}
 
 // A sensitive (Secret) input is rejected, never silently accepted.
 throws(() => compile(controller(element(() => {
   const credentials = useSecret({ name: "credentials" });
   return element(On, {
     trigger: credentials.changed,
-    handler: "./handlers/leak.ts#leak",
+    handler: handlerFrom("handlers/leak.ts", "leak"),
     inputs: [credentials],
     outputs: [],
   }, 10);
@@ -235,8 +249,8 @@ const ChainApp = () => {
   const derived = useHandlerOutput({ id: "derived", name: "derived" });
   return element(Fragment, {
     children: [
-      element(On, { id: "fetch-raw", trigger: settings.changed, handler: "./a.ts#fetchRaw", inputs: [settings], egress: ["flags.example.com"], outputs: [raw] }, 90),
-      element(On, { id: "derive", trigger: raw.changed, handler: "./b.ts#derive", inputs: [raw], outputs: [derived] }, 91),
+      element(On, { id: "fetch-raw", trigger: settings.changed, handler: handlerFrom("a.ts", "fetchRaw"), inputs: [settings], egress: ["flags.example.com"], outputs: [raw] }, 90),
+      element(On, { id: "derive", trigger: raw.changed, handler: handlerFrom("b.ts", "derive"), inputs: [raw], outputs: [derived] }, 91),
     ],
   });
 };
@@ -253,7 +267,7 @@ assert(chainIR.handlers.find((handler) => handler.id === "fetch-raw")?.outputs[0
 throws(() => compile(controller(element(() => {
   const settings = useConfigMap({ name: "settings" });
   const flags = useHandlerOutput({ name: "flags" });
-  return element(On, { trigger: flags.changed, handler: "./a.ts#loop", inputs: [settings, flags], outputs: [flags] }, 12);
+  return element(On, { trigger: flags.changed, handler: handlerFrom("a.ts", "loop"), inputs: [settings, flags], outputs: [flags] }, 12);
 }, {}))), "may not trigger on or read its own output (app.tsx:12:1)");
 
 // Closing a two-handler cycle is rejected at the closing handler's JSX location.
@@ -263,8 +277,8 @@ throws(() => compile(controller(element(() => {
   const right = useHandlerOutput({ name: "right" });
   return element(Fragment, {
     children: [
-      element(On, { id: "west", trigger: settings.changed, handler: "./a.ts#west", inputs: [settings, right], outputs: [left] }, 20),
-      element(On, { id: "east", trigger: left.changed, handler: "./b.ts#east", inputs: [left], outputs: [right] }, 21),
+      element(On, { id: "west", trigger: settings.changed, handler: handlerFrom("a.ts", "west"), inputs: [settings, right], outputs: [left] }, 20),
+      element(On, { id: "east", trigger: left.changed, handler: handlerFrom("b.ts", "east"), inputs: [left], outputs: [right] }, 21),
     ],
   });
 }, {}))), "closes a handler graph cycle through input-changed triggers: east -> west -> east (app.tsx:21:1)");
@@ -279,12 +293,12 @@ for (const pick of [
   throws(() => compile(controller(element(() => {
     const settings = useConfigMap({ name: "settings" });
     const flags = useHandlerOutput({ name: "flags" });
-    return element(On, { trigger: pick(flags) as unknown as DataProjection, handler: "./a.ts#run", inputs: [settings, flags], outputs: [] }, 30);
+    return element(On, { trigger: pick(flags) as unknown as DataProjection, handler: handlerFrom("a.ts", "run"), inputs: [settings, flags], outputs: [] }, 30);
   }, {}))), "On.trigger requires a `.changed` event");
 }
 for (const input of [{ data: {} }, "settings", null]) {
   throws(() => compile(controller(element(() => {
     const settings = useConfigMap({ name: "settings" });
-    return element(On, { trigger: settings.changed, handler: "./a.ts#run", inputs: [settings, input], outputs: [] }, 31);
+    return element(On, { trigger: settings.changed, handler: handlerFrom("a.ts", "run"), inputs: [settings, input], outputs: [] }, 31);
   }, {}))), "On.inputs requires a reference from this Controller");
 }

@@ -29,6 +29,7 @@ Declare the output with `useHandlerOutput` and the handler with `<On>`:
 import {
   Controller, Deployment, On, useConfigMap, useHandlerOutput,
 } from "@apsides/kubernetes";
+import { resolveFlags } from "./handlers/resolve-flags.ts";
 
 const Api = () => {
   const settings = useConfigMap({ id: "feature-settings", name: "feature-settings" });
@@ -38,7 +39,7 @@ const Api = () => {
     <On
       id="resolve-flags"
       trigger={settings.changed}
-      handler="./handlers/resolve-flags.ts#resolveFlags"
+      handler={resolveFlags}
       inputs={[settings]}
       egress={["flags.example.com"]}
       outputs={[flags]}
@@ -56,7 +57,7 @@ const Api = () => {
 | Prop | Meaning |
 | --- | --- |
 | `trigger` | The `.changed` event of a `useConfigMap` observation, a `useResourceRef("ConfigMap")` reference or another handler's output. It must also appear in `inputs`. |
-| `handler` | `"<module path>#<export name>"`. The path is resolved from the directory holding `apsides.lock.json`, not from the file containing `<On>`. |
+| `handler` | A function the program imports from a locked module. Its `event` parameter must accept the declared `inputs`; see [Handler modules](#handler-modules). |
 | `inputs` | Nonempty list of non-sensitive `ConfigMap` references or other handlers' outputs. `useSecret` observations are rejected. |
 | `egress` | Hosts the handler may call over HTTPS, as `"host"` (port 443) or `"host:port"`. |
 | `outputs` | References returned by `useHandlerOutput`. Each output has exactly one writer handler. |
@@ -78,9 +79,9 @@ output's `.changed` event:
 const raw = useHandlerOutput({ id: "raw-flags", name: "raw-flags" });
 const derived = useHandlerOutput({ id: "derived-flags", name: "derived-flags" });
 
-<On id="fetch-flags" trigger={settings.changed} handler="./handlers/fetch.ts#fetchFlags"
+<On id="fetch-flags" trigger={settings.changed} handler={fetchFlags}
     inputs={[settings]} egress={["flags.example.com"]} outputs={[raw]} />
-<On id="derive-flags" trigger={raw.changed} handler="./handlers/derive.ts#deriveFlags"
+<On id="derive-flags" trigger={raw.changed} handler={deriveFlags}
     inputs={[raw]} outputs={[derived]} />
 ```
 
@@ -104,9 +105,20 @@ faster than the upstream can run.
 
 ### Handler modules
 
-- `handler` must be a string module reference. Passing a function fails
-  compilation: handlers run in a separate sandbox and cannot capture
-  build-time closures.
+- `handler` must be a named export of a locked module, imported by the
+  program. An inline function, a default export or a function from outside
+  the source lock fails compilation. An aliased import or a re-export
+  resolves to the module that defines the function, and that module's
+  lock-relative path and export name are what the IR records.
+- The handler runs in the controller's handler engine, not in the program:
+  the compiler bundles its defining module on its own, so the function cannot
+  use values from the program's scope.
+- `<On>` types `handler` from its `inputs`: the `event` parameter must accept
+  exactly the input ids the element declares, so a handler typed
+  `HandlerEvent<"settings">` on an `<On>` whose input is `feature-settings`
+  fails the program's type check. Give each input an explicit `id` to get
+  named keys; an input without one types `event.inputs` as a `string`-keyed
+  record.
 - The module must be in the source lock. Lock it with the entry program, for
   example `aps lock --source program.tsx --modules handlers/resolve-flags.ts`.
   Locked modules must live under the entry program's directory.
