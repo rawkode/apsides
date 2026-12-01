@@ -32,6 +32,8 @@ const SDK_HANDLER_IMPORT = `${SDK_PACKAGE}/handler`;
 /** The compiler options handler modules are type-checked with; recorded in `build-inputs.json`. */
 const HANDLER_COMPILER_OPTIONS = { lib: ["esnext"], strict: true, checkJs: true, verbatimModuleSyntax: true };
 const GENERATED_ENTRY = "apsides:/compiler/entry.ts";
+/** Imported only by the export-tagging code the program bundle appends to author modules. */
+const HANDLER_SOURCES_IMPORT = "apsides:/compiler/handler-sources";
 const sha256 = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
 const order = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
 const within = (root: string, path: string): boolean => path === root || path.startsWith(`${root}${sep}`);
@@ -233,6 +235,7 @@ const bundleSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Sn
           throw new Error(`generated compiler entry imports an undeclared module: ${specifier}`);
         }
         if (specifier === SDK_COMPILER_IMPORT) throw new Error("author modules cannot import @apsides/kubernetes/compiler");
+        if (specifier === HANDLER_SOURCES_IMPORT && importer.startsWith("apsides:/source/")) return sdk.get("runtime.ts")!.virtual;
         const publicSdk = SDK_PUBLIC_IMPORTS.get(specifier);
         if (publicSdk !== undefined) return sdk.get(publicSdk)!.virtual;
         if (importer.startsWith("apsides:/sdk/")) {
@@ -264,7 +267,8 @@ const bundleSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Sn
         });
         if (compiled.errors.length) throw new Error(`Oxc rejected ${snapshot.logical}: ${compiled.errors.map(error => error.message).join("; ")}`);
         if (id.startsWith("apsides:/source/") && lang === "tsx") assertTrustedJsxRuntime(compiled.code, snapshot.logical);
-        return compiled.map === undefined ? { code: compiled.code } : { code: compiled.code, map: compiled.map };
+        const code = id.startsWith("apsides:/source/") ? tagNamedExports(compiled.code, snapshot.logical) : compiled.code;
+        return compiled.map === undefined ? { code } : { code, map: compiled.map };
       },
       resolveDynamicImport() { throw new Error("runtime imports are not declared build inputs"); },
     }],
@@ -279,6 +283,35 @@ const bundleSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Sn
     if (!loaded.has(sdk.get("compiler.ts")!.virtual)) throw new Error("source bundle does not use the trusted compiler wrapper");
     return { bundle: chunks[0]!.code, evaluationBundle: evaluationChunks[0]!.code, map: chunks[0]!.map ?? null, loaded };
   } finally { await build.close(); }
+};
+
+/**
+ * Appends a `registerHandlerSource` call for each named export a module
+ * declares itself, so the SDK can resolve an `<On handler={fn}>` function to
+ * the locked module and export the handler bundle is built from. Re-exports
+ * are skipped: the defining module registers the function first.
+ */
+const tagNamedExports = (code: string, logical: string): string => {
+  const body = (parseAst(code, { lang: "js", sourceType: "module" }) as { body?: unknown[] }).body ?? [];
+  const exported: [local: string, name: string][] = [];
+  for (const node of body) {
+    const statement = node as { type?: string; source?: unknown; declaration?: { type?: string; id?: { name?: string }; declarations?: { id?: { type?: string; name?: string } }[] } | null; specifiers?: { local?: { name?: string }; exported?: { name?: string; value?: string } }[] };
+    if (statement.type !== "ExportNamedDeclaration" || statement.source) continue;
+    const declaration = statement.declaration;
+    if (declaration?.type === "FunctionDeclaration" && declaration.id?.name) exported.push([declaration.id.name, declaration.id.name]);
+    if (declaration?.type === "VariableDeclaration") {
+      for (const declarator of declaration.declarations ?? []) if (declarator.id?.type === "Identifier" && declarator.id.name) exported.push([declarator.id.name, declarator.id.name]);
+    }
+    for (const specifier of statement.specifiers ?? []) {
+      const local = specifier.local?.name;
+      const name = specifier.exported?.name ?? specifier.exported?.value;
+      if (local && name && name !== "default") exported.push([local, name]);
+    }
+  }
+  if (exported.length === 0) return code;
+  const register = "__apsidesRegisterHandlerSource";
+  const calls = exported.map(([local, name]) => `${register}(${local}, ${JSON.stringify(logical)}, ${JSON.stringify(name)});`);
+  return `${code}\nimport { registerHandlerSource as ${register} } from ${JSON.stringify(HANDLER_SOURCES_IMPORT)};\n${calls.join("\n")}\n`;
 };
 
 const assertTrustedJsxRuntime = (code: string, logical: string): void => {
@@ -301,7 +334,8 @@ const typecheckSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string,
     for (const item of author.values()) { const target = join(sourceDir, item.logical); await mkdir(dirname(target), {recursive:true}); await writeFile(target, item.text); }
     for (const item of sdk.values()) await writeFile(join(sdkDir, item.logical), item.text);
     const denoConfig = join(stage, "deno.json");
-    const imports = Object.fromEntries([...SDK_PUBLIC_IMPORTS].map(([specifier, logical]) => [specifier, pathToFileURL(join(sdkDir, logical)).href]));
+    // Handler modules the program imports reach the type-only handler declarations.
+    const imports = Object.fromEntries([...SDK_PUBLIC_IMPORTS, [SDK_HANDLER_IMPORT, "handler.ts"] as const].map(([specifier, logical]) => [specifier, pathToFileURL(join(sdkDir, logical)).href]));
     await writeFile(denoConfig, JSON.stringify({ compilerOptions: { jsx: "react-jsxdev", jsxImportSource: SDK_PACKAGE, strict: true }, imports }));
     await run(deno, ["check", "--config", denoConfig, "--no-lock", "--no-npm", "--no-remote", "--deny-import", join(sourceDir, entry)], "", { ...executionEnvironment });
   } finally { await rm(stage, {recursive:true, force:true}); }

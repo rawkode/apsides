@@ -1,10 +1,12 @@
 import * as model from "./model.ts";
+import type { HandlerEvent } from "./handler.ts";
 
 declare const elementBrand: unique symbol;
 declare const projectionBrand: unique symbol;
 declare const referenceBrand: unique symbol;
 declare const changeEventBrand: unique symbol;
 declare const handlerOutputBrand: unique symbol;
+declare const inputIdBrand: unique symbol;
 export interface ApsidesElement { readonly [elementBrand]: true }
 export type ApsidesNode = ApsidesElement | readonly ApsidesNode[] | null | undefined | boolean;
 export type Component<P = Record<string, unknown>> = (props: P) => ApsidesNode;
@@ -16,11 +18,22 @@ export interface ResourceRef<K extends ResourceKind = ResourceKind> {
   readonly data: K extends "ConfigMap" ? DataProjection : never;
   readonly changed: K extends "ConfigMap" ? ChangeEvent : never;
 }
-export interface ObservedReference { readonly data: DataProjection; readonly changed: ChangeEvent }
+/** An observed ConfigMap or Secret. `Id` is its input id when the
+ * observation names one, which types `event.inputs` in its handlers. */
+export interface ObservedReference<Id extends string = string> {
+  readonly data: DataProjection;
+  readonly changed: ChangeEvent;
+  readonly [inputIdBrand]?: Id;
+}
 /** A handler-written managed ConfigMap output: usable as `<On outputs>`,
  * via `.data` in `rolloutOn`, and -- to chain handlers -- as another
  * `<On>`'s input and, via `.changed`, its trigger. */
-export interface HandlerOutputRef { readonly [handlerOutputBrand]: true; readonly data: DataProjection; readonly changed: ChangeEvent }
+export interface HandlerOutputRef<Id extends string = string> {
+  readonly [handlerOutputBrand]: true;
+  readonly data: DataProjection;
+  readonly changed: ChangeEvent;
+  readonly [inputIdBrand]?: Id;
+}
 type ResourceKind = "ConfigMap" | "Deployment" | "Service";
 type LifecycleProps = { readonly deletionPolicy?: "orphan" | "delete"; readonly force?: boolean };
 export type ControllerProps = Omit<model.DomainOptions, "provenance"> & { readonly children?: ApsidesNode };
@@ -32,26 +45,30 @@ export type DeploymentProps = model.DeploymentDefinition & LifecycleProps & {
 };
 export type NamespacedResourceProps<Spec> = model.NamespacedResourceDefinition<Spec> & LifecycleProps;
 export type NamespacedResourceComponent<Spec> = Component<NamespacedResourceProps<Spec>>;
-export interface ObserveProps { readonly id?: string; readonly name: string; readonly namespace?: string }
-export interface HandlerOutputProps { readonly id?: string; readonly name: string; readonly namespace?: string }
+export interface ObserveProps<Id extends string = string> { readonly id?: Id; readonly name: string; readonly namespace?: string }
+export interface HandlerOutputProps<Id extends string = string> { readonly id?: Id; readonly name: string; readonly namespace?: string }
+/** Anything an `<On>` may read as an input. */
+export type HandlerInputRef = ObservedReference | ResourceRef<"ConfigMap"> | HandlerOutputRef;
+/** The input id a reference contributes to `event.inputs`: its declared id, or `string` when it has none. */
+export type HandlerInputId<Ref> = Ref extends ObservedReference<infer Id> | HandlerOutputRef<infer Id> ? Id : string;
+/** An event handler: a function exported from a module in the source lock. */
+export type Handler<InputId extends string = string> = (event: HandlerEvent<InputId>) => unknown;
 /**
  * A Brigade-style event handler.
  *
- * `handler` MUST be a module reference string (`"./handlers/sync.ts#exportName"`,
- * split here as `handler` + `export`) — never a function: handlers run in a
- * separate execution context and cannot capture author closures. The module
- * path is resolved relative to the *source lock root* (the directory
- * holding `apsides.lock.json`), the same root every path in
- * `apsides.lock.json` itself is relative to — not relative to the file the
- * `<On>` element appears in. It must name one of `apsides.lock.json`'s
- * locked modules exactly, and that module may in turn import only other
- * locked modules: never an npm or remote specifier, never the authoring SDK.
+ * `handler` is a function the program imports from a module in the source
+ * lock. Its `event` parameter must accept the inputs this element declares;
+ * give each input an explicit `id` to type `event.inputs` by name. The
+ * handler runs in the controller's handler engine, not in the program: the
+ * compiler bundles the module that exports it, so the function cannot use
+ * values from the program's scope, and its module may import only other
+ * locked modules, never an npm or remote specifier or the authoring SDK.
  */
-export interface HandlerProps {
+export interface HandlerProps<Inputs extends readonly HandlerInputRef[] = readonly HandlerInputRef[]> {
   readonly id?: string;
   readonly trigger: ChangeEvent;
-  readonly handler: string;
-  readonly inputs: readonly (ObservedReference | ResourceRef<"ConfigMap"> | HandlerOutputRef)[];
+  readonly handler: Handler<HandlerInputId<Inputs[number]>>;
+  readonly inputs: Inputs;
   readonly egress?: readonly string[];
   readonly outputs?: readonly HandlerOutputRef[];
   readonly timeoutMillis?: number;
@@ -64,7 +81,7 @@ export const ConfigMap = (_props: ConfigMapProps): ApsidesElement => { return bu
 export const Service = (_props: ServiceProps): ApsidesElement => { return builtin(); };
 export const Deployment = (_props: DeploymentProps): ApsidesElement => { return builtin(); };
 /** A Brigade-style event handler element; see {@link HandlerProps}. */
-export const On = (_props: HandlerProps): ApsidesElement => { return builtin(); };
+export const On = <const Inputs extends readonly HandlerInputRef[]>(_props: HandlerProps<Inputs>): ApsidesElement => { return builtin(); };
 export const Fragment = Symbol("Apsides.Fragment");
 
 const namespacedResources = new WeakMap<Function, model.NamespacedResourceDescriptor>();
@@ -147,7 +164,7 @@ export const useResourceRef = <K extends ResourceKind>(kind: K): ResourceRef<K> 
   state.refs.push(reference);
   return value as ResourceRef<K>;
 };
-const observe = (kind: typeof model.ConfigMap | typeof model.Secret, options: ObserveProps): ObservedReference => {
+const observe = <Id extends string>(kind: typeof model.ConfigMap | typeof model.Secret, options: ObserveProps<Id>): ObservedReference<Id> => {
   const { state, source } = requireFrame();
   const raw = record(options, "observation");
   for (const key of Object.keys(raw)) if (!["id", "name", "namespace"].includes(key)) throw new Error(`unsupported observation field: ${key}`);
@@ -155,20 +172,20 @@ const observe = (kind: typeof model.ConfigMap | typeof model.Secret, options: Ob
   const observed = kind === model.Secret ? state.domain.observe(model.Secret, supplied) : state.domain.observe(model.ConfigMap, supplied);
   return Object.freeze({ data: makeProjection({ owner: state, observed }), changed: makeChangeEvent({ owner: state, observed }) });
 };
-export const useConfigMap = (options: ObserveProps): ObservedReference => { return observe(model.ConfigMap, options); };
-export const useSecret = (options: ObserveProps): ObservedReference => { return observe(model.Secret, options); };
+export const useConfigMap = <const Id extends string = string>(options: ObserveProps<Id>): ObservedReference<Id> => { return observe(model.ConfigMap, options); };
+export const useSecret = <const Id extends string = string>(options: ObserveProps<Id>): ObservedReference<Id> => { return observe(model.Secret, options); };
 
 /** Declare a handler `Output`: a managed ConfigMap the handler writes to,
  * usable as `<On outputs>`, through `.data` in `rolloutOn`, and as another
  * `<On>`'s input and (through `.changed`) trigger, lowered to the output's
  * Output-mode input. */
-export const useHandlerOutput = (options: HandlerOutputProps): HandlerOutputRef => {
+export const useHandlerOutput = <const Id extends string = string>(options: HandlerOutputProps<Id>): HandlerOutputRef<Id> => {
   const { state, source } = requireFrame();
   const raw = record(options, "handler output");
   for (const key of Object.keys(raw)) if (!["id", "name", "namespace"].includes(key)) throw new Error(`unsupported handler output field: ${key}`);
   const supplied = { ...raw, namespace: raw.namespace ?? state.namespace, source } as { readonly id?: string; readonly name: string; readonly namespace: string; readonly source: model.SourceLocation };
   const output = model.defineHandlerOutput(state.domain, supplied);
-  const value = Object.freeze({ data: makeProjection({ owner: state, observed: output }), changed: makeChangeEvent({ owner: state, observed: output }) }) as HandlerOutputRef;
+  const value = Object.freeze({ data: makeProjection({ owner: state, observed: output }), changed: makeChangeEvent({ owner: state, observed: output }) }) as HandlerOutputRef<Id>;
   handlerOutputs.set(value, output);
   return value;
 };
@@ -315,20 +332,29 @@ const inputIdOf = (target: Watchable): string => {
   return target instanceof model.ManagedResource ? model.managedInputId(target) : target.id;
 };
 
+interface HandlerSource { readonly module: string; readonly export: string }
+const handlerSources = new WeakMap<Function, HandlerSource>();
+
+/**
+ * Records which locked module and named export a function came from. The
+ * compiler appends a call for every named export of every author module, in
+ * module evaluation order, so a re-export never replaces the module that
+ * defines the function.
+ */
+export const registerHandlerSource = (value: unknown, module: string, exportName: string): void => {
+  if (typeof value === "function" && !handlerSources.has(value)) handlerSources.set(value, Object.freeze({ module, export: exportName }));
+};
+
 const onPropKeys = new Set(["id", "trigger", "handler", "inputs", "egress", "outputs", "timeoutMillis", "maxHeapBytes"]);
 
 const declareHandlerFromProps = (owner: RenderState, props: HandlerProps, source: model.SourceLocation): void => {
   const raw = record(props, "On props");
   for (const key of Object.keys(raw)) if (!onPropKeys.has(key)) throw new Error(`unsupported On field: ${key}`);
-  if (typeof raw.handler !== "string") {
-    throw new Error('On.handler must be a module reference string ("./handlers/sync.ts#exportName"), not a function: handlers run in a separate execution context and cannot capture author closures');
-  }
-  const separator = raw.handler.lastIndexOf("#");
-  if (separator <= 0 || separator === raw.handler.length - 1) {
-    throw new Error('On.handler must be formatted as "<module path>#<export name>"');
-  }
-  const modulePath = raw.handler.slice(0, separator);
-  const exportName = raw.handler.slice(separator + 1);
+  if (typeof raw.handler !== "function") throw new Error("On.handler must be a function imported from a module in the source lock");
+  const origin = handlerSources.get(raw.handler);
+  if (!origin) throw new Error("On.handler must be a named export of a module in the source lock, imported by the program");
+  const modulePath = origin.module;
+  const exportName = origin.export;
 
   if (raw.trigger === null || typeof raw.trigger !== "object" || !changeEvents.has(raw.trigger)) {
     throw new Error("On.trigger requires a `.changed` event of a ConfigMap reference or handler output");

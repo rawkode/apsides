@@ -5,7 +5,7 @@ export {
 export type {
   Component, ApsidesNode, ApsidesElement, ControllerProps, ConfigMapProps,
   DeploymentProps, ServiceProps, ObserveProps, ObservedReference,
-  ResourceRef, DataProjection, ChangeEvent, HandlerProps, HandlerOutputProps, HandlerOutputRef,
+  ResourceRef, DataProjection, ChangeEvent, HandlerProps, HandlerOutputProps, HandlerOutputRef, Handler, HandlerInputRef, HandlerInputId,
   NamespacedResourceComponent, NamespacedResourceProps,
 } from "./runtime.ts";
 export type {

@@ -1,4 +1,5 @@
 import { Controller, Deployment, On, useConfigMap, useHandlerOutput } from "@apsides/kubernetes";
+import { syncFlags } from "./handlers/sync-flags.ts";
 
 /// An observed `feature-settings` ConfigMap (created by an operator, never
 /// managed by this domain) names the environment whose feature flags the
@@ -15,7 +16,7 @@ const Storefront = () => {
       <On
         id="sync-flags"
         trigger={settings.changed}
-        handler="./handlers/sync-flags.ts#syncFlags"
+        handler={syncFlags}
         inputs={[settings]}
         egress={["flags.example.com"]}
         outputs={[flags]}

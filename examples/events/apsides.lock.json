@@ -7,7 +7,7 @@
     },
     {
       "path": "program.tsx",
-      "sha256": "8a365d531abedd91f0a793af6fc1b5f3438e4938a8177420f37f70c0be7f9409"
+      "sha256": "a58d1b57f610dc34ac51a250ce1c5f7a42c345ab7f7241b17ed1c8efc6b57d2e"
     }
   ],
   "schemaVersion": "apsides.dev/source-lock/v1"
