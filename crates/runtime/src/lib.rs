@@ -1,20 +1,20 @@
 #![forbid(unsafe_code)]
 //! Native execution of the finite Apsides IR.
 //!
-//! Production execution uses a fixed in-cluster identity and protected
-//! platform activation, and runs the program's declared event handlers from
-//! their embedded, locked bundles through the `engine` crate's sandboxed V8
+//! Production execution uses the controller Pod's in-cluster service account
+//! identity, and runs the program's declared event handlers from their
+//! embedded, locked bundles through the `engine` crate's sandboxed V8
 //! isolate (see `handlers.rs`); the engine, and its one unsafe call site,
 //! stay outside this crate. Fixture execution remains a separately
 //! acknowledged disposable-cluster mode: it verifies the embedded handler
 //! bundles against the validated IR but never executes them.
 
 mod handlers;
-mod kube_connector;
 mod production;
+mod ssa_request;
 mod startup;
 
-pub use production::{ApiAccess, ProductionConfig};
+pub use production::ProductionConfig;
 pub use startup::start;
 
 use std::io::Write as _;
@@ -24,6 +24,7 @@ use std::{
     io::Read,
     net::IpAddr,
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -35,7 +36,7 @@ use compiler_core::{
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use kube::{
     Api, Client, Config,
-    api::{ApiResource, DynamicObject, ListParams, Patch, PatchParams, ValidationDirective},
+    api::{ApiResource, DynamicObject, ListParams, Patch},
     config::{KubeConfigOptions, Kubeconfig},
     core::GroupVersionKind,
     runtime::watcher,
@@ -45,6 +46,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+use crate::ssa_request::{ApplyPrecondition, conditional_apply_request};
 
 pub const CONFIG_PATH_ENV: &str = "APSIDES_RUNTIME_CONFIG_PATH";
 pub const FIXTURE_ACKNOWLEDGEMENT: &str = "disposable-cluster-only";
@@ -63,36 +66,15 @@ pub enum RuntimeError {
     Plan(String),
     #[error("Kubernetes operation failed: {0}")]
     Kubernetes(String),
-    #[error(transparent)]
-    Platform(#[from] platform::Error),
 }
 
-/// The controller's effective filesystem-lockdown state.
-///
-/// Set at the end of `startup::start`'s synchronous startup phase (see the
-/// Apsides v0.3 plan, Phase 5c). `NoneFixture` is reachable only when
-/// Landlock was not enforced by the running kernel *and* the fixture-only
-/// `allowNoLandlock` escape hatch was set -- `start` fails closed before
-/// ever reaching `run_locked` for every other case, including every
-/// production-mode startup where the kernel enforces nothing at all, so a
-/// production `ProductionController` can only ever report `Landlock` or
-/// `LandlockPartial`, never `NoneFixture`. `LandlockPartial` reports
-/// `engine::LockdownOutcome::PartiallyEnforced` distinctly rather than
-/// folding it into `Landlock` -- real enforcement on a best-effort basis
-/// (ABI V7, which every kernel older than Linux 7.1 reports as its
-/// effective ABI, lacks only `ResolveUnix` of the rights this crate
-/// requests -- so `LandlockPartial` is the normal state on most kernels in
-/// the wild today, not an old-ABI edge case), not a fail-closed condition,
-/// but worth surfacing rather than silently reporting as full enforcement.
-/// Serializes to
-/// exactly the lowercase, hyphenated values the plan names for `/status`:
-/// `"landlock"`, `"landlock-partial"`, and `"none-fixture"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum LockdownState {
-    Landlock,
-    LandlockPartial,
-    NoneFixture,
+/// One bounded, machine-readable reason a reconcile cycle could not fully
+/// converge, surfaced in production diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeCondition {
+    /// Bounded machine-readable code, never an exception or input value.
+    pub reason_code: String,
+    pub resource_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -114,13 +96,6 @@ pub struct FixtureConfig {
     pub max_watch_cycles: usize,
     #[serde(default)]
     pub rollout_key: Option<FixtureRolloutKey>,
-    /// Accepts an unenforced Landlock lockdown (see `startup::start`)
-    /// instead of failing closed. Defaults to `false`. Structurally only
-    /// ever reachable in fixture mode: `ProductionConfig` has no such
-    /// field, and `StartupConfig`'s `deny_unknown_fields` rejects it there
-    /// -- see the Apsides v0.3 plan, Phase 5c.
-    #[serde(default)]
-    pub allow_no_landlock: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -128,7 +103,7 @@ pub struct FixtureConfig {
 pub struct FixtureRolloutKey {
     pub key_id: String,
     /// Test-only UTF-8 material. The production runtime never reads this; it
-    /// loads the granted key from the protected control-namespace Secret.
+    /// loads the key from the control-namespace rollout-key Secret.
     pub value: String,
 }
 
@@ -170,38 +145,35 @@ pub trait RuntimeClient: Send + Sync {
     ) -> Result<(), RuntimeError>;
 }
 
-/// Runs the finite plan once startup has already read every file it needs
-/// (see `startup::start`, the crate's real entrypoint) and Landlock
-/// lockdown is already in effect on this thread and every thread the tokio
-/// runtime driving this call creates.
+/// Runs the validated plan in the mode `startup` selects.
 ///
 /// `handlers` is the `(id, bundle source)` pair for every declared event
 /// handler, embedded by the generated controller via `include_str!` next to
 /// its `ir.json`. In production mode these are wired into the `engine`
-/// crate's V8 isolate and actually run (see `handlers.rs` and the Apsides
-/// v0.3 plan, Phase 5b); fixture mode still only records that the embedded
-/// bundles match the validated IR (`verify_embedded_handlers`, above) and
-/// does not execute them.
+/// crate's V8 isolate and actually run (see `handlers.rs`); fixture mode
+/// only records that the embedded bundles match the validated IR
+/// (`verify_embedded_handlers`, below) and does not execute them.
 ///
 /// # Errors
 ///
-/// Returns an error for invalid startup configuration, failed protected
-/// activation, or a Kubernetes operation failure.
-pub(crate) async fn run_locked(
+/// Returns an error for invalid startup configuration, a missing or
+/// oversized required file, or a Kubernetes operation failure.
+pub(crate) async fn run(
     plan: &CompiledPlan,
-    prepared: startup::PreparedStartup,
+    startup: StartupConfig,
     handlers: &'static [(&'static str, &'static str)],
-    lockdown: LockdownState,
 ) -> Result<(), RuntimeError> {
-    match prepared {
-        startup::PreparedStartup::Production { config, files } => {
-            production::run_production(plan, config, *files, handlers, lockdown).await
+    match startup {
+        StartupConfig::Production(config) => {
+            production::run_production(plan, config, handlers).await
         }
-        startup::PreparedStartup::Fixture {
-            config,
-            kubeconfig_bytes,
-        } => {
+        StartupConfig::Fixture(config) => {
             validate_fixture_config(plan, &config)?;
+            let kubeconfig_bytes = read_bounded_file(
+                &config.kubeconfig,
+                KUBECONFIG_MAX_BYTES,
+                "dedicated kubeconfig",
+            )?;
             install_rustls_provider()?;
             let client = KubeRuntimeClient::from_fixture_config_bytes(
                 &kubeconfig_bytes,
@@ -265,14 +237,29 @@ pub(crate) fn verify_embedded_handlers(
     Ok(())
 }
 
-pub(crate) fn install_rustls_provider() -> Result<(), RuntimeError> {
-    platform::install_rustls_ring_provider()
-        .map_err(|error| RuntimeError::Configuration(error.to_string()))
-}
-
-pub(crate) fn strict_apply_params(manager: &str, force: bool) -> PatchParams {
-    let params = PatchParams::apply(manager).validation(ValidationDirective::Strict);
-    if force { params.force() } else { params }
+/// Selects the process-wide Rustls `ring` provider before any Kubernetes
+/// TLS client is built.
+///
+/// Repeated calls are idempotent. A provider installed earlier by
+/// unrelated code is rejected, because its identity cannot be established
+/// as the supported provider.
+///
+/// # Errors
+///
+/// Returns an error if another TLS path initialized Rustls first or
+/// installing the `ring` provider fails.
+pub fn install_rustls_provider() -> Result<(), RuntimeError> {
+    static INSTALLATION: OnceLock<Result<(), &'static str>> = OnceLock::new();
+    INSTALLATION
+        .get_or_init(|| {
+            if rustls::crypto::CryptoProvider::get_default().is_some() {
+                return Err("Rustls crypto provider was initialized before Apsides selected ring");
+            }
+            rustls::crypto::ring::default_provider()
+                .install_default()
+                .map_err(|_| "failed to install the process-wide Rustls ring crypto provider")
+        })
+        .map_err(|message| RuntimeError::Configuration((*message).to_owned()))
 }
 
 pub(crate) fn read_startup(path: &Path) -> Result<StartupConfig, RuntimeError> {
@@ -621,10 +608,7 @@ pub struct KubeRuntimeClient {
 
 impl KubeRuntimeClient {
     /// Builds the fixture-mode client from a dedicated kubeconfig's bytes,
-    /// already read (and bounded to [`KUBECONFIG_MAX_BYTES`]) by
-    /// `startup::start`'s synchronous, pre-Landlock-lockdown phase -- this
-    /// function itself never touches the filesystem. See the Apsides v0.3
-    /// plan, Phase 5c.
+    /// already read (and bounded to [`KUBECONFIG_MAX_BYTES`]) by the caller.
     pub(crate) async fn from_fixture_config_bytes(
         kubeconfig_bytes: &[u8],
         config: &FixtureConfig,
@@ -966,23 +950,23 @@ pub(crate) async fn apply_absent_with_list_version(
                 resource.kind, resource.name
             ))
         })?;
-    let mut conditional = desired.clone();
-    let metadata = conditional
-        .get_mut("metadata")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| RuntimeError::Plan("desired metadata is missing".into()))?;
-    metadata.insert(
-        "resourceVersion".into(),
-        Value::String(list_version.to_owned()),
-    );
-    let params = strict_apply_params(manager, resource.force);
     // A strong empty exact-name list supplies a snapshot revision. Reusing
     // that nonzero revision makes an SSA create conflict if another object
     // of this identity appears before either request.
+    let request = conditional_apply_request(
+        desired,
+        &resource.name,
+        &resource.namespace,
+        manager,
+        resource.force,
+        ApplyPrecondition::Absent {
+            list_resource_version: list_version,
+        },
+    )?;
     api.patch(
         &resource.name,
-        &params.clone().dry_run(),
-        &Patch::Apply(&conditional),
+        &request.dry_run_params(),
+        &Patch::Apply(request.payload()),
     )
     .await
     .map_err(|error| {
@@ -992,7 +976,11 @@ pub(crate) async fn apply_absent_with_list_version(
         ))
     })?;
     let created = api
-        .patch(&resource.name, &params, &Patch::Apply(&conditional))
+        .patch(
+            &resource.name,
+            request.params(),
+            &Patch::Apply(request.payload()),
+        )
         .await
         .map_err(|error| {
             RuntimeError::Kubernetes(format!(
@@ -1012,19 +1000,22 @@ async fn apply_existing_owned(
     existing: DynamicObject,
 ) -> Result<DynamicObject, RuntimeError> {
     let (uid, version) = validate_existing_owner(&existing, resource, manager)?;
-    let mut conditional = desired.clone();
-    let metadata = conditional
-        .get_mut("metadata")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| RuntimeError::Plan("desired metadata is missing".into()))?;
-    metadata.insert("uid".into(), Value::String(uid));
-    metadata.insert("resourceVersion".into(), Value::String(version));
-    let params = strict_apply_params(manager, resource.force);
+    let request = conditional_apply_request(
+        desired,
+        &resource.name,
+        &resource.namespace,
+        manager,
+        resource.force,
+        ApplyPrecondition::Existing {
+            uid: &uid,
+            resource_version: &version,
+        },
+    )?;
     let projected = api
         .patch(
             &resource.name,
-            &params.clone().dry_run(),
-            &Patch::Apply(&conditional),
+            &request.dry_run_params(),
+            &Patch::Apply(request.payload()),
         )
         .await
         .map_err(|error| {
@@ -1039,7 +1030,11 @@ async fn apply_existing_owned(
     // Retain the same UID/RV across dry-run and dispatch. A racing
     // replacement or update must force a fresh ownership preflight.
     let applied = api
-        .patch(&resource.name, &params, &Patch::Apply(&conditional))
+        .patch(
+            &resource.name,
+            request.params(),
+            &Patch::Apply(request.payload()),
+        )
         .await
         .map_err(|error| {
             RuntimeError::Kubernetes(format!(
@@ -1051,7 +1046,7 @@ async fn apply_existing_owned(
     Ok(applied)
 }
 
-fn validate_existing_owner(
+pub(crate) fn validate_existing_owner(
     existing: &DynamicObject,
     resource: &Resource,
     manager: &str,
@@ -1820,18 +1815,11 @@ mod tests {
         Ok(())
     }
 
-    /// See the Apsides v0.3 plan, Phase 5c review: fixture mode's kube
-    /// client keeps the stock `kube-client` connector (glibc
-    /// `getaddrinfo`, via `Config::from_custom_kubeconfig`/`Client::try_from`),
-    /// unlike production's dedicated hickory connector -- fine for a
-    /// loopback IP literal, which never needs DNS at all, but a hostname
-    /// server would need `/etc/resolv.conf`/`/etc/hosts` on every
-    /// reconnect, exactly what Landlock denies after lockdown. Requiring a
-    /// loopback IP literal (already covered, among other rejected shapes,
-    /// by `fixture_kubeconfig_accepts_only_inline_token_and_ca`'s
-    /// `"https://localhost:6443"` case) is what rules this out
-    /// structurally; this test names that property on its own, with a
-    /// second, more realistic-looking hostname shape.
+    /// Fixture mode only ever targets a loopback IP literal, an
+    /// accidental-target guard against pointing a disposable-cluster
+    /// session at a real cluster. A hostname -- even `localhost` -- could
+    /// resolve anywhere, so every hostname shape is rejected, including
+    /// realistic-looking cluster API names.
     #[test]
     fn fixture_kubeconfig_rejects_a_hostname_server() -> TestResult {
         let valid = fixture_kubeconfig();

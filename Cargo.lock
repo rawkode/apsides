@@ -1109,7 +1109,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "landlock",
  "rcgen",
  "rustls",
  "serde",
@@ -1138,26 +1137,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.4",
-]
-
-[[package]]
-name = "enumflags2"
-version = "0.7.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef"
-dependencies = [
- "enumflags2_derive",
-]
-
-[[package]]
-name = "enumflags2_derive"
-version = "0.7.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -2220,17 +2199,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "landlock"
-version = "0.4.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cca98e95f35b29d469dade6724c6f96cec9236640f745a0e99b0334ec320ab1"
-dependencies = [
- "enumflags2",
- "libc",
- "thiserror",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2930,22 +2898,17 @@ name = "runtime"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
  "compiler-core",
- "deploy",
  "engine",
  "futures-util",
- "hickory-proto",
  "hickory-resolver",
  "http",
  "http-body-util",
  "hyper",
- "hyper-timeout",
  "hyper-util",
  "k8s-openapi",
  "kube",
- "pem 3.0.6",
- "platform",
+ "rustls",
  "secrecy",
  "serde",
  "serde_json",
@@ -3766,7 +3729,6 @@ dependencies = [
  "http",
  "k8s-openapi",
  "kube",
- "platform",
  "release",
  "runtime",
  "serde",
