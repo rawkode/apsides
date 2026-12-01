@@ -107,8 +107,8 @@ applies, image delivery outside kind and how to remove a program.
 - `crates/release`: release assembly and integrity, compiler closure and OCI verification.
 - `crates/packaging`: the native build behind `aps build`: build context, network-less compile, image assembly, SBOM and compiler closure.
 - `crates/container`: podman and Docker selection, command lines and output parsing, shared by the native build and the cluster tests.
-- `crates/runtime`: native reconciliation, handler dispatch, the synchronous Landlock-locked startup, and an explicit disposable-cluster fixture boundary.
-- `crates/engine`: the embedded `deno_core`/V8 sandbox that runs event handlers, with its `fetch`, `writeOutput` and `log` operations and the Landlock lockdown primitives.
+- `crates/runtime`: native reconciliation, handler dispatch, controller startup, and an explicit disposable-cluster fixture boundary.
+- `crates/engine`: the embedded `deno_core`/V8 sandbox that runs event handlers, with its `fetch`, `writeOutput` and `log` operations.
 - `crates/test-cluster`: `aps test --cluster`, which runs a program's generated reactor cases on a disposable kind cluster.
 
 The [toolchain choices](docs/reference/TOOLCHAIN.md) explain the Oxc/Deno and OSS integrations. The [OCI packaging path](docs/reference/OCI-PACKAGING.md) vendors with Cargo, compiles in the pinned builder image under podman or Docker with no network, and assembles the image in `aps` itself.

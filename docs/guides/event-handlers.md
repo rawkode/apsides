@@ -305,16 +305,10 @@ conditions.
   name that resolves to a cluster, node or metadata address is refused.
 - **No filesystem.** The handler's module loader serves only its embedded
   bundle, and the isolate has no file, process or environment operations.
-- **Landlock.** Before any thread starts, the controller reads every file it
-  will need into memory and applies a deny-all Landlock filesystem ruleset.
-  V8 and the async runtime start afterwards and inherit it. A kernel that
-  cannot enforce Landlock stops the controller; only a fixture-mode
-  configuration can opt out. `/status` reports `lockdown` as `landlock`,
-  `landlock-partial` or `none-fixture`.
 - **Integrity.** The controller refuses to start unless its embedded bundles
   match the `bundleSha256` values in its validated IR.
 - **Separate ownership.** Handler writes use their own field manager and the
-  same authority and claim checks as reconciler writes.
+  same ownership checks as reconciler writes.
 
 Egress is enforced by the controller, not by the cluster network: Apsides
 does not generate a `NetworkPolicy` for handler egress.

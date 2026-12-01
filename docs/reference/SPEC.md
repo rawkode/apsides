@@ -468,7 +468,7 @@ Immutable-field differences MUST produce a clear blocked plan. V1 MUST NOT silen
 
 A missing managed object is recreated only when creation is authorized and its desired state is evaluable. A missing required input blocks dependent changes. Stable field projections MUST exclude irrelevant metadata and other controllers’ status updates from unnecessary reconciliation.
 
-The controller process MUST read every file it needs during a synchronous startup phase, then restrict itself before any other thread exists. The implementation reads its startup configuration, credentials and resolver configuration into memory, applies a deny-all Landlock filesystem ruleset on the main thread, and only then starts the V8 platform and the async runtime, whose threads inherit the restriction. A kernel that cannot enforce Landlock MUST fail startup; only a fixture-mode configuration for disposable test clusters MAY opt out. The controller MUST report the effective lockdown state in its diagnostics.
+In production the controller process MUST authenticate with its own in-cluster ServiceAccount identity and MUST NOT hold credentials beyond the RBAC `aps deploy` derives from its capabilities. Fixture mode for disposable test clusters MAY authenticate from a supplied kubeconfig.
 
 ### 17.1 Event handlers
 

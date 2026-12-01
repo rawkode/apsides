@@ -92,38 +92,11 @@ properties.
   the IR. Fixture mode verifies bundles but does not execute handlers. The
   controller Pod's memory limit is derived from the largest declared handler
   heap.
-- The generated controller's `main` is synchronous: `runtime::start` reads
-  every file it will ever need (the startup config; the proxy client
-  CA/cert/key and `/etc/resolv.conf` in production, or the fixture
-  kubeconfig) and converts the proxy identity into the in-memory shapes
-  `kube::Config` takes, so no file path is handed to `kube`. It reads
-  `available_parallelism()` for the tokio worker count, then applies a
-  deny-all Landlock ruleset to the main thread, failing closed if more than one
-  thread already exists, and only then initialises the V8 platform (with
-  `v8::V8::set_entropy_source` wired to the `getrandom(2)` system call) and
-  builds the tokio runtime. The production Kubernetes client reaches the proxy
-  Service by its short hostname through a `hickory-resolver` connector
-  configured with `resolv.conf`'s `search`/`ndots` directives, read before
-  lockdown.
-- `strace` of a locked-down controller shows the remaining filesystem reads
-  after lockdown, each denied and each falling back to a file-free source:
-  glibc's CPU count (`/sys/devices/system/cpu/online`, then `/proc/stat`)
-  falls back to the CPU affinity mask; each new thread's stack-bounds probe
-  (`/proc/self/maps`) falls back to `__libc_stack_end`; a TSC calibration
-  probe (`/sys/devices/system/cpu/cpu0/tsc_freq_khz`) is ignored; and V8's own
-  worker-pool sizing inside `deno_core::runtime::setup::init_v8` reads
-  `/proc/self/cgroup` and falls back to the affinity mask. Replacing that last
-  call would need `deno_core`'s private platform internals, so it is left in
-  place.
-- An unsupported or unenforced Landlock lockdown fails startup closed; the
-  fixture-only `allowNoLandlock` startup-config flag is the sole exception and
-  does not exist in production configuration. A partially enforced ruleset --
-  the normal state on kernels older than Linux 7.1, whose effective ABI V7
-  lacks only `ResolveUnix` of the requested rights -- counts as enforced and is
-  reported at `/status` as `landlock-partial`, distinct from `landlock`.
-  `aps test --cluster` and the acceptance suite check the host kernel's
-  `/sys/kernel/security/lsm` for `landlock` before creating a kind cluster,
-  since kind nodes share the host kernel.
+- The generated controller's `main` calls `runtime::start`, which reads the
+  startup config (and, in fixture mode, the kubeconfig), initialises the V8
+  platform with `v8::V8::set_entropy_source` wired to the `getrandom(2)`
+  system call, and builds the tokio runtime. Production mode authenticates
+  with the in-cluster ServiceAccount token.
 - Runtime diagnostics retain completed-cycle blocked counts and specific reasons
   throughout reconciliation backoff. `/status` includes up to 256 `conditions`
   containing only `resourceId` and `reasonCode`, plus a `fieldOrVersionConflicts`

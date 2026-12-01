@@ -62,27 +62,10 @@ holding exactly the RBAC rules derived from its capabilities; the controller
 does not manage RBAC or upgrade itself. It creates declared objects that are
 absent and updates only objects it already owns through its field manager.
 
-The generated controller reads the filesystem only during a short, synchronous
-startup. It reads its startup configuration, the proxy client identity (or the
-fixture kubeconfig) and `/etc/resolv.conf`, converts them into in-memory
-values, and sizes the async runtime from the cgroup-aware CPU count. It then
-applies a deny-all Landlock ruleset on the main thread while no other thread
-exists, and only afterwards starts the V8 platform and the tokio runtime, whose
-threads inherit the restriction. The production Kubernetes client reaches the
-proxy Service by hostname through a `hickory-resolver` connector configured
-from the `resolv.conf` contents read before lockdown, so reconnects never
-open a file. V8's random number generators are seeded from the `getrandom(2)`
-system call rather than `/dev/urandom`.
-
-A kernel that cannot enforce Landlock stops the controller at startup. A
-partially enforced ruleset (the normal state on kernels older than Linux 7.1,
-whose Landlock ABI lacks only the `ResolveUnix` right) counts as enforced and is
-reported separately at `/status` as `landlock-partial`. Only a fixture-mode
-configuration for disposable clusters can opt out with `allowNoLandlock`;
-production configuration has no such field. Some glibc and V8 internal reads
-still happen after lockdown, such as CPU-count and thread stack probes; each is
-denied and falls back to a file-free source. The
-[implementation status](/reference/status/) lists them.
+In production the controller authenticates with its in-cluster ServiceAccount
+token, which the Kubernetes client refreshes as the kubelet rotates it. Fixture
+mode reads a kubeconfig instead. V8's random number generators are seeded from
+the `getrandom(2)` system call rather than `/dev/urandom`.
 
 ## Policy and force
 
@@ -100,8 +83,8 @@ finalizers.
 | Package | Responsibility |
 | --- | --- |
 | `compiler-core` | strict IR validation, canonical identity, capabilities and policy checks |
-| `runtime` | native fixed-plan reconciliation, handler dispatch and output commit, and the synchronous startup with Landlock lockdown |
-| `engine` | the embedded `deno_core`/V8 handler sandbox: isolate limits, the `apsides` operations, egress address vetting and the Landlock primitives |
+| `runtime` | native fixed-plan reconciliation, handler dispatch and output commit, and controller startup |
+| `engine` | the embedded `deno_core`/V8 handler sandbox: isolate limits, the `apsides` operations, and egress address vetting |
 | `release` | release assembly and integrity, compiler closure and OCI verification |
 | `packaging` | the native build behind `aps build`: build context, network-less compile, image assembly, SBOM and compiler closure |
 | `container` | podman and Docker selection, command lines and output parsing |

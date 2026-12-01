@@ -15,7 +15,6 @@ Apsides reuses established tooling for language processing, Kubernetes transport
 | Event handler bundles | Oxc and Rolldown, one closed ES module per handler from locked modules only |
 | Event handler runtime | `deno_core` with V8 from a pinned, SHA-256-verified `rusty_v8` static archive |
 | Handler egress DNS and TLS | `hickory-resolver`, `hyper` HTTP/1.1 and `rustls` with WebPKI roots |
-| Controller filesystem lockdown | Linux Landlock through the `landlock` crate |
 | Native dependency preparation | Cargo lockfiles and Cargo vendor |
 | Native controller compile | The pinned Rust builder image, run by podman or Docker with no network |
 | OCI image assembly | `aps` itself (`crates/packaging`): its own USTAR writer, SHA-256 and canonical JSON, with `tar` and `flate2` only for reading the engine's save of the runtime base |

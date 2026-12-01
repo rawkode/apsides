@@ -106,10 +106,7 @@ proxy images must be in that engine's image store, and
 engine. Rootless podman works: the offline gate then uses the node's nft
 `iptables` backend, because the legacy one is unavailable there.
 
-Before creating the cluster the runner requires the host kernel to list
-`landlock` in `/sys/kernel/security/lsm`: kind nodes share the host kernel, and
-every generated controller locks itself down with Landlock at startup. The
-controller runs in fixture mode, which checks its embedded event handler
+The controller runs in fixture mode, which checks its embedded event handler
 bundles but does not execute handlers, so these cases do not exercise handler
 behaviour.
 
