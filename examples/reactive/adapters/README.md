@@ -34,6 +34,8 @@ jq -e '
   .mode == "loopback-only" and .verified == 12 and
   .vectors == 8 and .steps == 133 and .denied == 39 and
   (.traces.routing | all(.observed.failedInFlight == 8 and .observed.observedGreenPer100[-1] == 0)) and
+  .exercises.recoveryDeadline.epoch == 1 and
+  .exercises.recoveryDeadline.assessments[-1].decision == "hold" and
   .exercises.incidents.freezes == 1 and
   .exercises.workflow.replaced.cleanups == 0
 ' "$LAB/report.json"
@@ -94,7 +96,7 @@ purpose-specific owner ── HTTPS ──► local service ──► read-back
 
 ## Recorded local run
 
-All 12 bundles ran in 110 worker invocations. The lab counted 2,320 authenticated HTTPS requests,
+All 12 bundles ran in 113 worker invocations. The lab counted 2,328 authenticated HTTPS requests,
 including gateway forwarding, across eight traces and the separate exercises. Of 133 trace
 commands, 39 were expected refusals. The service clocks use the historical timestamps in the
 [fixtures](../fixtures.json). A 503 after a local commit deliberately represents an uncertain
@@ -112,7 +114,7 @@ acknowledgement. The receiver's independent read-back distinguishes a commit fro
 | [8 · Capacity](operations.ts) | The sole local owner changed an active listener pool from two to five and back to two. Five passed readiness before peak after a missed tick. | HPA mode blocked mutation. Retired listeners returned 410. This exercises the policy outside Git and Kubernetes. |
 | [9 · Incident](recovery.ts) | A local SQLite sink recorded one case and one separately approved freeze despite two uncertain acknowledgements. | Verify the active release and read back each receipt. A release mismatch blocked the freeze. |
 | [10 · Migration](recovery.ts) | SQLite restored sample rows in scratch at versions 7 and 8. Serialized expansion and contraction recorded checksums for 8 and 9 and preserved both orders. | A busy writer, unreadable ledger, active legacy reader and missing destructive approval stopped progress. An ambiguous outcome needs operator inspection. |
-| [11 · Regional failover](failover.ts) | Research only. Two disposable journals simulated a partition, fencing, drain, copying final rows and failback to epoch 3. | A stale writer failed after each transfer. Without quorum the original primary stayed fenced. This is a single-process fault model. |
+| [11 · Regional failover](failover.ts) | Research only. Two disposable journals simulated partition, fencing, drain, replication and failback to epoch 3. Refreshing a 60-second proof advanced elapsed time from 30 to 90 seconds. | With 120 seconds needed for recovery, an assessment at 180 seconds became unusable at 181. Reassessment at 181 and 330 held the original primary fenced at epoch 1. A stale writer failed after each successful transfer. |
 | [12 · Workflow](workflow.ts) | Research only. A verified HMAC fixture started two fixed, overlapping jobs. Fresh workers recovered the test receipt while the scan was active. | A successful join needed one attempt per job. Three failed scans caused one cleanup for known ownership or manual review with zero cleanup for a replacement. |
 
 The SQLite stores are in memory. The driver exercises worker replacement and uncertain replies

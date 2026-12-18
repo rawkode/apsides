@@ -6,7 +6,9 @@ import type { Adapter } from "./replay.ts";
 // Two disposable journals, never a database client for a real cluster.
 // The lab fence blocks new admissions. An already accepted write can
 // still finish, which is why draining and copying the final row matter.
-export function failover(lab: Lab): Adapter {
+export function failover(lab: Lab) {
+  // Replacing an expired observation does not restart the incident clock.
+  const incidentStart = start - Number(fixtures.failover.input.elapsedSeconds);
   const s = {
     epoch: 1,
     primary: 0,
@@ -17,8 +19,8 @@ export function failover(lab: Lab): Adapter {
     assessment: 0,
     now: start,
     expiry: 0,
-    assessedAt: 0,
-    elapsed: 0,
+    sequence: Number(fixtures.failover.input.sequence) - 1,
+    assessments: [] as { sequence: number; elapsed: number; decision: string }[],
     estimate: 0,
   };
 
@@ -66,6 +68,7 @@ export function failover(lab: Lab): Adapter {
       east: east.rows(),
       west: west.rows(),
       fenced: s.fenced,
+      assessments: s.assessments,
     }),
     close: () => {
       east.close();
@@ -83,7 +86,11 @@ export function failover(lab: Lab): Adapter {
           s.partitioned = false;
           return true;
         case "expire":
-          s.now += 300;
+          s.now += 60;
+          return true;
+        case "wait":
+          if (!Number.isInteger(epoch) || epoch < 1 || epoch > 300) return false;
+          s.now += epoch;
           return true;
         case "commit":
         case "fence":
@@ -112,7 +119,8 @@ export function failover(lab: Lab): Adapter {
           if (await read(active.endpoint, "/rows") !== await read(peer.endpoint, "/rows")) return false;
           const input = {
             ...fixtures.failover.input,
-            sequence: String(s.epoch),
+            sequence: String(++s.sequence),
+            elapsedSeconds: String(s.now - incidentStart),
             lagSeconds: "0",
             primary: s.primary === 0 ? "failed" : "healthy",
             direction: s.primary === 0 ? "failover" : "failback",
@@ -121,14 +129,15 @@ export function failover(lab: Lab): Adapter {
             drained: String(s.drained),
             observedAt: String(s.now),
             asOf: String(s.now),
-            expiresAt: String(s.now + 300),
+            expiresAt: String(s.now + 60),
           };
           const advice = await lab.handlers.run("failover", input);
-          equal(advice.decision, "recommend-" + input.direction);
-          s.assessment = s.epoch;
-          s.assessedAt = s.now;
+          const decision = advice.decision ?? "";
+          const allowed = decision === "recommend-" + input.direction;
+          if (!allowed) equal(decision, "hold");
+          s.assessments.push({ sequence: s.sequence, elapsed: s.now - incidentStart, decision });
+          s.assessment = allowed ? s.epoch : 0;
           s.expiry = Number(advice.expiresAt);
-          s.elapsed = Number(input.elapsedSeconds);
           s.estimate = Number(input.recoveryEstimateSeconds);
           return true;
         }
@@ -138,7 +147,7 @@ export function failover(lab: Lab): Adapter {
           if (
             s.epoch !== epoch || epoch >= 3 || s.assessment !== epoch || s.partitioned ||
             s.pending || !s.fenced || !s.drained || s.now >= s.expiry ||
-            s.elapsed + s.now - s.assessedAt + s.estimate > 300
+            s.now - incidentStart + s.estimate > 300
           ) return false;
           if (await read(active.endpoint, "/rows") !== await read(peer.endpoint, "/rows")) return false;
           s.primary = 1 - s.primary;
@@ -154,5 +163,35 @@ export function failover(lab: Lab): Adapter {
           throw new Error("unsupported failover command");
       }
     },
-  };
+  } satisfies Adapter;
+}
+
+// Separate from the shared vectors. Even a still-fresh proof can exceed
+// the recovery budget before consumption. Reassessment cannot reset it.
+export async function recoveryDeadline(lab: Lab) {
+  const pair = failover(lab);
+  try {
+    equal(await pair.step("fence", 1), true);
+    equal(await pair.step("drain", 1), true);
+    equal(await pair.step("wait", 150), true);
+    equal(await pair.step("assess", 1), true);
+    equal(await pair.step("wait", 1), true);
+    equal(await pair.step("promote", 1), false);
+    equal(await pair.step("assess", 1), true);
+    equal(await pair.step("promote", 1), false);
+    equal(await pair.step("wait", 149), true);
+    equal(await pair.step("assess", 1), true);
+    equal(await pair.step("promote", 1), false);
+    const result = pair.evidence();
+    equal(result.epoch, 1);
+    equal(result.fenced, true);
+    deepStrictEqual(result.assessments, [
+      { sequence: 82, elapsed: 180, decision: "recommend-failover" },
+      { sequence: 83, elapsed: 181, decision: "hold" },
+      { sequence: 84, elapsed: 330, decision: "hold" },
+    ]);
+    return result;
+  } finally {
+    pair.close();
+  }
 }

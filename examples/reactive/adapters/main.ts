@@ -6,7 +6,7 @@ import { incidents, migrations } from "./recovery.ts";
 import { workflow } from "./workflow.ts";
 import { replay } from "./replay.ts";
 import { routing } from "./routing.ts";
-import { failover } from "./failover.ts";
+import { failover, recoveryDeadline } from "./failover.ts";
 import { snapshot } from "./snapshot.ts";
 import snapshotTraces from "../../../verification/traces/snapshot.json" with { type: "json" };
 import routingTraces from "../../../verification/traces/routing.json" with { type: "json" };
@@ -31,6 +31,7 @@ async function run() {
     capacity: await capacity(lab),
     incidents: await incidents(lab),
     migrations: await migrations(lab),
+    recoveryDeadline: await recoveryDeadline(lab),
     workflow: await workflow(lab),
   };
   const vectors = Object.values(traces).flat();
