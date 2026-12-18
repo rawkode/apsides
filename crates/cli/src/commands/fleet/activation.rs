@@ -1,0 +1,316 @@
+//! Trusted entry point for externally deployed fleet controllers. Do not
+//! touch the default kubeconfig or check out application code in this path.
+use super::{compile, discovery, document, exchange, now, resolve};
+use crate::{
+    Result,
+    cli::{Deploy, fleet::Inputs},
+    commands::deploy,
+};
+use compiler_core::{CompiledPlan, derive_surface, digest};
+use fleet::{
+    catalog::{Binding, Platform, Resolved, Stage},
+    fence::{Fence, Kind, Policy as BarrierPolicy},
+    identity::{Actor, Policy as Identity},
+    profile::Cluster,
+    waves::{Journal, Policy, Review, Ticket},
+};
+use kube::{Client, Config};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// One protected invocation descriptor. Each authority comes from outside
+/// the release directory and apart from the bearer token provided by CI.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Invocation {
+    platform: PathBuf,
+    catalog: PathBuf,
+    snapshots: PathBuf,
+    release: PathBuf,
+    ticket: PathBuf,
+    wave_policy: PathBuf,
+    wave_database: PathBuf,
+    fence_policy: PathBuf,
+    fence_database: PathBuf,
+    activation_permit: String,
+    identity_policy: PathBuf,
+    provider_ca: PathBuf,
+    id_token_file: PathBuf,
+    cluster_ca: PathBuf,
+}
+
+struct Reservation {
+    reviewed: Review,
+    ticket: Ticket,
+    wave_policy: Policy,
+    fence_policy: BarrierPolicy,
+    descriptor: Invocation,
+}
+
+/// Constructible only by the protected path after scoped token exchange.
+pub(crate) struct Authority {
+    reservation: Reservation,
+    cluster: Cluster,
+    pub(crate) config: Config,
+    bootstrap: Client,
+    actor: Actor,
+    expires_at: u64,
+}
+
+const fn environment(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Qa => "qa",
+        Stage::Staging => "staging",
+        Stage::PreProduction => "pre-production",
+        Stage::Production => "production",
+        Stage::Preview => "preview",
+    }
+}
+
+impl Reservation {
+    fn load(descriptor: Invocation) -> Result<Self> {
+        let ticket: Ticket = document(&descriptor.ticket, "delivery ticket")?;
+        let wave_policy: Policy = document(&descriptor.wave_policy, "delivery policy")?;
+        let fence_policy: BarrierPolicy =
+            document(&descriptor.fence_policy, "profile barrier policy")?;
+        let reviewed = Journal::open(&descriptor.wave_database, wave_policy.clone())?
+            .authorize_live(&ticket)?;
+        let fresh = resolve(&Inputs {
+            catalog: descriptor.catalog.clone(),
+            platform: descriptor.platform.clone(),
+            snapshots: descriptor.snapshots.clone(),
+        })?;
+        if reviewed.resolution != fresh
+            || reviewed.subject(&ticket.subject.target)? != ticket.subject
+        {
+            return Err(
+                "review changed since approval. Re-resolve and authorize a new generation".into(),
+            );
+        }
+        let result = Self {
+            reviewed,
+            ticket,
+            wave_policy,
+            fence_policy,
+            descriptor,
+        };
+        result.check_permit()?;
+        Ok(result)
+    }
+
+    fn selected(&self) -> Result<&Resolved> {
+        Ok(self
+            .reviewed
+            .resolution
+            .checked_target(&self.ticket.subject.target)?)
+    }
+
+    fn binding(&self) -> Result<&Binding> {
+        Ok(&self.selected()?.input.profile)
+    }
+
+    fn check_permit(&self) -> Result<()> {
+        let subject = &self.ticket.subject;
+        let binding = self.binding()?;
+        if self.fence_policy.cluster_binding != binding.cluster_binding {
+            return Err("wrong profile journal".into());
+        }
+        Fence::open_read_only(&self.descriptor.fence_database, self.fence_policy.clone())?
+            .check_permit_live(
+                binding,
+                &self.descriptor.activation_permit,
+                subject.release.sequence,
+                &digest(subject)?,
+                &digest(&("apsides.dev/fleet-activation/v1", &self.ticket))?,
+                Kind::Activation,
+            )?;
+        Ok(())
+    }
+
+    fn check_plan(&self, plan: &CompiledPlan) -> Result<()> {
+        let expected = &self.ticket.subject.release;
+        self.selected()?.check(plan)?;
+        let app = self
+            .reviewed
+            .resolution
+            .sources
+            .get("application")
+            .ok_or("missing source")?;
+        compile::check_provenance(plan, &app.lock_digest)?;
+        if plan.ir_digest != expected.ir_digest
+            || digest(&derive_surface(plan))? != expected.surface_digest
+        {
+            return Err("released IR or permission surface differs from approval".into());
+        }
+        Ok(())
+    }
+
+    fn exchange_scope(&self, identity: &Identity, platform: &Platform) -> Result<Cluster> {
+        let entry = self.selected()?;
+        let b = &entry.input.profile;
+        let source = self
+            .reviewed
+            .resolution
+            .sources
+            .get("application")
+            .ok_or("missing source")?;
+        if digest(platform)? != self.reviewed.resolution.platform_digest
+            || &platform.binding(&b.target)? != b
+            || identity.target != b.target
+            || identity.cluster_binding != b.cluster_binding
+            || identity.namespace != b.namespace
+            || identity.domain != b.domain
+            || identity.purpose != "deploy"
+            || identity.environment != environment(entry.stage)
+            || identity.repository != source.repository
+            || identity.sha != source.revision
+        {
+            return Err("protected deployment scope or approved source changed".into());
+        }
+        Ok(platform
+            .clusters
+            .get(&b.cluster_binding)
+            .ok_or("missing cluster")?
+            .clone())
+    }
+}
+
+impl Authority {
+    async fn authenticate(reservation: Reservation) -> Result<Self> {
+        let paths = &reservation.descriptor;
+        let platform: Platform = document(&paths.platform, "platform")?;
+        platform.validate(now()?)?;
+        let policy: Identity = document(&paths.identity_policy, "workload identity policy")?;
+        let cluster = reservation.exchange_scope(&policy, &platform)?;
+        let (_, plan, _) = release::read_release(&paths.release)?;
+        reservation.check_plan(&plan)?;
+        let grant = exchange::grant(&policy, &paths.provider_ca, &paths.id_token_file).await?;
+        if reservation.ticket.executor
+            != format!("github-{}-{}", grant.actor.run_id, grant.actor.run_attempt)
+        {
+            return Err("OIDC executor differs from reserved run".into());
+        }
+        let config = discovery::config_for(&cluster, &paths.cluster_ca, grant.bearer())?;
+        let bootstrap =
+            Client::try_from(config.clone()).map_err(|_| "invalid deployment transport")?;
+        let result = Self {
+            reservation,
+            cluster,
+            config,
+            bootstrap,
+            actor: grant.actor,
+            expires_at: grant.expires_at,
+        };
+        result.recheck().await?;
+        Ok(result)
+    }
+
+    pub(crate) fn verify_candidate(
+        &self,
+        verified: &release::IntegrityVerifiedCandidate,
+    ) -> Result<()> {
+        let approved = &self.reservation.ticket.subject.release;
+        let source = &verified.manifest().source;
+        if verified.release_digest() != approved.release_digest
+            || verified.trust_policy_digest() != approved.trust_policy_digest
+            || source.repository != format!("https://github.com/{}", self.actor.repository)
+            || source.commit != self.actor.sha
+        {
+            return Err("signed release or trust policy differs from approval".into());
+        }
+        self.reservation.check_plan(verified.compiled())
+    }
+
+    pub(crate) fn registry(
+        &self,
+        registry: &platform::Versioned<platform::NamespaceRegistry>,
+        policy: &str,
+    ) -> Result<()> {
+        let release = &self.reservation.ticket.subject.release;
+        let binding = self.reservation.binding()?;
+        let state = &registry.value;
+        if registry.uid != release.registry_uid
+            || state.registry_uid != release.registry_uid
+            || state.cluster_binding != binding.cluster_binding
+            || state.workload_namespace != binding.namespace
+            || policy != release.policy_digest
+        {
+            return Err("registry identity, domain or policy changed".into());
+        }
+        let active = state
+            .histories
+            .get(&binding.domain)
+            .and_then(|h| h.active_allocation.as_ref())
+            .map(|a| &a.generation_id);
+        if let Some(transition) = state.transitions.get(&release.transition) {
+            let allocation = transition.allocation();
+            if transition.domain_id() != binding.domain
+                || transition
+                    .inputs
+                    .previous
+                    .as_ref()
+                    .map(|prev| &prev.allocation.generation_id)
+                    != release.expected_generation.as_ref()
+                || transition.inputs.policy_digest != release.policy_digest
+                || allocation.registry_uid != release.registry_uid
+                || allocation.ir_digest != release.ir_digest
+                || allocation.sequence != release.sequence
+                || allocation.generation_id != release.generation
+                || allocation.artifact_digest != release.release_digest
+                || (active != release.expected_generation.as_ref()
+                    && active != Some(&release.generation))
+            {
+                return Err("cannot resume a different pending or superseded generation".into());
+            }
+        } else if state.next_sequence != release.sequence
+            || active != release.expected_generation.as_ref()
+        {
+            return Err("generation precondition changed since review".into());
+        }
+        Ok(())
+    }
+
+    /// Every iteration of the protected transition must still be authorized.
+    /// A lost connection or expired permit leaves a recoverable pending ticket.
+    pub(crate) async fn recheck(&self) -> Result<()> {
+        let b = self.reservation.binding()?;
+        let projected = discovery::pinned_projection(&self.bootstrap, b).await?;
+        let source = discovery::observe(&self.bootstrap, &self.cluster).await?;
+        let input = discovery::read(&source, &self.cluster.kube_system_uid)?;
+        let verified = discovery::verify_projection(&projected, b)?;
+        let r = &self.reservation;
+        let current = Journal::open(&r.descriptor.wave_database, r.wave_policy.clone())?
+            .authorize_live(&r.ticket)?;
+        if current != r.reviewed {
+            return Err("stale delivery reservation".into());
+        }
+        r.check_permit()?;
+        let time = now()?;
+        verified.check_source(&input, time)?;
+        if u64::try_from(time)? >= self.expires_at {
+            return Err("deployment grant expired".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn run(path: &Path) -> Result<Value> {
+    platform::install_rustls_ring_provider()?;
+    let reservation = Reservation::load(document(path, "trusted activation descriptor")?)?;
+    let authority = Authority::authenticate(reservation).await?;
+    let ticket = &authority.reservation.ticket;
+    let args = Deploy {
+        artifact: Some(authority.reservation.descriptor.release.clone()),
+        artifact_reference: None,
+        transition: Some(ticket.subject.release.transition.clone()),
+        executor: Some(ticket.executor.clone()),
+        ownership_intents: Vec::new(),
+        capacity: None,
+    };
+    let outcome = deploy::deploy(&args, Some(&authority)).await?;
+    Ok(
+        json!({"schemaVersion":"apsides.dev/fleet-attempt/v1","ticket":ticket,
+        "actor":authority.actor,"outcome":outcome,"requiresIndependentReceipt":true}),
+    )
+}

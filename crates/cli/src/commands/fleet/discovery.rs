@@ -53,8 +53,15 @@ pub(super) fn inspect(path: &Path) -> Result<Value> {
 }
 
 pub(super) fn authenticated_config(policy: &Cluster, reader: &Reader) -> Result<Config> {
+    let token = String::from_utf8(bytes(&reader.token_file, 32 * 1024)?)
+        .map_err(|_| "invalid token file")?;
+    let token = token.trim_end_matches(['\r', '\n']);
+    config_for(policy, &reader.ca, token)
+}
+
+pub(super) fn config_for(policy: &Cluster, ca: &Path, token: &str) -> Result<Config> {
     policy.validate()?;
-    let pem_bytes = bytes(&reader.ca, 64 * 1024)?;
+    let pem_bytes = bytes(ca, 64 * 1024)?;
     if format!("sha256:{:x}", Sha256::digest(&pem_bytes)) != policy.ca_sha256 {
         return Err("cluster CA differs from protected enrollment".into());
     }
@@ -62,9 +69,6 @@ pub(super) fn authenticated_config(policy: &Cluster, reader: &Reader) -> Result<
     if pem.tag() != "CERTIFICATE" {
         return Err("expected a single PEM CA certificate".into());
     }
-    let token = String::from_utf8(bytes(&reader.token_file, 32 * 1024)?)
-        .map_err(|_| "invalid token file")?;
-    let token = token.trim_end_matches(['\r', '\n']);
     if token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
         return Err("invalid credential format".into());
     }

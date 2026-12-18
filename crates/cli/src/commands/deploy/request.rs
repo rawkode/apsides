@@ -10,10 +10,11 @@ pub(super) async fn reserve_new_transition(
     inventory: &dyn inventory::InventoryStore,
     mut registry: platform::Versioned<platform::NamespaceRegistry>,
     verified: &release::IntegrityVerifiedCandidate,
-    transition_id: &str,
-    executor: &str,
+    job: (&str, &str),
     ownership_names: &[String],
+    authority: Option<&crate::commands::fleet::activation::Authority>,
 ) -> Result<crate::review::LiveReview> {
+    let (transition_id, executor) = job;
     let platform = issued.platform();
     registry
         .value
@@ -88,6 +89,13 @@ pub(super) async fn reserve_new_transition(
         crate::review::LiveReview::not_approved()
     };
     crate::review::preflight(&plan, previous_review.as_ref(), &live)?;
+    if let Some(auth) = authority {
+        auth.registry(
+            &registry,
+            &compiler_core::digest(&platform.load_policy(&domain.id).await?.value)?,
+        )?;
+        auth.recheck().await?;
+    }
     platform
         .reserve_transition(&request, executor, verified, inventory)
         .await?;

@@ -1,6 +1,8 @@
 //! Separate trusted discovery from unprivileged source compilation.
+pub(crate) mod activation;
 mod compile;
 mod discovery;
+mod exchange;
 mod journal;
 
 use crate::{
@@ -67,6 +69,9 @@ fn resolve(inputs: &Inputs) -> Result<Resolution> {
 /// Refuses invalid or stale discovery evidence and mismatched compiled targets.
 pub fn command(action: &Action) -> Result<()> {
     match action {
+        Action::Deploy { context } => {
+            report::emit(&tokio::runtime::Runtime::new()?.block_on(activation::run(context))?)
+        }
         Action::Inbox(lane) => journal::inbox(lane),
         Action::Waves(lane) => journal::waves(lane),
         Action::Fence(lane) => journal::fence(lane),

@@ -23,12 +23,18 @@ pub(super) struct DeploymentContext {
 pub(super) async fn connect(
     root: &Path,
     expected_digest: Option<&str>,
+    authority: Option<&crate::commands::fleet::activation::Authority>,
 ) -> Result<DeploymentContext> {
     let (_, plan, discovered_manifest) = release::read_release(root)?;
     let domain = &plan.ir.domain;
     // Authentication comes from the invoking environment's standard Kubernetes
     // configuration, never from files or executable hooks inside the release.
-    let mut config = Config::infer().await?;
+    let mut config = match (compiler_core::environment_binding(&plan.ir)?, authority) {
+        (Some(_), Some(auth)) => auth.config.clone(),
+        (None, None) => Config::infer().await?,
+        (Some(_), None) => return Err("environment-bound releases require aps fleet deploy".into()),
+        (None, Some(_)) => return Err("fleet activation requires a bound profile".into()),
+    };
     if config.cluster_url.scheme_str() != Some("https") || config.accept_invalid_certs {
         return Err("deployment requires an authenticated TLS Kubernetes endpoint".into());
     }
@@ -51,6 +57,10 @@ pub(super) async fn connect(
         verified.release_digest(),
         expected_digest,
     )?;
+    if let Some(auth) = authority {
+        auth.verify_candidate(&verified)?;
+        auth.recheck().await?;
+    }
     let domain = &verified.compiled().ir.domain;
     let compatibility = compatibility(&bootstrap, verified.compiled()).await?;
     let coordination = crate::connection::connect_coordination().await?;

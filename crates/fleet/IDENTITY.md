@@ -2,6 +2,8 @@
 
 This profile supports GitHub.com Actions jobs that call a reusable, SHA-pinned deployment workflow from an approved branch. It verifies an RS256 ID token locally before constructing a provider request. A separate provider authenticates the job again, enforces replay protection and issues a short-lived credential for exactly one operation. The provider protocol below is specific to Apsides. A generic OAuth endpoint cannot serve it without an adapter.
 
+The [local exchange lab](../../examples/fleet/exchange/README.md) tests the pinned TLS transport with synthetic credentials and a real loopback Kubernetes API server.
+
 ## Protected configuration
 
 Keep [Policy](src/identity.rs) in the platform's protected configuration. Obtain endpoint, CA, cluster binding and target independently of Git, ConfigMaps, JWT claims and the application build. Verify the selected deployment plan matches the policy's environment, target, namespace, domain, source commit and intended operation before exchange.

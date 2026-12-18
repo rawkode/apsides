@@ -12,8 +12,12 @@ pub(super) async fn complete_transition(
     inventory: &dyn inventory::InventoryStore,
     transition: &str,
     executor: &str,
+    authority: Option<&crate::commands::fleet::activation::Authority>,
 ) -> Result<inventory::VersionedInventory> {
-    let committed = Box::pin(drive_transition(session, verified, transition, executor)).await?;
+    let committed = Box::pin(drive_transition(
+        session, verified, transition, executor, authority,
+    ))
+    .await?;
     crate::connection::publish(session, inventory, &committed.value, transition).await
 }
 
@@ -43,10 +47,18 @@ async fn drive_transition(
     verified: &release::IntegrityVerifiedCandidate,
     transition: &str,
     executor: &str,
+    authority: Option<&crate::commands::fleet::activation::Authority>,
 ) -> Result<platform::Versioned<platform::NamespaceRegistry>> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
     loop {
         let registry = platform.load_registry().await?;
+        if let Some(auth) = authority {
+            let policy = platform
+                .load_policy(&verified.compiled().ir.domain.id)
+                .await?;
+            auth.registry(&registry, &compiler_core::digest(&policy.value)?)?;
+            auth.recheck().await?;
+        }
         let stored = registry
             .value
             .transitions

@@ -4,6 +4,12 @@ use std::path::PathBuf;
 
 #[derive(Subcommand, Debug)]
 pub enum Action {
+    /// Verify and execute a scoped, independently witnessed activation.
+    Deploy {
+        /// Protected descriptor naming all evidence, identity and trust roots.
+        #[arg(long)]
+        context: PathBuf,
+    },
     /// Use one protected durable occurrence lane. Commands carry signed receipts.
     Inbox(Lane),
     /// Maintain a profile-wide publication barrier.
