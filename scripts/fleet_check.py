@@ -47,11 +47,27 @@ def reactions(work):
             raise RuntimeError("incomplete HTTPS adapter coverage")
 
 
+def check_outage(report):
+    if (report["drill"] != "C6" or report["productionTouched"] is not False
+            or report["audit"]["replayed"] is not True or report["audit"]["anchored"] is not True
+            or [(item["boundary"], item["readBack"]) for item in report["runs"]] != [
+                ("before-effect", "absent"), ("lost-receipt", "applied")]):
+        raise RuntimeError("incomplete outage drill")
+    for item in report["runs"]:
+        if (item["workerExit"] != "SIGKILL" or item["controller"] != "resumed"
+                or item["alarm"]["alarms"] != ["missed-scheduled-audit", "overdue-activation"]
+                or item["alarm"]["workloadHealth"] != "unknown"
+                or any(item[key] != "denied" for key in (
+                    "expiredPermit", "incompleteDrain", "expiredDrain", "wrongSigner",
+                    "changedReadBack", "duplicateWrite", "oldAuthority"))):
+            raise RuntimeError("missing outage evidence")
+
+
 def contracts(work):
     run("cargo", "test", "--locked", "-p", "fleet")
     run("cargo", "test", "--locked", "-p", "cli", "--bin", "aps", "--", "commands::fleet::")
     for folder in ("examples/fleet", "examples/fleet/ci", "examples/fleet/capacity",
-                   "examples/fleet/traffic", "compatibility"):
+                   "examples/fleet/traffic", "examples/fleet/outage", "compatibility"):
         run(PY, "-m", "unittest", "discover", "-s", folder, "-v")
     run(PY, "tests/test_release_workflow.py")
     with tempfile.TemporaryDirectory(prefix="aps-waves-") as folder:
@@ -65,15 +81,21 @@ def contracts(work):
         if (not heads[0]["anchored"] or not heads[-1]["replayed"] or
                 not all(item["head"] == heads[0]["head"] for item in heads)):
             raise RuntimeError("delivery audit mismatch")
+    check_outage(run(PY, "-B", "examples/fleet/outage/run.py", report=work / "outage.json"))
     reactions(work)
 
 
 def api(work):
     # Prebuild the test binaries before creating short-lived fixture credentials.
     run("cargo", "test", "--locked", "-p", "cli", "--bin", "aps", "--test", "reactive_api", "--no-run")
-    run(PY, "examples/fleet/lab/exercise.py", report=work / "staging.json")
+    staging = run(PY, "examples/fleet/lab/exercise.py", report=work / "staging.json")
+    if {item["cluster"]: item["overgrantsRejected"] for item in staging["staging"]} != {
+            "stg-us": 4, "stg-eu": 4}:
+        raise RuntimeError("missing capture permission checks")
     run(PY, "examples/fleet/exchange/test_live.py", report=work / "exchange.json")
-    run(PY, "examples/fleet/drill/activation.py", report=work / "bootstrap.json")
+    boot = run(PY, "examples/fleet/drill/activation.py", report=work / "bootstrap.json")
+    if boot["overgrant"] != "denied" or boot["bootstrap"] != "verified":
+        raise RuntimeError("missing bootstrap permission checks")
     run(PY, "examples/fleet/lab/admission.py")
     run(PY, "-m", "unittest", "discover", "-s", "examples/fleet/previews", "-v")
     run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive_api", "--", "--ignored",
