@@ -350,10 +350,11 @@ const CONTEXT_DIRECTORIES: [&str; 5] = [
 /// target.
 const RUSTY_V8_ARCHIVE_PATH: &str = "rusty-v8/librusty_v8.a.gz";
 /// The crates whose `Cargo.toml` and `src/` make up the packaging code.
-const PACKAGING_CRATES: [&str; 5] = [
+const PACKAGING_CRATES: [&str; 6] = [
     "crates/cli/",
     "crates/compiler-core/",
     "crates/container/",
+    "crates/fleet/",
     "crates/packaging/",
     "crates/release/",
 ];
@@ -469,6 +470,7 @@ fn validate_packaging_files(files: &[CompilerFile]) -> Result<()> {
         )
         .chain([
             "crates/container/src/lib.rs".to_owned(),
+            "crates/fleet/src/lib.rs".to_owned(),
             "crates/packaging/src/lib.rs".to_owned(),
         ]);
     for path in required {

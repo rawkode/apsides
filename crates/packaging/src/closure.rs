@@ -346,6 +346,8 @@ mod tests {
             "crates/compiler-core/Cargo.toml",
             "crates/container/Cargo.toml",
             "crates/container/src/lib.rs",
+            "crates/fleet/Cargo.toml",
+            "crates/fleet/src/lib.rs",
             "crates/packaging/Cargo.toml",
             "crates/packaging/src/lib.rs",
             "crates/packaging/src/sources.rs",
