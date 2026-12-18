@@ -122,6 +122,13 @@ def checks(aps, server, peer, folder, registry, target):
     for user, path in [(publisher, source), (reader, source), (telemetry, projection),
                        (verifier, projection)]:
         server.request(path, "PUT", server.request(path), user=user, expect=(403,))
+    for principal, url in [(publisher, projection), (telemetry, source)]:
+        for field in ("labels", "annotations"):
+            altered = server.request(url)
+            if url == projection:
+                altered["data"] = {"projection.json": "{}"}
+            altered["metadata"][field] = {"example.org/unsafe": "true"}
+            status_rejection(server.request(url, "PUT", altered, user=principal, expect=(403, 422)))
     cm = server.request(source)
     spoof = copy.deepcopy(cm)
     spoof["data"]["profile.json"] = "{}"

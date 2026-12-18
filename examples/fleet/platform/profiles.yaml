@@ -32,6 +32,13 @@ spec:
     expression: namespaceObject.metadata.labels['apsides.dev/profile-role'] == 'projection'
   validations:
   - expression: >-
+      request.operation != 'UPDATE' ||
+      (has(object.metadata.labels) == has(oldObject.metadata.labels) &&
+       (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) &&
+       has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
+       (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations))
+    message: "Profile refresh may not modify labels or annotations"
+  - expression: >-
       (variables.enroller && request.operation == 'CREATE') ||
       (request.operation == 'UPDATE' && variables.projection &&
         request.userInfo.username == 'system:serviceaccount:apsides-system:profile-publisher') ||
