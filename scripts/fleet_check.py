@@ -83,7 +83,13 @@ def api(work):
 
 def traffic(work):
     summary = run(PY, "-B", "examples/fleet/traffic/run.py", report=work / "traffic.json")
-    if (not summary["audit"]["replayed"] or summary["productionTouched"]
+    check_traffic(summary)
+
+
+def check_traffic(summary):
+    if (summary["audit"]["replayed"] is not True or summary["audit"]["anchored"] is not True
+            or summary["productionTouched"] is not False or summary["editedIR"] != "rejected"
+            or any(summary[key] != "unchanged" for key in ("sameInput", "equivalentEdit", "restart"))
             or summary["partialPromotion"] != "held" or summary["outage"] != "held"
             or summary["completePromotion"] != "eligible"
             or {k: v["replicasVerified"] for k, v in summary["staging"].items()} != {"stg-eu": 2, "stg-us": 3}):
