@@ -6,9 +6,14 @@ module waves {
   type Slot = { active: int, pending: int, observed: int, config: bool, fresh: bool }
   type Witness = {
     target: int, request: int, selected: int, approval: int,
+    evidence: int, approvedEvidence: int, unexpired: bool,
     qa: bool, eu: bool, us: bool, preprod: bool
   }
-  var s: { slots: int -> Slot, candidate: int, approval: int, up: bool, last: Witness }
+  // A monotonically increasing revision abstracts the digest of the entire
+  // pre-production health record. Identical candidate and configuration
+  // values do not imply an identical observation sequence or expiry.
+  var s: { slots: int -> Slot, candidate: int, approval: int, up: bool,
+           evidence: int, approvedEvidence: int, unexpired: bool, last: Witness }
 
   // Each checkpoint is reachable by completing a prefix of 1,2,3,4 and
   // delivering fresh, matching evidence. It contains no pending requests.
@@ -18,7 +23,9 @@ module waves {
       { active: c, pending: 0, observed: c, config: c != 0, fresh: c != 0 }
     }),
     candidate: 1, approval: 0, up: true,
+    evidence: if (n == 4) 1 else 0, approvedEvidence: 0, unexpired: false,
     last: { target: 1, request: 1, selected: 1, approval: 0,
+            evidence: 0, approvedEvidence: 0, unexpired: false,
             qa: false, eu: false, us: false, preprod: false }
   }
   action init = checkpoint(0)
@@ -35,7 +42,7 @@ module waves {
   def prerequisites(t, c) = graph.get(t).forall(p => healthy(p, c))
   def ready(t, c) = all {
     s.up, c == s.candidate, prerequisites(t, c),
-    t != 5 or s.approval == c
+    t != 5 or (s.approval == c and s.unexpired and s.evidence == s.approvedEvidence)
   }
 
   // Both durable intent and the actual activation revalidate the graph.
@@ -51,6 +58,7 @@ module waves {
       s' = { ...s,
         slots: s.slots.set(t, revised),
         last: { target: t, request: c, selected: s.candidate, approval: s.approval,
+                evidence: s.evidence, approvedEvidence: s.approvedEvidence, unexpired: s.unexpired,
                 qa: healthy(1, c), eu: healthy(2, c), us: healthy(3, c), preprod: healthy(4, c) }
       }
     }
@@ -58,14 +66,21 @@ module waves {
   action start(t, c) = transition(t, c, false, false)
   action finish(t, c) = transition(t, c, true, false)
   action approve(c) = all {
-    s.up, c == s.candidate, healthy(4, c), s' = { ...s, approval: c }
+    s.up, c == s.candidate, healthy(4, c), slot(5).active != c,
+    s' = { ...s, approval: c, approvedEvidence: s.evidence, unexpired: true }
+  }
+  // The same approval action with a short TTL in the real journal replay.
+  action approveShort(c) = approve(c)
+  action expireApproval = all {
+    s.unexpired, s' = { ...s, unexpired: false }
   }
 
   // A valid report may concern an old deployment. An incorrect target digest
   // or an expired report is retained for diagnostics and cannot open an edge.
   action observe(t, c, matches) = all {
     slot(t).active != 0,
-    s' = { ...s, slots: s.slots.set(t,
+    s' = { ...s, evidence: if (t == 4) s.evidence + 1 else s.evidence,
+           slots: s.slots.set(t,
       { ...slot(t), observed: c, fresh: true, config: matches }) }
   }
   action health(t, c) = observe(t, c, true)
@@ -73,7 +88,7 @@ module waves {
   action expire(t) = s' = { ...s, slots: s.slots.set(t, { ...slot(t), fresh: false }) }
   action supersede = all {
     s.up, s.candidate == 1,
-    s' = { ...s, candidate: 2, approval: 0 }
+    s' = { ...s, candidate: 2, approval: 0, approvedEvidence: 0, unexpired: false }
   }
   // Discarding a superseded intent requires proof of executor and API drain.
   action abandon(t) = all {
@@ -88,7 +103,7 @@ module waves {
     nondet c = Set(1, 2).oneOf()
     any {
       start(t, c), finish(t, c), approve(c), health(t, c), wrongConfig(t, c),
-      expire(t), supersede, abandon(t), crash, recover
+      expire(t), expireApproval, supersede, abandon(t), crash, recover
     }
   }
 
@@ -100,10 +115,28 @@ module waves {
     (s.last.target == 5).implies(s.last.preprod and s.last.approval == s.last.request)
   }
   val current = s.last.request == s.last.selected
-  val safe = ordered and current
+  val exactApproval = (s.last.target == 5).implies(
+    s.last.unexpired and s.last.approvedEvidence == s.last.evidence)
+  val safe = ordered and current and exactApproval
 
   action mutantStep = any { step, transition(4, 1, false, true) }
 
+  // Exercise each missing condition without allowing a skipped predecessor
+  // or absent approval to explain the resulting counterexample.
+  action mutantRefresh = any {
+    approve(1), health(4, 1),
+    all { s.approval == 1, s.unexpired, healthy(4, 1), transition(5, 1, false, true) }
+  }
+  action mutantExpiry = any {
+    approve(1), start(5, 1), expireApproval,
+    all { s.approval == 1, s.approvedEvidence == s.evidence, healthy(4, 1),
+          transition(5, 1, true, true) }
+  }
+
+  run replacedApprovalTest = checkpoint(4).then(approve(1)).then(health(4, 1))
+    .then(transition(5, 1, false, true)).expect(ordered and not(exactApproval))
+  run expiredAtCommitTest = checkpoint(4).then(approve(1)).then(start(5, 1)).then(expireApproval)
+    .then(transition(5, 1, true, true)).expect(ordered and not(exactApproval))
   run missingPeerTest = checkpoint(2).then(transition(4, 1, false, true)).expect(not(ordered))
   run stalePeerTest = checkpoint(3).then(start(4, 1)).then(expire(2))
     .then(transition(4, 1, true, true)).expect(not(ordered))

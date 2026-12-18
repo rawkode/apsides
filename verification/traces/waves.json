@@ -1,4 +1,19 @@
 {
+  "replacedBeforeIntent": [
+    "start 1 1", "finish 1 1", "health 1 1", "start 2 1", "finish 2 1", "health 2 1",
+    "start 3 1", "finish 3 1", "health 3 1", "start 4 1", "finish 4 1", "health 4 1",
+    "approve 1", "health 4 1", "!start 5 1"
+  ],
+  "replacedBeforeActivation": [
+    "start 1 1", "finish 1 1", "health 1 1", "start 2 1", "finish 2 1", "health 2 1",
+    "start 3 1", "finish 3 1", "health 3 1", "start 4 1", "finish 4 1", "health 4 1",
+    "approve 1", "start 5 1", "health 4 1", "!finish 5 1"
+  ],
+  "approvalExpires": [
+    "start 1 1", "finish 1 1", "health 1 1", "start 2 1", "finish 2 1", "health 2 1",
+    "start 3 1", "finish 3 1", "health 3 1", "start 4 1", "finish 4 1", "health 4 1",
+    "approveShort 1", "expireApproval", "!start 5 1", "approveShort 1", "start 5 1", "expireApproval", "!finish 5 1", "approve 1", "finish 5 1"
+  ],
   "interruptedWave": [
     "!start 2 1", "start 1 1", "finish 1 1", "!start 3 1", "health 1 1",
     "start 2 1", "start 3 1", "finish 2 1", "health 2 1",

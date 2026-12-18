@@ -254,6 +254,23 @@ impl Lab {
         })
     }
 
+    // Exercise the production journal clock, including the exact second of
+    // expiry. No caller-controlled clock is exposed by the live API.
+    fn expire_approval(&self) -> Test {
+        let grant = self.state.progress["prod"]
+            .approval
+            .as_ref()
+            .ok_or("no approval")?;
+        let deadline = UNIX_EPOCH + std::time::Duration::from_secs(grant.expires_at.try_into()?);
+        let remaining = deadline
+            .duration_since(SystemTime::now())
+            .unwrap_or_default();
+        assert!(remaining <= std::time::Duration::from_secs(3));
+        std::thread::sleep(remaining);
+        assert!(now()? >= grant.expires_at);
+        Ok(())
+    }
+
     fn step(&mut self, cmd: &str) -> Test {
         let args: Vec<_> = cmd.split_whitespace().collect();
         match args.as_slice() {
@@ -281,7 +298,8 @@ impl Lab {
                 self.health(target(t)?, c.parse()?, args[0] == "health", true)
             }
             ["expire", t] => self.health(target(t)?, self.review.revision, true, false),
-            ["approve", c] => {
+            ["expireApproval"] => self.expire_approval(),
+            ["approve" | "approveShort", c] => {
                 assert_eq!(self.review.revision, c.parse::<u64>()?);
                 let a = Approval {
                     subject: self.review.subject("prod")?,
@@ -290,7 +308,7 @@ impl Lab {
                         &self.state.progress["pre"].health,
                     )]))?,
                     issued_at: now()?,
-                    expires_at: now()? + 120,
+                    expires_at: now()? + if args[0] == "approveShort" { 3 } else { 120 },
                 };
                 self.send(Command::Approve {
                     approval: Box::new(self.operator.sign(PRODUCTION, a)?),
@@ -331,13 +349,25 @@ impl Lab {
 fn replay_quint_waves_against_the_persistent_journal() -> Test {
     let traces: BTreeMap<String, Vec<String>> =
         serde_json::from_str(include_str!("../../../verification/traces/waves.json"))?;
-    assert_eq!(traces.len(), 3);
+    assert_eq!(traces.len(), 6);
     for (name, trace) in traces {
         let mut lab = Lab::new()?;
         for op in trace {
             let before = lab.state.head.clone();
             if let Some(command) = op.strip_prefix('!') {
-                assert!(lab.step(command).is_err(), "{name} accepted {command}");
+                let error = lab
+                    .step(command)
+                    .err()
+                    .ok_or_else(|| format!("{name} accepted {command}"))?;
+                if matches!(
+                    name.as_str(),
+                    "replacedBeforeIntent" | "replacedBeforeActivation" | "approvalExpires"
+                ) {
+                    assert!(
+                        error.to_string().contains("production approval required"),
+                        "{name} rejected {command} for the wrong reason: {error}"
+                    );
+                }
                 let journal = Journal::open(&lab.db, lab.policy.clone())?;
                 assert_eq!(
                     journal.audit()?,

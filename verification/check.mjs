@@ -80,10 +80,17 @@ function verify(cwd, name, checker) {
   const valid = check('step', depth, 0)
   assert(valid.includes('The outcome is: NoError') &&
     valid.includes('Checker reports no error up to computation length ' + depth))
-  const broken = check('mutantStep', faultDepth, 12)
-  assert.match(broken, /state invariant [0-9]+ violated/)
-  const trace = join(broken.match(/^Output directory: (.+)$/m)[1], 'violation.itf.json')
-  assert(JSON.parse(readFileSync(trace)).states.length > 1)
+  const faults = [['mutantStep', faultDepth]]
+  if (name === 'waves') faults.push(['mutantRefresh', 3], ['mutantExpiry', 4])
+  for (const [mutation, limit] of faults) {
+    const broken = check(mutation, limit, 12)
+    assert.match(broken, /state invariant [0-9]+ violated/)
+    const trace = join(broken.match(/^Output directory: (.+)$/m)[1], 'violation.itf.json')
+    const states = JSON.parse(readFileSync(trace)).states
+    assert(states.length > 1)
+    if (mutation !== 'mutantStep') assert.equal(states.length, limit + 1)
+    console.log(`${name} caught ${mutation} at depth ${states.length - 1}.`)
+  }
   console.log(`${name} passed depth ${depth}. Detected guard mutation by depth ${faultDepth}.`)
 }
 
