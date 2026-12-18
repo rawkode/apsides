@@ -9,6 +9,10 @@ The implementation follows the [specification](docs/reference/SPEC.md).
 [current status](docs/reference/STATUS.md) before relying on a build or test
 result.
 
+The [environment-first GitOps roadmap](docs/ROADMAP.md) proposes how to
+compile and deploy one application across clusters with different routing
+and scaling settings. It includes the tests required before rollout.
+
 ## Authoring
 
 The [TSX example](examples/web-application/program.tsx) composes a reusable

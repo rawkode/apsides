@@ -18,6 +18,7 @@ const pages = [
 ];
 
 const references = [
+  ["ROADMAP.md", "roadmap.md", "Environment-first GitOps roadmap"],
   ["reference/ACCEPTANCE.md", "reference/acceptance.md", "Acceptance suite"],
   ["reference/ARTIFACT-RESOLUTION.md", "reference/artifact-resolution.md", "Optional OCI release retrieval"],
   ["reference/AUDIT.md", "reference/audit.md", "Transition audit history"],

@@ -28,6 +28,7 @@ export default defineConfig({
             { label: "Overview", slug: "index" },
             { label: "Getting started", slug: "getting-started" },
             { label: "Implementation status", slug: "reference/status" },
+            { label: "Proposed roadmap", slug: "roadmap" },
           ],
         },
         {
