@@ -67,6 +67,10 @@ pub(super) fn fence(lane: &Lane) -> Result<()> {
         Fence::execute_live,
     )
 }
+pub(super) fn proposal(store: &Store) -> Result<()> {
+    let policy = document(&store.policy, "delivery policy")?;
+    report::emit(&waves::Journal::open(&store.database, policy)?.proposal()?)
+}
 pub(super) fn audit(store: &Store) -> Result<()> {
     let policy = document(&store.policy, "delivery policy")?;
     let mut book = waves::Journal::open(&store.database, policy)?;

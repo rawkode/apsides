@@ -160,12 +160,19 @@ impl Lab {
     }
 
     fn send(&mut self, cmd: Command) -> Test {
+        let intended = digest(&cmd)?;
+        let parent = self.state.head.clone();
         self.state = self
             .journal
             .as_mut()
             .ok_or("process offline")?
             .execute_live(cmd)?;
         assert!(!self.state.anchored);
+        let proposal = self.journal.as_ref().ok_or("offline")?.proposal()?;
+        assert_eq!(proposal.parent, parent);
+        assert_eq!(proposal.head, self.state.head);
+        assert_eq!(proposal.command_digest, intended);
+        assert!(proposal.accepted_at <= now()?);
         self.anchor(&self.state.head)
     }
 

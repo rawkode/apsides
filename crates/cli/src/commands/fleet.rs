@@ -76,6 +76,7 @@ pub fn command(action: &Action) -> Result<()> {
         Action::Waves(lane) => journal::waves(lane),
         Action::Fence(lane) => journal::fence(lane),
         Action::AuditWaves(store) => journal::audit(store),
+        Action::ProposeCheckpoint(store) => journal::proposal(store),
         Action::Inspect { object } => report::emit(&discovery::inspect(object)?),
         Action::Capture {
             reader,

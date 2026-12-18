@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
 };
-pub use storage::Journal;
+pub use storage::{Journal, Proposal};
 
 pub const REVIEW: &str = "apsides.dev/delivery-review/v1";
 pub const PRODUCTION: &str = "apsides.dev/production-approval/v1";

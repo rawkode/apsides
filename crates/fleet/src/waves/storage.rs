@@ -32,6 +32,17 @@ struct Record {
     book: Book,
 }
 
+/// Replay result for a separate compare-and-swap witness. This is not
+/// permission to deploy and carries no signing key or checkpoint.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proposal {
+    pub parent: Head,
+    pub head: Head,
+    pub command_digest: String,
+    pub accepted_at: i64,
+}
+
 pub struct Journal {
     db: Connection,
     policy: Policy,
@@ -314,6 +325,27 @@ impl Journal {
         result
     }
 
+    /// Recompute the audit head for a witness *before* it signs a checkpoint.
+    /// Compare this parent, command digest, and time to independently retained
+    /// state and the intended command, even for the first transaction.
+    ///
+    /// # Errors
+    /// Rejects divergent replay, future records and a racing change of head.
+    pub fn proposal(&self) -> Result<Proposal> {
+        let verified = self.audit()?;
+        let (record, head) = read(&self.db, &self.policy)?;
+        require(
+            verified == head && record.book.clock <= clock()?,
+            "unverified delivery head",
+        )?;
+        Ok(Proposal {
+            parent: record.parent,
+            head,
+            command_digest: digest(&record.command)?,
+            accepted_at: record.book.clock,
+        })
+    }
+
     /// Validate retained history and reproduce every previously authorized
     /// transition. A witness must also compare the resulting head independently.
     ///
@@ -347,7 +379,16 @@ impl Journal {
                     && r.policy_digest == digest(&self.policy)?,
                 "delivery audit chain broken",
             )?;
-            if seq > 0 {
+            if seq == 0 {
+                require(
+                    matches!(r.command, Command::Status),
+                    "invalid delivery genesis",
+                )?;
+            } else {
+                require(
+                    !matches!(r.command, Command::Status | Command::Preview { .. }),
+                    "non-mutating delivery record",
+                )?;
                 book.apply(&self.policy, &r.command, r.book.clock, &previous.checksum)?;
             }
             require(

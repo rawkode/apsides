@@ -18,6 +18,8 @@ pub enum Action {
     Waves(Lane),
     /// Replay the retained promotion audit chain and compare the witnessed head.
     AuditWaves(Store),
+    /// Replay a proposed head for independent witnessing. Never grants authority.
+    ProposeCheckpoint(Store),
     /// Display an untrusted candidate profile pin for independent enrollment review.
     Inspect {
         /// A `ConfigMap` JSON document, e.g. from kubectl get ... -o json.
