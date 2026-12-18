@@ -104,13 +104,23 @@ impl Resolved {
         // into an unverified rollout input on the next restart.
         require(
             pod.as_object().is_some_and(|p| {
-                p.keys()
-                    .all(|k| matches!(k.as_str(), "containers" | "automountServiceAccountToken"))
+                p.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "containers" | "automountServiceAccountToken" | "securityContext"
+                    )
+                })
             }) && container.as_object().is_some_and(|p| {
                 p.keys().all(|k| {
                     matches!(
                         k.as_str(),
-                        "name" | "image" | "env" | "ports" | "resources" | "imagePullPolicy"
+                        "name"
+                            | "image"
+                            | "env"
+                            | "ports"
+                            | "resources"
+                            | "imagePullPolicy"
+                            | "securityContext"
                     )
                 })
             }) && container["env"]
@@ -140,6 +150,27 @@ impl Resolved {
                 && ports[0]["targetPort"] == container["ports"][0]["containerPort"]
                 && ports[0].get("protocol").is_none_or(|p| p == "TCP"),
             "service or routing request differs from target",
+        )?;
+        require(
+            pod["securityContext"]["runAsNonRoot"] == true
+                && pod["securityContext"]["seccompProfile"] == json!({"type":"RuntimeDefault"})
+                && pod["securityContext"].as_object().is_some_and(|fields| {
+                    fields.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "runAsUser" | "runAsGroup" | "runAsNonRoot" | "seccompProfile"
+                        )
+                    })
+                })
+                && ["runAsUser", "runAsGroup"].iter().all(|k| {
+                    pod["securityContext"]
+                        .get(k)
+                        .is_none_or(|v| v.as_u64().is_some_and(|n| n > 0))
+                })
+                && container["securityContext"]
+                    == json!({"allowPrivilegeEscalation":false, "capabilities":{"drop":["ALL"]}})
+                && container["ports"][0].get("hostPort").is_none(),
+            "restricted pod security settings required",
         )?;
         require(
             spec["replicas"] == t.replicas

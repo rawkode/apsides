@@ -619,3 +619,26 @@ throws(() => constrained.manage(new ConfigMap({ metadata: { name: "two", namespa
   handler("summarize", derived.id, [derived.id], []);
   equal(value.toIR().handlers.length, 3, "a rejected handler leaves no trace; the acyclic chain is kept");
 }
+
+const hardenedPod = (pod: unknown, container: unknown) => new Deployment({
+  metadata: { name: "api", namespace: "workload" },
+  spec: {
+    selector: { matchLabels: { app: "api" } },
+    template: {
+      metadata: { labels: { app: "api" } },
+      spec: {
+        securityContext: pod,
+        automountServiceAccountToken: false,
+        containers: [{ name: "api", image: "example.test/api", securityContext: container }],
+      },
+    },
+  },
+} as never);
+const nonRoot = { runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, seccompProfile: { type: "RuntimeDefault" } };
+const noEscalation = { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } };
+hardenedPod(nonRoot, noEscalation);
+throws(() => hardenedPod({ ...nonRoot, runAsUser: 0 }, noEscalation), "runAsUser");
+throws(() => hardenedPod({ ...nonRoot, runAsNonRoot: false }, noEscalation), "non-root");
+throws(() => hardenedPod({ ...nonRoot, seccompProfile: { type: "Unconfined" } }, noEscalation), "RuntimeDefault");
+throws(() => hardenedPod(nonRoot, { ...noEscalation, allowPrivilegeEscalation: true }), "no escalation");
+throws(() => hardenedPod(nonRoot, { ...noEscalation, capabilities: { drop: ["ALL"], add: ["SYS_ADMIN"] } }), "add");

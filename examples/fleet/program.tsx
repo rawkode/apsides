@@ -25,9 +25,19 @@ const Shop = () => {
             metadata: { labels },
             spec: {
               automountServiceAccountToken: false,
+              securityContext: {
+                runAsNonRoot: true,
+                runAsUser: 101,
+                runAsGroup: 101,
+                seccompProfile: { type: "RuntimeDefault" },
+              },
               containers: [{
                 name: target.application,
                 image: target.image,
+                securityContext: {
+                  allowPrivilegeEscalation: false,
+                  capabilities: { drop: ["ALL"] },
+                },
                 ports: [{ containerPort: 8080 }],
                 env: [{ name: "PUBLIC_URL", value: "https://" + target.hostname }],
                 resources: {

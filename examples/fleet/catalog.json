@@ -6,7 +6,7 @@
     "application": {
       "repository": "example/shop",
       "path": "shop",
-      "lockDigest": "sha256:8960f5d4485131fe07b833075d5c77a4539a37a49cdec8f95c3ef89efb7c6556",
+      "lockDigest": "sha256:4274743532fedf48a3bb0fbbe8232874b08147ab44c8c16e7313d4c46826e30b",
       "revision": "1111111111111111111111111111111111111111"
     }
   },

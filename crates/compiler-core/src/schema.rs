@@ -77,7 +77,9 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
             "containers",
             "securityContext",
         ]),
-        "/spec/template/spec/securityContext" => Some(&["runAsNonRoot"]),
+        "/spec/template/spec/securityContext" => {
+            Some(&["runAsNonRoot", "runAsUser", "runAsGroup", "seccompProfile"])
+        }
         "/spec/template/spec/containers/*" => Some(&[
             "name",
             "image",
@@ -106,6 +108,7 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
             "runAsNonRoot",
             "allowPrivilegeEscalation",
             "readOnlyRootFilesystem",
+            "capabilities",
         ]),
         _ => None,
     }
@@ -296,6 +299,9 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
         }
         if let Some(security) = container.get("securityContext").and_then(Value::as_object) {
             for (key, value) in security {
+                if key == "capabilities" && *value == serde_json::json!({"drop":["ALL"]}) {
+                    continue;
+                }
                 if value != &Value::Bool(key != "allowPrivilegeEscalation") {
                     return Err(invalid(
                         source,
@@ -303,6 +309,25 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
                     ));
                 }
             }
+        }
+    }
+    if let Some(policy) = value.pointer("/spec/template/spec/securityContext") {
+        for key in ["runAsUser", "runAsGroup"] {
+            if policy.get(key).is_some_and(|v| {
+                v.as_i64()
+                    .is_none_or(|id| !(1..=2_147_483_647).contains(&id))
+            }) {
+                return Err(invalid(
+                    source,
+                    "only positive non-root user and group IDs are supported",
+                ));
+            }
+        }
+        if policy
+            .get("seccompProfile")
+            .is_some_and(|profile| *profile != serde_json::json!({"type":"RuntimeDefault"}))
+        {
+            return Err(invalid(source, "only RuntimeDefault seccomp is supported"));
         }
     }
     if value
@@ -346,4 +371,45 @@ fn deployment_env_contract(value: &Value, source: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deployment_contract;
+    use serde_json::json;
+
+    #[test]
+    fn restrictive_security_fields_do_not_enable_other_security_values() -> crate::Result<()> {
+        let mut d = json!({"spec":{"selector":{"matchLabels":{"app":"x"}},"template":{
+            "metadata":{"labels":{"app":"x"}},"spec":{
+            "securityContext":{"runAsUser":101,"runAsGroup":101,"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}},
+            "containers":[{"name":"app","image":"repo/image","securityContext":{"capabilities":{"drop":["ALL"]},"allowPrivilegeEscalation":false}}]
+        }}}});
+        deployment_contract(&d, "test")?;
+        for (path, bad) in [
+            ("/spec/template/spec/securityContext/runAsUser", json!(0)),
+            ("/spec/template/spec/securityContext/runAsGroup", json!(-1)),
+            (
+                "/spec/template/spec/securityContext/seccompProfile",
+                json!({"type":"Unconfined"}),
+            ),
+            (
+                "/spec/template/spec/containers/0/securityContext/capabilities",
+                json!({"drop":["ALL"],"add":["SYS_ADMIN"]}),
+            ),
+            (
+                "/spec/template/spec/containers/0/securityContext/allowPrivilegeEscalation",
+                json!(true),
+            ),
+        ] {
+            let field = d
+                .pointer_mut(path)
+                .ok_or_else(|| crate::Error::Invalid("missing test field".into()))?;
+            let previous = std::mem::replace(field, bad);
+            assert!(deployment_contract(&d, "test").is_err(), "{path}");
+            *d.pointer_mut(path)
+                .ok_or_else(|| crate::Error::Invalid("missing test field".into()))? = previous;
+        }
+        Ok(())
+    }
 }

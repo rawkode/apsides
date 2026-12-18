@@ -114,6 +114,10 @@ export interface ServiceDefinition {
 export interface ContainerDefinition {
   readonly name: string;
   readonly image: string;
+  readonly securityContext?: {
+    readonly allowPrivilegeEscalation: false;
+    readonly capabilities: { readonly drop: readonly ["ALL"] };
+  };
   readonly imagePullPolicy?: "Always" | "IfNotPresent" | "Never";
   readonly ports?: readonly {
     readonly name?: string;
@@ -150,6 +154,12 @@ export interface DeploymentDefinition {
       readonly spec: {
         readonly serviceAccountName?: string;
         readonly automountServiceAccountToken?: boolean;
+        readonly securityContext?: {
+          readonly runAsNonRoot: true;
+          readonly runAsUser?: number;
+          readonly runAsGroup?: number;
+          readonly seccompProfile: { readonly type: "RuntimeDefault" };
+        };
         readonly containers: readonly ContainerDefinition[];
       };
     };
@@ -1054,7 +1064,7 @@ const validateDeploymentSpec = (value: unknown): DeploymentDefinition["spec"] =>
     throw new Error("apsides.dev/revision is reserved for the rollout primitive");
   }
   const podSpec = record(template.spec, "Deployment.spec.template.spec");
-  exact(podSpec, ["serviceAccountName", "automountServiceAccountToken", "containers"], "Deployment.spec.template.spec");
+  exact(podSpec, ["serviceAccountName", "automountServiceAccountToken", "containers", "securityContext"], "Deployment.spec.template.spec");
   const automount = optionalBoolean(podSpec.automountServiceAccountToken, "Deployment.spec.template.spec.automountServiceAccountToken");
   const containers = array(podSpec.containers, "Deployment containers").map(validateContainer);
   const names = new Set<string>();
@@ -1079,16 +1089,45 @@ const validateDeploymentSpec = (value: unknown): DeploymentDefinition["spec"] =>
       spec: {
         ...(podSpec.serviceAccountName === undefined ? {} : { serviceAccountName: text(podSpec.serviceAccountName, "Deployment.spec.template.spec.serviceAccountName") }),
         ...(automount === undefined ? {} : { automountServiceAccountToken: automount }),
+        ...(podSpec.securityContext === undefined ? {} : { securityContext: podSecurity(podSpec.securityContext) }),
         containers,
       },
     },
   });
 };
 
+const podSecurity = (value: unknown) => {
+  const policy = record(value, "pod securityContext");
+  exact(policy, ["runAsNonRoot", "runAsUser", "runAsGroup", "seccompProfile"], "pod securityContext");
+  const seccomp = record(policy.seccompProfile, "seccompProfile");
+  exact(seccomp, ["type"], "seccompProfile");
+  if (policy.runAsNonRoot !== true || seccomp.type !== "RuntimeDefault") {
+    throw new Error("pod securityContext requires non-root and RuntimeDefault seccomp");
+  }
+  return {
+    runAsNonRoot: true,
+    ...(policy.runAsUser === undefined ? {} : { runAsUser: boundedInteger(policy.runAsUser, 1, 2_147_483_647, "runAsUser") }),
+    ...(policy.runAsGroup === undefined ? {} : { runAsGroup: boundedInteger(policy.runAsGroup, 1, 2_147_483_647, "runAsGroup") }),
+    seccompProfile: { type: "RuntimeDefault" },
+  } as const;
+};
+
+const containerSecurity = (value: unknown) => {
+  const policy = record(value, "container securityContext");
+  exact(policy, ["allowPrivilegeEscalation", "capabilities"], "container securityContext");
+  const caps = record(policy.capabilities, "capabilities");
+  exact(caps, ["drop"], "capabilities");
+  const drop = array(caps.drop, "capabilities.drop");
+  if (policy.allowPrivilegeEscalation !== false || drop.length !== 1 || drop[0] !== "ALL") {
+    throw new Error("container securityContext requires no escalation and dropping ALL capabilities");
+  }
+  return { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } } as const;
+};
+
 const validateContainer = (value: unknown, index: number): ContainerDefinition => {
   const context = `Deployment containers[${index}]`;
   const container = record(value, context);
-  exact(container, ["name", "image", "imagePullPolicy", "ports", "env", "envFrom", "resources"], context);
+  exact(container, ["name", "image", "imagePullPolicy", "ports", "env", "envFrom", "resources", "securityContext"], context);
   const ports = container.ports === undefined ? undefined : array(container.ports, `${context}.ports`).map((entry, portIndex) => {
     const item = record(entry, `${context}.ports[${portIndex}]`);
     exact(item, ["name", "containerPort", "protocol"], `${context}.ports[${portIndex}]`);
@@ -1153,6 +1192,7 @@ const validateContainer = (value: unknown, index: number): ContainerDefinition =
   return freeze({
     name: text(container.name, `${context}.name`),
     image: text(container.image, `${context}.image`),
+    ...(container.securityContext === undefined ? {} : { securityContext: containerSecurity(container.securityContext) }),
     ...(container.imagePullPolicy === undefined ? {} : { imagePullPolicy: enumValue(container.imagePullPolicy, ["Always", "IfNotPresent", "Never"] as const, `${context}.imagePullPolicy`) }),
     ...(ports === undefined ? {} : { ports }),
     ...(env === undefined ? {} : { env }),
