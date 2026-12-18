@@ -132,7 +132,7 @@ class Platform:
         check(resource, obj, uids.get(resource.kind))
         return obj["metadata"]
 
-    def ensure(self, resource, uids):
+    def ensure(self, resource, uids, before_create):
         if resource.kind in uids:
             meta = self.observe(resource, uids)
             require(meta and not meta.get("deletionTimestamp"), "lost " + resource.kind)
@@ -142,6 +142,7 @@ class Platform:
             meta = self.observe(ns, uids)
             require(meta and not meta.get("deletionTimestamp"), "lost namespace")
         # No GET-and-adopt path, even after a lost POST response.
+        before_create()
         obj = self.call(resource.collection, "POST", resource.body, resource.user)
         uid = obj["metadata"]["uid"]
         check(resource, obj, uid)
@@ -155,7 +156,7 @@ class Platform:
             if resource.kind == "Namespace" and not meta:
                 return {}
             snapshot[resource.kind] = meta
-            if resource.user == "router":
+            if resource.user == "router" or resource.kind == "NetworkPolicy":
                 self.no_extra(resource.collection, uids.get(resource.kind))
         self.no_extra(NS + "/" + ns + "/persistentvolumeclaims", None)
         return snapshot
@@ -164,7 +165,7 @@ class Platform:
         response = self.call(collection + "?limit=2")
         require(not response["metadata"].get("continue") and all(
             obj["metadata"]["uid"] == permitted for obj in response["items"]),
-            "foreign claim or route")
+            "foreign claim, route or network policy")
 
     def delete(self, resource, meta):
         opts = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {

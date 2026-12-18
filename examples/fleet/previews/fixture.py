@@ -111,7 +111,7 @@ def bootstrap(api, names):
     roles(api, "observer", [rule("", "persistentvolumeclaims", "list"),
                             rule("", "resourcequotas", "get", ["budget"]),
                             rule("", "configmaps", "get", ["apsides-environment"]),
-                            rule(NETWORK, "networkpolicies", "get", ["isolate"]),
+                            rule(NETWORK, "networkpolicies", "get list"),
                             *(rule(g, r, "get list") for g, r in ROUTES)])
     roles(api, "provision", [rule("", "resourcequotas", "create"),
                              rule(NETWORK, "networkpolicies", "create")])
@@ -121,6 +121,15 @@ def bootstrap(api, names):
     # Namespace creation cannot be restricted by resourceNames. Require admission too.
     key = "preview-bootstrap"
     routing_policy(api)
+    admission(api, "preview-isolate", "request.userInfo.username == 'provision'", NETWORK, "networkpolicies",
+        "object.metadata.name == 'isolate' && object.spec.policyTypes == ['Ingress', 'Egress']"
+        " && !has(object.spec.egress) && !has(object.spec.podSelector.matchLabels)"
+        " && !has(object.spec.podSelector.matchExpressions) && size(object.spec.ingress) == 1"
+        " && size(object.spec.ingress[0].ports) == 1 && object.spec.ingress[0].ports[0].port == 8080"
+        " && !has(object.spec.ingress[0].ports[0].endPort) && object.spec.ingress[0].ports[0].protocol == 'TCP'"
+        " && size(object.spec.ingress[0].from) == 1"
+        " && object.spec.ingress[0].from[0].namespaceSelector.matchLabels['kubernetes.io/metadata.name']"
+        " == 'preview-gateway'")
     admission(api, key, "request.userInfo.username == 'provision'", "", "namespaces",
         "object.metadata.name in " + json.dumps(sorted(names)) +
         " && object.metadata.labels['apsides.dev/preview'] == object.metadata.name"

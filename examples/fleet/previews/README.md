@@ -23,9 +23,9 @@ admission controls and uses minimal storage schemas for Certificate and DNSEndpo
 
 | Exercise | Required result |
 |---|---|
-| Two live enrollments | Rust resolves and compiles PRs 142 and 143 using actual namespace and projection UIDs. Each compiled host matches its own Ingress. |
-| Privilege separation | A PR author cannot create namespaces. A router cannot claim a peer's hostname via Ingress, Certificate or DNSEndpoint. Cleanup cannot delete a peer's route or namespace. |
-| 12 simultaneous PRs, four slots | Exactly four distinct hosts and namespace UIDs. Duplicate retries preserve identity. A terminating namespace still consumes capacity. |
+| Two live enrollments | Rust resolves and compiles PRs 142 and 143 using actual namespace and projection UIDs. Each compiled host matches its own Ingress. Restricted Pod admission accepts the compiled template in server dry-run and rejects a variant allowing privilege escalation. |
+| Privilege separation | A PR author cannot create namespaces. A router cannot claim a peer's hostname via Ingress, Certificate or DNSEndpoint. Cleanup cannot delete a peer's route or namespace. Admission denies additional NetworkPolicies from the provisioner. An independently injected policy blocks enrollment. |
+| 12 simultaneous PRs, four slots | Exactly four distinct hosts and namespace UIDs. The API denies a PVC dry run after a simulated quota status update. Duplicate retries preserve identity. A terminating namespace still consumes capacity. |
 | [A8](../../../docs/ROADMAP.md) | List 101 PRs across two pages during a close. Keep the omitted open PR and unrelated PVC. Hold on a missing direct read or cycling cursor. |
 | Recovery | Reject stale approvals after reopen, recheck after each delete, retain writer uncertainty, refuse a lost create response, same-name replacements, foreign PVCs and stale namespace UID or resourceVersion. |
 
@@ -44,7 +44,9 @@ admission controls and uses minimal storage schemas for Certificate and DNSEndpo
    pages. Recheck known active slots even when missing from every page. The issuer
    must authenticate both repositories, advance the version on each change and
    assign a new lifecycle on every reopen, including a missed close with the same
-   head. A fork, ambiguous identity or failed read must hold work.
+   head. A bad listing stops the scan. A fork, ambiguous identity or failed
+   direct read holds only that PR. Inspect each returned `hold` and alert the
+   platform owner even when unrelated targets succeeded.
 3. An independent reviewer supplies a `Grant` for one exact observation and a
    digest-pinned shop image. Maximum lifetime is one hour with a fixed expiry per
    lifecycle. The adapter derives the namespace and hostname from the same identity

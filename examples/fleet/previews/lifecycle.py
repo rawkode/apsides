@@ -46,7 +46,10 @@ class Retirement:
 
 def direct(source, number):
     require(positive(number), "invalid PR number")
-    pull = source.get(number)
+    try:
+        pull = source.get(number)
+    except OSError:
+        raise Hold("PR authority unavailable") from None
     require(isinstance(pull, Pull) and positive(pull.number) and pull.number == number
             and positive(pull.lifecycle) and positive(pull.version) and type(pull.open) is bool
             and pull.repository == REPO and pull.head_repository == REPO
@@ -117,19 +120,21 @@ class Previews:
         numbers = inventory(self.source)
         with self._connect() as db:
             numbers.update(row[0] for row in db.execute("SELECT pr FROM slots WHERE phase!='retired'"))
-        snapshot = {n: direct(self.source, n) for n in sorted(numbers)}
-        return {n: self.reconcile(n, grants.get(n), approvals, pull) for n, pull in snapshot.items()}
+        results = {}
+        for number in sorted(numbers):
+            try:
+                results[number] = self.reconcile(number, grants.get(number), approvals)
+            except Hold as error:
+                results[number] = {"target": None, "retirements": [], "hold": str(error)}
+        return results
 
-    def reconcile(self, number, grant=None, approvals=(), expected=None):
+    def reconcile(self, number, grant=None, approvals=()):
         require(positive(number), "invalid PR number")
         # Separate local processes share a PR lock and a transactional host registry.
         with (self.directory / f"pr-{number}.lock").open("a") as lock, self._connect() as db:
             fcntl.flock(lock, fcntl.LOCK_EX)
             pull = direct(self.source, number)
-            if expected:
-                record(db, expected)
             record(db, pull)
-            require(expected is None or pull == expected, "changed PR since listing")
             target, retirements, active = None, [], pull.open
             rows = db.execute("SELECT preview,uids,phase FROM slots WHERE pr=? ORDER BY cycle",
                               (number,)).fetchall()
@@ -190,8 +195,7 @@ class Previews:
                            (*key, hostname(ns), json.dumps(preview)))
                 uids = {}
         for resource in resources(ns):
-            self._guard(db, pull, grant.expires_at)
-            self.platform.ensure(resource, uids)
+            self.platform.ensure(resource, uids, lambda: self._guard(db, pull, grant.expires_at))
             with db:
                 db.execute("UPDATE slots SET uids=? WHERE pr=? AND cycle=?", (json.dumps(uids), *key))
         live = self.platform.inspect(ns, uids)

@@ -52,7 +52,7 @@ class Source:
 class PreviewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        names = {name(n, 1) for n in range(142, 175)} | {name(n, 2) for n in (144, 145)}
+        names = {name(n, 1) for n in range(142, 176)} | {name(n, 2) for n in (144, 145)}
         server = control_plane(identities(names))
         cls.api = server.__enter__()
         cls.addClassCleanup(server.__exit__, None, None, None)
@@ -105,6 +105,9 @@ class PreviewTests(unittest.TestCase):
             ns = binding["namespace"]
             review = demo.run(aps, "compile", "--plan", self.root / "plan.json", "--target", target,
                               "--source", FLEET / "program.tsx", "--output", self.root / target)
+            ir = json.loads((self.root / target / "artifact/ir.json").read_bytes())
+            deployment, = (r["desired"] for r in ir["resources"] if r["kind"] == "Deployment")
+            self.dry_run_pod(ns, deployment["spec"]["template"])
             self.assertEqual(review["route"]["hostname"], hostname(ns))
             route = resources(ns)[-2]
             self.assertEqual(self.api.request(route.path)["spec"]["rules"][0]["host"], hostname(ns))
@@ -120,6 +123,20 @@ class PreviewTests(unittest.TestCase):
             self.api.request(route.collection, "POST", route.body, user="router:" + other, expect=(403,))
             self.api.request(NS + "/default", "DELETE", user="retire:" + ns, expect=(403,))
             self.api.request(NS, "POST", resources(ns)[0].body, user="author", expect=(403,))
+
+    def dry_run_pod(self, ns, template):
+        # No service account or quota controllers run on the isolated API.
+        self.api.request(NS + "/" + ns + "/serviceaccounts", "POST", {
+            "apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "default"}})
+        self.set_empty_usage(ns)
+        path = NS + "/" + ns + "/pods?dryRun=All"
+        body = {"apiVersion": "v1", "kind": "Pod", **template}
+        body["metadata"]["name"] = "shop"
+        self.api.request(path, "POST", body, expect=(201,))
+        body["spec"]["containers"][0]["securityContext"]["allowPrivilegeEscalation"] = True
+        rejected = self.api.request(path, "POST", body, expect=(403,))
+        self.assertIn("violates PodSecurity", rejected["message"])
+        self.api.request(NS + "/" + ns + "/pods/shop", expect=(404,))
 
     def test_pagination_missed_close_and_reopen(self):
         old = self.provision(144)
@@ -152,10 +169,9 @@ class PreviewTests(unittest.TestCase):
                         replace(approval, expires_at=self.now)):
             with self.assertRaises(Hold):
                 self.service.reconcile(144, approvals=[failure])
-        missing = self.source.pulls.pop(145)
-        with self.assertRaises(Hold):
-            self.service.scan({}, [approval])
-        self.source.pulls[145] = missing
+        missing = self.source.pulls.pop(144)
+        self.assertIn("hold", self.service.scan({}, [approval])[144])
+        self.source.pulls[144] = missing
         self.source.page = lambda cursor: ([], "repeated")
         with self.assertRaisesRegex(Hold, "incomplete"):
             self.service.scan({}, [approval])
@@ -438,6 +454,64 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(proposal["status"], "retired")
         self.assertFalse(self.service.reconcile(158)["retirements"])
         self.api.request(NS + "/" + name(158, 1), expect=(404,))
+
+    def set_empty_usage(self, ns):
+        quota = resources(ns)[1].path
+        # No quota controller in this fixture. Supply its initial empty usage sample.
+        budget = self.api.request(quota)
+        hard = budget["spec"]["hard"]
+        budget["status"] = {"hard": hard, "used": {key: "0" for key in hard}}
+        self.api.request(quota + "/status", "PUT", budget)
+
+    def test_storage_quota_admission(self):
+        ns = self.provision(159)["namespace"]
+        self.set_empty_usage(ns)
+        for _ in range(50):
+            result = self.api.request(NS + "/" + ns + "/persistentvolumeclaims?dryRun=All", "POST", {
+                "kind": "PersistentVolumeClaim", "apiVersion": "v1", "metadata": {"name": "extra"},
+                "spec": {"accessModes": ["ReadWriteOnce"], "resources": {
+                    "requests": {"storage": "1Gi"}}}}, expect=(403, 201))
+            if "exceeded quota: budget" in result.get("message", ""):
+                self.assertIn("persistentvolumeclaims", result["message"])
+                return
+            time.sleep(.1)
+        self.fail("storage quota admission did not enforce the zero-claim budget")
+
+    def test_deadline_crosses_namespace_read(self):
+        ns = name(173, 1)
+
+        def delay(path, method, result):
+            if method == "GET" and path == NS + "/" + ns:
+                self.now += 1800
+
+        self.gateway.after = delay
+        with self.assertRaisesRegex(Hold, "expired"):
+            self.provision(173)
+        self.api.request(resources(ns)[1].path, expect=(404,))
+
+    def test_untrusted_peer_does_not_block_missed_close(self):
+        ns = self.provision(174)["namespace"]
+        self.source.listed.clear()
+        self.source.add(10)
+        self.source.change(10, head_repository="other/fork")
+        self.source.change(174, open=False)
+        results = self.service.scan({})
+        self.assertIn("untrusted", results[10]["hold"])
+        proposal, = results[174]["retirements"]
+        current = self.restart().scan({}, [self.approve(proposal)])
+        self.assertEqual(current[174]["retirements"][0]["status"], "terminating")
+        self.api.request(resources(ns)[-1].path, expect=(404,))
+
+    def test_additive_network_policy(self):
+        ns = self.provision(175)["namespace"]
+        policy = resources(ns)[2]
+        extra = {**policy.body, "metadata": {"name": "open"},
+                 "spec": {"podSelector": {}, "policyTypes": ["Ingress"], "ingress": [{}]}}
+        denied = self.api.request(policy.collection, "POST", extra, user="provision", expect=(403, 422))
+        self.assertIn("preview-isolate", denied["message"])
+        self.api.request(policy.collection, "POST", extra)
+        with self.assertRaisesRegex(Hold, "network policy"):
+            self.service.reconcile(175, self.grant(self.source.get(175)))
 
 
 if __name__ == "__main__":
