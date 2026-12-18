@@ -34,7 +34,7 @@ impl Projection {
         platform: &Platform,
         id: &str,
         signed: &Signed<Snapshot>,
-        signer: &Signer,
+        publisher: &Signer,
         now: i64,
     ) -> Result<Signed<Self>> {
         platform.validate(now)?;
@@ -45,7 +45,7 @@ impl Projection {
             .ok_or(Error::Invalid("missing cluster enrollment"))?;
         Snapshot::verified(signed, &binding.cluster_binding, cluster, now)?;
         require(
-            binding.publisher_key == signer.public_key(),
+            binding.publisher_key == publisher.public_key(),
             "untrusted projection publisher",
         )?;
         let expires_at = signed
@@ -54,7 +54,7 @@ impl Projection {
             .saturating_add(TTL_SECONDS)
             .min(binding.valid_until.unwrap_or(i64::MAX));
         require(now < expires_at, "expired source capture")?;
-        signer.sign(
+        publisher.sign(
             PROJECTION_PURPOSE,
             Self {
                 binding,

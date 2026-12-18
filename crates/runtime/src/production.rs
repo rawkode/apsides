@@ -815,6 +815,43 @@ impl ProductionController {
         }
     }
 
+    /// Verify the approved, fixed-name projection without using the watch cache.
+    /// The independent platform fence must also cover the in-flight request.
+    async fn check_environment(&self) -> Result<(), RuntimeError> {
+        use fleet::{profile::PROFILE_NAME, projection::Projection, target::guard};
+        use k8s_openapi::api::core::v1::ConfigMap;
+        let hold = || RuntimeError::Kubernetes("environment-projection-invalid".into());
+        let Some(binding) = guard(&self.plan.ir).map_err(|_| hold())? else {
+            return Ok(());
+        };
+        let object =
+            kube::Api::<ConfigMap>::namespaced(self.kube.client.clone(), &binding.namespace)
+                .get(PROFILE_NAME)
+                .await
+                .map_err(|_| hold())?;
+        if object.metadata.deletion_timestamp.is_some()
+            || object.metadata.namespace.as_ref() != Some(&binding.namespace)
+            || object.metadata.name.as_deref() != Some(PROFILE_NAME)
+            || object.binary_data.is_some()
+        {
+            return Err(hold());
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| hold())?
+            .as_secs()
+            .try_into()
+            .map_err(|_| hold())?;
+        Projection::verify(
+            &binding,
+            object.metadata.uid.as_deref().ok_or_else(hold)?,
+            object.data.as_ref().ok_or_else(hold)?,
+            now,
+        )
+        .map_err(|_| hold())?;
+        Ok(())
+    }
+
     async fn active_cycle(&self) -> Result<Vec<RuntimeCondition>, CycleControl> {
         let verified = self.authority.verify(&self.plan).await.map_err(|error| {
             if matches!(error, platform::Error::Inactive) {
@@ -823,6 +860,9 @@ impl ProductionController {
                 CycleControl::Retry("authority-verification-failed")
             }
         })?;
+        self.check_environment()
+            .await
+            .map_err(|_| CycleControl::Retry("environment-projection-invalid"))?;
         let mut previous = self
             .authority
             .read_inventory()
@@ -1343,6 +1383,7 @@ async fn apply_absent_claimed(
     }
     let current = controller.authority.verify(&controller.plan).await?;
     ensure_same_claim(approved, approved_claim(&current, resource)?)?;
+    controller.check_environment().await?;
     let created = api
         .patch(
             &resource.name,
@@ -1444,6 +1485,7 @@ async fn apply_existing_claimed(
     }
     let current = controller.authority.verify(&controller.plan).await?;
     ensure_same_claim(approved, approved_claim(&current, resource)?)?;
+    controller.check_environment().await?;
     let applied = api
         .patch(
             &resource.name,

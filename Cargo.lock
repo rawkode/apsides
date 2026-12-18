@@ -2951,6 +2951,7 @@ dependencies = [
  "compiler-core",
  "deploy",
  "engine",
+ "fleet",
  "futures-util",
  "hickory-proto",
  "hickory-resolver",

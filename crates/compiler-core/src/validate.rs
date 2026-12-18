@@ -273,6 +273,12 @@ fn validate_resources(ir: &Ir) -> Result<BTreeMap<String, &Resource>> {
         )?;
         let api = resolve_resource_api(resource)?;
         require(
+            !(api.api_group.is_empty()
+                && api.plural == "configmaps"
+                && resource.name == "apsides-environment"),
+            "apsides-environment is a platform-owned, read-only ConfigMap",
+        )?;
+        require(
             identities.insert(identity(
                 &api.api_group,
                 &api.plural,
