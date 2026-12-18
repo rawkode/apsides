@@ -11,7 +11,13 @@ const TOKEN: &str = "private-synthetic-provider-credential-for-redaction-tests";
 
 impl Provider {
     async fn exchange(&self) -> Result<fleet::identity::Grant> {
-        grant(&self.policy, self.ca.path(), self.jwt.path()).await
+        grant(
+            &self.policy,
+            self.ca.path(),
+            self.jwt.path(),
+            "github-812-1",
+        )
+        .await
     }
 
     async fn rejected(&self, calls: usize) -> Result<String> {
@@ -23,6 +29,27 @@ impl Provider {
         assert_eq!(self.calls.load(Ordering::SeqCst), calls);
         Ok(error.to_string())
     }
+}
+
+#[tokio::test]
+async fn mismatched_run_does_not_consume_exchange() -> Result<()> {
+    let server = Provider::start(Reply::Grant, TOKEN.into()).await?;
+    for executor in ["github-812-2", "github-801-1"] {
+        let err = grant(
+            &server.policy,
+            server.ca.path(),
+            server.jwt.path(),
+            executor,
+        )
+        .await
+        .err()
+        .ok_or("unreserved run exchanged a token")?;
+        assert!(err.to_string().contains("executor"));
+        assert_eq!(server.calls.load(Ordering::SeqCst), 0);
+    }
+    server.exchange().await?;
+    assert_eq!(server.calls.load(Ordering::SeqCst), 1);
+    Ok(())
 }
 
 #[tokio::test]

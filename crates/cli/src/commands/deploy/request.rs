@@ -52,6 +52,7 @@ pub(super) async fn reserve_new_transition(
             platform,
             inventory,
             domain,
+            authority,
             |captured, head| async move {
                 plan_request(
                     platform,
@@ -61,8 +62,11 @@ pub(super) async fn reserve_new_transition(
                     transition_id,
                     ownership_names,
                 )
-                .await
-                .map(drop)
+                .await?;
+                if let Some(auth) = authority {
+                    auth.recheck_registry(platform, &captured).await?;
+                }
+                Ok(())
             },
         )
         .await?;
@@ -90,11 +94,7 @@ pub(super) async fn reserve_new_transition(
     };
     crate::review::preflight(&plan, previous_review.as_ref(), &live)?;
     if let Some(auth) = authority {
-        auth.registry(
-            &registry,
-            &compiler_core::digest(&platform.load_policy(&domain.id).await?.value)?,
-        )?;
-        auth.recheck().await?;
+        auth.recheck_registry(platform, &registry).await?;
     }
     platform
         .reserve_transition(&request, executor, verified, inventory)

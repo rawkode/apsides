@@ -57,15 +57,21 @@ impl Book {
                         && last.recovered.as_ref().is_none_or(|seen| {
                             item.sequence > seen.ticket.subject.release.sequence
                         })
-                        && item.sequence >= previous.sequence
-                        && (last.committed.is_none() && last.pending.is_none()
-                            || item.sequence > previous.sequence),
+                        && last.drained_sequence.map_or_else(
+                            || {
+                                item.sequence >= previous.sequence
+                                    && (last.committed.is_none()
+                                        || item.sequence > previous.sequence)
+                            },
+                            |next| item.sequence == next,
+                        ),
                     "registry, prior generation or new activation sequence mismatch",
                 )?;
             }
         }
         for id in r.releases.keys() {
             let status = self.progress.entry(id.clone()).or_default();
+            status.drained_sequence = None;
             status.committed = None;
             status.recovered = None;
             status.approval = None;
@@ -159,6 +165,15 @@ impl Book {
         )?;
         require(status.committed.is_none(), "target already committed")?;
         require(
+            status.drained_sequence.is_none_or(|next| {
+                review
+                    .releases
+                    .get(target)
+                    .is_some_and(|release| release.sequence == next)
+            }),
+            "re-review the observed registry allocation",
+        )?;
+        require(
             self.progress.values().all(|p| p.recovered.is_none()),
             "recovery requires fresh approval against the observed generation",
         )?;
@@ -237,6 +252,7 @@ impl Book {
         )?;
         let state = self.status_mut(key)?;
         state.pending = None;
+        state.drained_sequence = None;
         state.committed = Some(receipt.clone());
         Ok(())
     }
@@ -288,6 +304,7 @@ impl Book {
                 && drain.stopped
                 && drain.no_pending_writes
                 && drain.observed_generation.as_ref() == Some(&seen.generation)
+                && drain.observed_next_sequence > ticket.subject.release.sequence
                 && seen.generation == ticket.subject.release.generation
                 && seen.artifact_digest == ticket.subject.release.release_digest
                 && !seen.registry_revision.is_empty()
@@ -301,6 +318,7 @@ impl Book {
             "independent late activation proof and drain required",
         )?;
         state.pending = None;
+        state.drained_sequence = Some(drain.observed_next_sequence);
         state.recovered = Some(seen.clone());
         Ok(())
     }
@@ -315,10 +333,12 @@ impl Book {
                 && drain.observed_at >= drain.ticket.issued_at
                 && timely(drain.observed_at, now, 60)
                 && sha256(&drain.evidence_digest)
-                && drain.observed_generation == drain.ticket.subject.release.expected_generation,
+                && drain.observed_generation == drain.ticket.subject.release.expected_generation
+                && drain.observed_next_sequence >= drain.ticket.subject.release.sequence,
             "need independent writer drain and unchanged registry generation",
         )?;
         state.pending = None;
+        state.drained_sequence = Some(drain.observed_next_sequence);
         Ok(())
     }
 

@@ -174,6 +174,8 @@ pub struct Drain {
     pub observed_at: i64,
     pub stopped: bool,
     pub no_pending_writes: bool,
+    /// Read from the independently drained, UID-pinned registry.
+    pub observed_next_sequence: u64,
     pub evidence_digest: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_generation: Option<String>,
@@ -231,6 +233,9 @@ pub enum Command {
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Progress {
+    /// Only signed drain evidence may correct a speculative review's allocation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drained_sequence: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovered: Option<Receipt>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -120,7 +120,7 @@ impl Reservation {
             .check_permit_live(
                 binding,
                 &self.descriptor.activation_permit,
-                subject.release.sequence,
+                subject.revision,
                 &digest(subject)?,
                 &digest(&("apsides.dev/fleet-activation/v1", &self.ticket))?,
                 Kind::Activation,
@@ -185,12 +185,13 @@ impl Authority {
         let cluster = reservation.exchange_scope(&policy, &platform)?;
         let (_, plan, _) = release::read_release(&paths.release)?;
         reservation.check_plan(&plan)?;
-        let grant = exchange::grant(&policy, &paths.provider_ca, &paths.id_token_file).await?;
-        if reservation.ticket.executor
-            != format!("github-{}-{}", grant.actor.run_id, grant.actor.run_attempt)
-        {
-            return Err("OIDC executor differs from reserved run".into());
-        }
+        let grant = exchange::grant(
+            &policy,
+            &paths.provider_ca,
+            &paths.id_token_file,
+            &reservation.ticket.executor,
+        )
+        .await?;
         let config = discovery::config_for(&cluster, &paths.cluster_ca, grant.bearer())?;
         let bootstrap =
             Client::try_from(config.clone()).map_err(|_| "invalid deployment transport")?;
@@ -269,6 +270,19 @@ impl Authority {
             return Err("generation precondition changed since review".into());
         }
         Ok(())
+    }
+
+    pub(crate) async fn recheck_registry(
+        &self,
+        platform: &platform::PlatformClient,
+        registry: &platform::Versioned<platform::NamespaceRegistry>,
+    ) -> Result<()> {
+        let domain = &self.reservation.binding()?.domain;
+        self.registry(
+            registry,
+            &digest(&platform.load_policy(domain).await?.value)?,
+        )?;
+        self.recheck().await
     }
 
     /// Every iteration of the protected transition must still be authorized.

@@ -186,12 +186,17 @@ impl Lab {
             t.candidate_digest
                 .clone_from(&r.resolution.candidate_digest);
             let release = r.releases.get_mut(id).ok_or("release")?;
-            let names = deploy::allocation_names(&release.registry_uid, 2)?;
+            let sequence = if self.state.progress[id].pending.is_some() {
+                1
+            } else {
+                2
+            };
+            let names = deploy::allocation_names(&release.registry_uid, sequence)?;
             release.expected_generation = self.state.progress[id]
                 .committed
                 .as_ref()
                 .map(|c| c.generation.clone());
-            release.sequence = 2;
+            release.sequence = sequence;
             release.generation = names.generation_id;
             release.transition = names.transition_id;
             release.release_digest = digest(&("new artifact", id))?;
@@ -284,6 +289,7 @@ impl Lab {
                     stopped: true,
                     no_pending_writes: true,
                     observed_generation: ticket.subject.release.expected_generation.clone(),
+                    observed_next_sequence: ticket.subject.release.sequence,
                     evidence_digest: digest(&"drain")?,
                     ticket,
                 };
@@ -412,6 +418,30 @@ fn reviewer_cannot_swap_production_and_qa_under_unchanged_platform_digest() -> T
 }
 
 #[test]
+fn abandoned_before_allocation_recovers_physical_sequence_and_rejects_old_authority() -> Test {
+    let mut lab = Lab::new()?;
+    lab.step("start 1 1")?;
+    let old = lab.ticket("qa")?;
+    lab.replace()?;
+    assert!(lab.step("start 1 2").is_err());
+    lab.step("abandon 1")?;
+    lab.step("crash")?;
+    lab.step("recover")?;
+    lab.step("start 1 2")?;
+    let fresh = lab.ticket("qa")?;
+    assert_eq!(fresh.subject.release.sequence, 1);
+    assert_eq!(
+        fresh.subject.release.transition,
+        old.subject.release.transition
+    );
+    assert_ne!(fresh.subject.revision, old.subject.revision);
+    let journal = lab.journal.as_mut().ok_or("journal unavailable")?;
+    assert!(journal.authorize_live(&old).is_err());
+    journal.authorize_live(&fresh)?;
+    Ok(())
+}
+
+#[test]
 fn lost_external_success_needs_two_attestations_and_new_review() -> Test {
     let mut lab = Lab::new()?;
     lab.step("start 1 1")?;
@@ -432,6 +462,7 @@ fn lost_external_success_needs_two_attestations_and_new_review() -> Test {
         observed_at: now()?,
         stopped: true,
         no_pending_writes: false,
+        observed_next_sequence: 2,
         observed_generation: Some(generation.clone()),
         evidence_digest: digest(&"stopped")?,
     };
@@ -455,11 +486,12 @@ fn lost_external_success_needs_two_attestations_and_new_review() -> Test {
     assert!(lab.step("start 2 2").is_err());
     lab.review.revision = 3;
     assert!(lab.submit().is_err());
-    lab.review
-        .releases
-        .get_mut("qa")
-        .ok_or("missing QA")?
-        .expected_generation = Some(generation);
+    let release = lab.review.releases.get_mut("qa").ok_or("missing QA")?;
+    release.expected_generation = Some(generation);
+    let names = deploy::allocation_names(&release.registry_uid, 2)?;
+    release.sequence = 2;
+    release.generation = names.generation_id;
+    release.transition = names.transition_id;
     lab.submit()?;
     lab.step("start 1 3")?;
     assert!(lab.step("start 2 3").is_err());

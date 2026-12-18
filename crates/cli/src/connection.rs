@@ -126,6 +126,7 @@ pub async fn capture_active<F, Fut>(
     platform: &PlatformClient,
     store: &dyn InventoryStore,
     domain: &compiler_core::Domain,
+    authority: Option<&crate::commands::fleet::activation::Authority>,
     admit: F,
 ) -> Result<platform::Versioned<NamespaceRegistry>>
 where
@@ -138,6 +139,9 @@ where
     let registry = platform
         .capture_active_claim_uids(&domain.id, &head.snapshot, admit)
         .await?;
+    if let Some(auth) = authority {
+        auth.recheck_registry(platform, &registry).await?;
+    }
     tokio::time::timeout(
         TIMEOUT,
         platform.publish_captured_inventory(store, &domain.id, &registry, &head),

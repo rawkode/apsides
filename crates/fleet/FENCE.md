@@ -49,12 +49,14 @@ A status read exposes the current state for diagnosis, including when the checkp
 
 ```rust
 let plan = fleet::fence::Plan {
-    generation: ticket.subject.release.sequence,
+    generation: ticket.subject.revision,
     plan_digest: compiler_core::digest(&ticket.subject)?,
     binding_digest: compiler_core::digest(&binding)?,
 };
 let operation_digest = compiler_core::digest(&("apsides.dev/fleet-activation/v1", &ticket))?;
 ```
+
+The review revision advances even when an abandoned reservation consumed no physical allocation. The registry sequence in `ticket.subject.release.sequence` comes from independent read-back. Never treat the two counters as interchangeable.
 
 Use `check_permit_live` for the exact reserved operation and `check_writer_live` for ordinary active-generation writes. An explicit `write` reservation blocks other work on the same target. The enforcement point must also verify the authenticated caller, actual namespace and source, current signed projection, approved operation and sink preconditions. Require UID and resourceVersion checks, conditional creates and sink idempotency as applicable. These admission reads do not consume a reservation.
 
