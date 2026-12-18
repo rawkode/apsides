@@ -5,19 +5,13 @@ use std::path::PathBuf;
 #[derive(Subcommand, Debug)]
 pub enum Action {
     /// Use one protected durable occurrence lane. Commands carry signed receipts.
-    Inbox {
-        /// Protected policy for this lane.
-        #[arg(long)]
-        policy: PathBuf,
-        #[arg(long)]
-        database: PathBuf,
-        /// Create a new lane once. A missing database never implies a new lane.
-        #[arg(long, conflicts_with = "command", required_unless_present = "command")]
-        initialize: bool,
-        /// Strict JSON command for a previously initialized lane.
-        #[arg(long)]
-        command: Option<PathBuf>,
-    },
+    Inbox(Lane),
+    /// Maintain a profile-wide publication barrier.
+    Fence(Lane),
+    /// Apply a signed release review, delivery transition or observation.
+    Waves(Lane),
+    /// Replay the retained promotion audit chain and compare the witnessed head.
+    AuditWaves(Store),
     /// Display an untrusted candidate profile pin for independent enrollment review.
     Inspect {
         /// A `ConfigMap` JSON document, e.g. from kubectl get ... -o json.
@@ -95,4 +89,26 @@ pub struct Inputs {
     /// Directory of signed <cluster-binding>.json snapshots.
     #[arg(long)]
     pub snapshots: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct Store {
+    /// Protected policy, independent of the application checkout.
+    #[arg(long)]
+    pub policy: PathBuf,
+    /// Absolute path to a local SQLite journal.
+    #[arg(long)]
+    pub database: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct Lane {
+    #[command(flatten)]
+    pub store: Store,
+    /// Create a fresh journal once. Missing journals never initialize automatically.
+    #[arg(long, conflicts_with = "command", required_unless_present = "command")]
+    pub initialize: bool,
+    /// A strict JSON document. Use {"command":"status"} for a diagnostic read.
+    #[arg(long)]
+    pub command: Option<PathBuf>,
 }

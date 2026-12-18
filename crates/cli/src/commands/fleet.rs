@@ -1,6 +1,7 @@
 //! Separate trusted discovery from unprivileged source compilation.
 mod compile;
 mod discovery;
+mod journal;
 
 use crate::{
     Result,
@@ -66,26 +67,10 @@ fn resolve(inputs: &Inputs) -> Result<Resolution> {
 /// Refuses invalid or stale discovery evidence and mismatched compiled targets.
 pub fn command(action: &Action) -> Result<()> {
     match action {
-        Action::Inbox {
-            policy,
-            database,
-            initialize,
-            command,
-        } => {
-            use fleet::inbox::{Command, Inbox, Policy};
-            let policy: Policy = document(policy, "occurrence policy")?;
-            let mut lane = if *initialize {
-                Inbox::create(database, policy)?
-            } else {
-                Inbox::open(database, policy)?
-            };
-            let operation: Command = command
-                .as_ref()
-                .map(|p| document(p, "occurrence command"))
-                .transpose()?
-                .unwrap_or(Command::Status);
-            report::emit(&lane.execute_live(operation)?)
-        }
+        Action::Inbox(lane) => journal::inbox(lane),
+        Action::Waves(lane) => journal::waves(lane),
+        Action::Fence(lane) => journal::fence(lane),
+        Action::AuditWaves(store) => journal::audit(store),
         Action::Inspect { object } => report::emit(&discovery::inspect(object)?),
         Action::Capture {
             reader,
