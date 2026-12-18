@@ -114,9 +114,9 @@ pub struct Lane {
     #[command(flatten)]
     pub store: Store,
     /// Create a fresh journal once. Missing journals never initialize automatically.
-    #[arg(long, conflicts_with = "command", required_unless_present = "command")]
+    #[arg(long, conflicts_with = "command")]
     pub initialize: bool,
-    /// A strict JSON document. Use {"command":"status"} for a diagnostic read.
+    /// A strict JSON document. Omit for a diagnostic status read.
     #[arg(long)]
     pub command: Option<PathBuf>,
 }

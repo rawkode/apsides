@@ -60,7 +60,7 @@ jobs:
           import os
           from pathlib import Path
           launcher = Path("/opt/apsides/fleet/v1/launch.py")
-          pin = "bed83ce937b909bc761a5451222b914a847726fe1dca8088d97d885d37fe8da4"
+          pin = "83dcc72da9ed481311a6fa1eeb47ec7cb17ab6afd2191d2f568e9a5e6ad3bd42"
           if (os.geteuid() == 0 or launcher.resolve(strict=True) != launcher
                   or any(p.stat().st_uid != 0 or p.stat().st_mode & 0o022
                          for p in (launcher, *launcher.parents))

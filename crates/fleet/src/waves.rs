@@ -256,6 +256,8 @@ pub struct Reply {
     pub revision: u64,
     pub progress: BTreeMap<String, Progress>,
     pub eligible: Vec<String>,
+    /// Targets with fresh, matching evidence at this witnessed head.
+    pub verified: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_subject: Option<Subject>,
 }
@@ -328,11 +330,8 @@ impl Review {
                     && t.profile.projection_uid == pin.projection_uid
                     && t.policy_ref == pin.policy_ref
                     && t.hostname.split('.').next() == Some(pin.dns_label.as_str())
-                    && entry
-                        .preview
-                        .as_ref()
-                        .map(|p| (p.pull_request, p.lifecycle))
-                        == pin.preview.as_ref().map(|p| (p.pull_request, p.lifecycle)),
+                    && entry.preview == pin.preview
+                    && t.profile.valid_until == pin.preview.as_ref().map(|p| p.expires_at),
                 "stage or target changed from protected enrollment",
             )?;
             if entry.stage != Stage::Preview {

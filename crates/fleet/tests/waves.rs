@@ -60,6 +60,10 @@ impl Drop for Lab {
 
 impl Lab {
     fn new() -> Test<Self> {
+        Self::setup(false)
+    }
+
+    fn setup(with_previews: bool) -> Test<Self> {
         let owner = signer()?;
         let operator = signer()?;
         let probe = signer()?;
@@ -72,12 +76,14 @@ impl Lab {
         fs::create_dir(&root)?;
         let db = root.join("journal");
         let (mut c, mut p, mut s) = matrix::matrix()?;
-        for id in ["142", "143"] {
-            c.targets.remove(id);
-            p.targets.remove(id);
+        if !with_previews {
+            for id in ["142", "143"] {
+                c.targets.remove(id);
+                p.targets.remove(id);
+            }
+            p.clusters.remove("preview");
+            s.remove("preview");
         }
-        p.clusters.remove("preview");
-        s.remove("preview");
         let resolution = c.resolve(&p, &s, NOW)?;
         let policy = Policy {
             targets: p.targets.clone(),
@@ -193,11 +199,8 @@ impl Lab {
             t.candidate_digest
                 .clone_from(&r.resolution.candidate_digest);
             let release = r.releases.get_mut(id).ok_or("release")?;
-            let sequence = if self.state.progress[id].pending.is_some() {
-                1
-            } else {
-                2
-            };
+            let sequence =
+                release.sequence + u64::from(self.state.progress[id].committed.is_some());
             let names = deploy::allocation_names(&release.registry_uid, sequence)?;
             release.expected_generation = self.state.progress[id]
                 .committed
@@ -445,6 +448,78 @@ fn abandoned_before_allocation_recovers_physical_sequence_and_rejects_old_author
     let journal = lab.journal.as_mut().ok_or("journal unavailable")?;
     assert!(journal.authorize_live(&old).is_err());
     journal.authorize_live(&fresh)?;
+    Ok(())
+}
+
+#[test]
+fn only_the_enrolled_preview_lifetime_can_be_reviewed() -> Test {
+    let mut lab = Lab::setup(true)?;
+    lab.review.revision = 2;
+    let t = lab
+        .review
+        .resolution
+        .targets
+        .get_mut("142")
+        .ok_or("missing preview")?;
+    let pr = t.preview.as_mut().ok_or("missing lifecycle")?;
+    pr.expires_at += 100;
+    t.input.profile.valid_until = Some(pr.expires_at);
+    t.input_digest = digest(&t.input)?;
+    assert!(lab.submit().is_err());
+    Ok(())
+}
+
+#[test]
+fn untouched_allocations_survive_supersession() -> Test {
+    let mut lab = Lab::new()?;
+    lab.step("start 1 1")?;
+    lab.step("finish 1 1")?;
+    lab.replace()?;
+    lab.step("start 1 2")?;
+    lab.step("finish 1 2")?;
+    lab.step("health 1 2")?;
+    lab.step("start 2 2")?;
+    let id = target("2")?;
+    assert_eq!(lab.ticket(id)?.subject.release.sequence, 1);
+    lab.step("abandon 2")?;
+    lab.step("start 2 2")?;
+    assert_eq!(lab.ticket(id)?.subject.release.sequence, 1);
+    Ok(())
+}
+
+#[test]
+fn negative_host_or_profile_displaces_green_for_both_ci_and_promotion() -> Test {
+    let mut lab = Lab::new()?;
+    lab.step("start 1 1")?;
+    lab.step("finish 1 1")?;
+    lab.step("health 1 1")?;
+    let status = |lab: &mut Lab| -> Test<Reply> {
+        Ok(lab
+            .journal
+            .as_mut()
+            .ok_or("offline")?
+            .execute_live(Command::Status)?)
+    };
+    assert_eq!(status(&mut lab)?.verified, ["qa"]);
+    let sample = lab.state.progress["qa"].health.clone().ok_or("no health")?;
+    for bad in [
+        Health {
+            sequence: 2,
+            hostname: "peer.invalid".into(),
+            ..sample.clone()
+        },
+        Health {
+            sequence: 3,
+            observed_profile: digest(&"other")?,
+            ..sample
+        },
+    ] {
+        lab.send(Command::Observe {
+            health: Box::new(lab.probe.sign(HEALTH, bad)?),
+        })?;
+        let seen = status(&mut lab)?;
+        assert!(seen.anchored && seen.verified.is_empty() && seen.eligible.is_empty());
+    }
     Ok(())
 }
 

@@ -180,6 +180,9 @@ def observed(status, ticket, now):
     receipt, health = state["committed"], state["health"]
     subject = ticket["subject"]
     release = subject["release"]
+    # Rust checks the enrolled host, profile digest, lifetime and the same
+    # evidence used by promotion. Negative samples intentionally remain stored.
+    require(subject["target"] in status["verified"])
     require("pending" not in state and receipt["ticket"] == ticket)
     require(receipt["generation"] == release["generation"])
     require(receipt["artifactDigest"] == release["releaseDigest"])
@@ -223,7 +226,9 @@ def deploy(env):
         if observed(status, ticket, time.time()):
             audit = invoke(cli, private, ["audit-waves", *journal])
             require(audit["replayed"] is True and audit["anchored"] is True)
-            require(audit["head"] == status["head"] and observed(status, ticket, time.time()))
+            current = invoke(cli, private, ["waves", *journal])
+            require(audit["head"] == status["head"] == current["head"])
+            require(observed(current, ticket, time.time()))
             return
         time.sleep(5)
     raise TimeoutError("independent observation deadline")

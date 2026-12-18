@@ -290,6 +290,13 @@ impl Journal {
         } else {
             Vec::new()
         };
+        let verified = record
+            .book
+            .progress
+            .keys()
+            .filter(|id| witnessed && record.book.verified(&self.policy, id, now).is_ok())
+            .cloned()
+            .collect();
         let revision = record
             .book
             .review
@@ -300,6 +307,7 @@ impl Journal {
             anchored: witnessed,
             revision,
             eligible,
+            verified,
             progress: record.book.progress,
             requested_subject: subject,
         })

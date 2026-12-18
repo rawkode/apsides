@@ -108,6 +108,7 @@ class Activation(unittest.TestCase):
             if command == "waves":
                 initial = "deploy" not in self.commands
                 result = {"anchored": True, "revision": 7, "head": "witness-1" if initial else "witness-2",
+                          "verified": [] if initial else ["shop-prod"],
                           "progress": {"shop-prod": self.pending if initial else self.committed}}
             else:
                 self.assertEqual(command, "audit-waves")
@@ -117,7 +118,7 @@ class Activation(unittest.TestCase):
     def test_success_and_duplicate_attempt(self):
         launch.deploy(self.env)
         self.oidc.assert_called_once_with(self.env, self.audience)
-        self.assertEqual(self.commands, ["waves", "deploy", "waves", "audit-waves"])
+        self.assertEqual(self.commands, ["waves", "deploy", "waves", "audit-waves", "waves"])
         self.assertEqual(json.loads((self.private / "attempt.json").read_text()), self.result)
         with self.assertRaises(ValueError):
             launch.deploy(self.env)
@@ -204,11 +205,18 @@ class Activation(unittest.TestCase):
             ("health", {"tlsValidUntil": 999}),
         ):
             data = {**self.committed, field: {**self.committed[field], **changes}}
-            status = {"anchored": True, "revision": 7, "progress": {"shop-prod": data}}
+            status = {"anchored": True, "revision": 7, "verified": ["shop-prod"], "progress": {"shop-prod": data}}
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 launch.observed(status, self.ticket, 1000)
             status["anchored"] = False
             self.assertFalse(launch.observed(status, self.ticket, 1000))
+
+    def test_negative_or_misdirected_probe_never_finishes_the_job(self):
+        for patch in ({"hostname": "peer.invalid"}, {"observedProfile": "wrong"}, {}):
+            data = {**self.committed, "health": {**self.committed["health"], **patch}}
+            status = {"anchored": True, "revision": 7, "verified": [], "progress": {"shop-prod": data}}
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                launch.observed(status, self.ticket, 1000)
 
     def test_audit_head_must_match_the_observed_receipt(self):
         self.audit["head"] = "witness-1"

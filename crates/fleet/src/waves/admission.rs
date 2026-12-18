@@ -59,9 +59,10 @@ impl Book {
                         })
                         && last.drained_sequence.map_or_else(
                             || {
-                                item.sequence >= previous.sequence
-                                    && (last.committed.is_none()
-                                        || item.sequence > previous.sequence)
+                                previous
+                                    .sequence
+                                    .checked_add(u64::from(last.committed.is_some()))
+                                    == Some(item.sequence)
                             },
                             |next| item.sequence == next,
                         ),
@@ -83,35 +84,40 @@ impl Book {
 
     fn predecessors(&self, entry: &Resolved, policy: &Policy, now: i64) -> Result<()> {
         for id in &entry.requires {
-            let peer = self
-                .progress
-                .get(id)
-                .ok_or(Error::Invalid("missing predecessor"))?;
-            let h = peer
-                .health
-                .as_ref()
-                .ok_or(Error::Invalid("no predecessor health"))?;
-            let current = self.current(now)?.resolution.checked_target(id)?;
-            let active = peer
-                .committed
-                .as_ref()
-                .ok_or(Error::Invalid("predecessor not committed"))?;
-            require(
-                h.healthy
-                    && h.subject == active.ticket.subject
-                    && h.observed_at >= active.observed_at
-                    && timely(h.observed_at, now, policy.health_ttl_seconds)
-                    && h.expires_at > now
-                    && h.tls_valid_until > now
-                    && h.hostname == current.route.hostname
-                    && h.observed_generation == active.generation
-                    && h.observed_candidate == entry.candidate_digest
-                    && h.observed_input == current.input_digest
-                    && h.observed_profile == current.input.profile.profile_digest,
-                "predecessor evidence stale, unhealthy or for another target configuration",
-            )?;
+            self.verified(policy, id, now)?;
         }
         Ok(())
+    }
+
+    pub(super) fn verified(&self, policy: &Policy, id: &str, now: i64) -> Result<()> {
+        let peer = self
+            .progress
+            .get(id)
+            .ok_or(Error::Invalid("missing predecessor"))?;
+        let h = peer
+            .health
+            .as_ref()
+            .ok_or(Error::Invalid("no predecessor health"))?;
+        let current = self.current(now)?.resolution.checked_target(id)?;
+        let active = peer
+            .committed
+            .as_ref()
+            .ok_or(Error::Invalid("predecessor not committed"))?;
+        require(
+            current.preview.as_ref().is_none_or(|p| p.expires_at > now)
+                && h.healthy
+                && h.subject == active.ticket.subject
+                && h.observed_at >= active.observed_at
+                && timely(h.observed_at, now, policy.health_ttl_seconds)
+                && h.expires_at > now
+                && h.tls_valid_until > now
+                && h.hostname == current.route.hostname
+                && h.observed_generation == active.generation
+                && h.observed_candidate == current.candidate_digest
+                && h.observed_input == current.input_digest
+                && h.observed_profile == current.input.profile.profile_digest,
+            "predecessor evidence stale, unhealthy or for another target configuration",
+        )
     }
 
     fn approve(&mut self, policy: &Policy, signed: &Signed<Approval>, now: i64) -> Result<()> {
