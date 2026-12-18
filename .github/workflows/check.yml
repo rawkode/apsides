@@ -4,6 +4,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      operator_kind:
+        description: Exercise all four operator releases on two additional throwaway kind clusters
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -79,6 +84,152 @@ jobs:
           cuenv task acceptanceCheck
       - name: Build documentation
         run: cuenv task docsBuild
+  quint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install cuenv
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/cuenv/cuenv/releases/download/0.56.1/cuenv-linux-x64 \
+            --output "$RUNNER_TEMP/cuenv"
+          echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/cuenv"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Select Node 24 and Java 21
+        shell: bash
+        run: |
+          node_bin=$(find "$RUNNER_TOOL_CACHE"/node/24.*/x64/bin -name node -type f | sort -V | tail -1)
+          test -x "$node_bin"
+          test -x "$JAVA_HOME_21_X64/bin/java"
+          echo "$(dirname "$node_bin")" >> "$GITHUB_PATH"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - name: Replay examples, check bounded invariants and reject broken guards
+        run: cuenv task quint
+      - name: Keep model logs and counterexamples
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: quint-evidence
+          path: verification/evidence/
+          if-no-files-found: warn
+          retention-days: 7
+  fleet:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.5
+      - name: Install cuenv
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/cuenv/cuenv/releases/download/0.56.1/cuenv-linux-x64 \
+            --output "$RUNNER_TEMP/cuenv"
+          echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/cuenv"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Prepare Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      - name: Install hash-verified Python and Kubernetes fixtures
+        shell: bash
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/aps-python"
+          "$RUNNER_TEMP/aps-python/bin/python" -m pip install --only-binary=:all: --require-hashes -r scripts/fleet-requirements.txt
+          echo "$RUNNER_TEMP/aps-python/bin" >> "$GITHUB_PATH"
+          sh scripts/fleet_api_tools.sh "$RUNNER_TEMP/aps-api"
+          echo "$RUNNER_TEMP/aps-api" >> "$GITHUB_PATH"
+      - name: Test profiles, delivery, recovery and twelve custom policies
+        run: |
+          cuenv task fleetCheck
+          cuenv task fleetTest
+      - name: Exercise signed activation, admission, previews and API effects
+        run: cuenv task fleetApiTest
+      - name: Verify upstream renders, imports, ownership and both operator profiles
+        run: cuenv task fleetCompatibility
+      - name: Keep synthetic evidence only
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fleet-evidence
+          path: |
+            work/fleet-evidence/*/*.json
+            work/fleet-evidence/*/*/report.json
+            work/fleet-evidence/*/passed
+          if-no-files-found: warn
+          retention-days: 7
+  operator-kind:
+    if: github.event_name == 'workflow_dispatch' && inputs.operator_kind
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [stg-eu, stg-us]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.5
+      - name: Install cuenv
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/cuenv/cuenv/releases/download/0.56.1/cuenv-linux-x64 \
+            --output "$RUNNER_TEMP/cuenv"
+          echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/cuenv"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Prepare Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      - name: Install hash-verified Python and Kubernetes fixtures
+        shell: bash
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/aps-python"
+          "$RUNNER_TEMP/aps-python/bin/python" -m pip install --only-binary=:all: --require-hashes -r scripts/fleet-requirements.txt
+          echo "$RUNNER_TEMP/aps-python/bin" >> "$GITHUB_PATH"
+          sh scripts/fleet_api_tools.sh "$RUNNER_TEMP/aps-api"
+          echo "$RUNNER_TEMP/aps-api" >> "$GITHUB_PATH"
+      - name: Install kind
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64 \
+            --output "$RUNNER_TEMP/kind"
+          echo 'eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  '"$RUNNER_TEMP/kind" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/kind"
+      - name: Pull pinned kind node
+        run: docker pull --quiet kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
+      - name: Exercise operator lifecycle beside a separately compiled application
+        run: |
+          cuenv task build
+          cuenv task install
+          cuenv task fleetFixtures
+          python3 -B compatibility/operators/run.py --cache work/compatibility/cache \
+            --profile ${{ matrix.profile }} --output work/operator-kind --kind create-disposable
+      - name: Keep operator results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: operators-${{ matrix.profile }}
+          path: work/operator-kind/report.json
+          if-no-files-found: warn
+          retention-days: 7
   reactor:
     # Builds the web-application fixture release with `aps build` and runs
     # every generated reactor case on a disposable kind cluster.
@@ -273,11 +424,11 @@ jobs:
     # image pull secrets (docs/reference/ACCEPTANCE.md).
     needs: acceptance-prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        scenarios: [Upgrade, Phases, Cleanup, Credentials]
+        scenarios: [Upgrade, Phases, Cleanup, Credentials, Argo, Flux]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -316,6 +467,13 @@ jobs:
           path: ${{ runner.temp }}
       - name: Unpack the prepared inputs
         run: tar -xf "$RUNNER_TEMP/acceptance-inputs.tar"
+      - name: Install the partner YAML parser
+        if: matrix.scenarios == 'Argo' || matrix.scenarios == 'Flux'
+        shell: bash
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/aps-python"
+          "$RUNNER_TEMP/aps-python/bin/python" -m pip install --only-binary=:all: --require-hashes -r scripts/fleet-requirements.txt
+          echo "$RUNNER_TEMP/aps-python/bin" >> "$GITHUB_PATH"
       - name: Run the acceptance scenarios on kind
         run: cuenv task acceptance${{ matrix.scenarios }}Test
       # Scenarios delete their clusters; this removes any a cancelled run

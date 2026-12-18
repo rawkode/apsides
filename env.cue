@@ -10,6 +10,28 @@ schema.#Project & {name: "apsides"}
 tasks: [_]: hermetic: false
 
 tasks: {
+	// Separate the pinned public downloads from the offline and loopback labs.
+	fleetFixtures: {command: "python3", args: ["compatibility/fetch.py", "--cache", "work/compatibility/cache", "--live"]}
+	fleetCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "fleet", "--all-targets", "--", "-D", "warnings"]}
+	fleetTest: {
+		dependsOn: [build, install]
+		command: "python3"
+		args: ["scripts/fleet_check.py", "contracts"]
+	}
+	fleetApiTest: {
+		dependsOn: [build, install, fleetFixtures]
+		command: "python3"
+		args: ["scripts/fleet_check.py", "api"]
+	}
+	fleetCompatibility: {
+		dependsOn: [build, install, fleetFixtures]
+		command: "python3"
+		args: ["scripts/fleet_check.py", "partners"]
+	}
+	quint: {
+		command: "sh"
+		args: ["-c", "npm ci --prefix verification --ignore-scripts --no-audit --no-fund && node verification/check.mjs"]
+	}
 	authoringEditorCheck: {
 		dependsOn: [build, install]
 		command: "python3"
@@ -92,11 +114,22 @@ tasks: {
 	}
 	// Runs every acceptance scenario, each on its own kind cluster, against
 	// what acceptancePrepare wrote. Needs kind on podman or Docker and the
-	// pinned kind node image in that engine's store. CI runs the same scenarios split across the four
-	// tasks after it.
+	// pinned kind node image in that engine's store. Partner scenarios also
+	// need the Python dependencies in scripts/fleet-requirements.txt.
 	acceptanceTest: {
+		dependsOn: [fleetFixtures]
 		command: "sh"
 		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture"]
+	}
+	acceptanceArgoTest: {
+		dependsOn: [fleetFixtures]
+		command: "sh"
+		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture partners::argo"]
+	}
+	acceptanceFluxTest: {
+		dependsOn: [fleetFixtures]
+		command: "sh"
+		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture partners::flux"]
 	}
 	acceptanceUpgradeTest: {
 		command: "sh"

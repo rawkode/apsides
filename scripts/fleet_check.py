@@ -1,0 +1,103 @@
+"""Run the fleet contracts and retain only synthetic, portable evidence."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+APS = ROOT / "target/debug/aps"
+PY = sys.executable
+CACHE = Path(os.environ.get("APSIDES_COMPAT_CACHE", ROOT / "work/compatibility/cache")).resolve()
+
+
+def run(*args, report=None, env=None):
+    print("+", *(str(arg) for arg in args), flush=True)
+    process = subprocess.run(args, check=True, cwd=ROOT, env=env or os.environ,
+                             stdout=None if report is None else subprocess.PIPE)
+    if report is None:
+        return None
+    data = json.loads(process.stdout)
+    with report.open("x") as output:
+        json.dump(data, output, indent=2)
+        output.write("\n")
+    return data
+
+
+def reactions(work):
+    run("deno", "check", "--config", "examples/reactive/deno.json", "--no-lock",
+        *sorted(Path("examples/reactive/adapters").glob("*.ts")))
+    run("deno", "test", "--config", "examples/reactive/deno.json", "--no-lock", "examples/reactive/")
+    run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive")
+    with tempfile.TemporaryDirectory(prefix="aps-https-") as folder:
+        lab = Path(folder)
+        run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-noenc", "-days", "1", "-subj", "/CN=reactive-loopback.invalid",
+            "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:FALSE",
+            "-keyout", lab / "loopback.key", "-out", lab / "loopback.crt")
+        run(APS, "compile", "--source", "examples/reactive/program.tsx", "--output", lab / "compiled")
+        summary = run("deno", "run", "--config", "examples/reactive/deno.json", "--no-lock",
+                      "--no-prompt", "--cached-only", "--unstable-worker-options", "--allow-net=127.0.0.1",
+                      f"--allow-read={lab},examples/reactive/adapters/handler.worker.ts",
+                      "examples/reactive/adapters/main.ts", lab, report=work / "https.json")
+        if (summary["mode"], summary["verified"], summary["vectors"], summary["steps"],
+                summary["denied"]) != ("loopback-only", 12, 8, 133, 39):
+            raise RuntimeError("incomplete HTTPS adapter coverage")
+
+
+def contracts(work):
+    run("cargo", "test", "--locked", "-p", "fleet")
+    for folder in ("examples/fleet", "examples/fleet/ci", "examples/fleet/capacity", "compatibility"):
+        run(PY, "-m", "unittest", "discover", "-s", folder, "-v")
+    run(PY, "tests/test_release_workflow.py")
+    with tempfile.TemporaryDirectory(prefix="aps-waves-") as folder:
+        root = Path(folder)
+        run(PY, "examples/fleet/demo.py", "--output", root / "matrix", report=work / "matrix.json")
+        run(PY, "examples/fleet/drill/fixture.py", "--output", root / "run", report=work / "drill.json")
+        lane = root / "run/delivery"
+        flags = ["--policy", lane / "policy.json", "--database", lane / "state.db"]
+        heads = [run(APS, "fleet", name, *flags, report=work / (name + ".json"))
+                 for name in ("waves", "propose-checkpoint", "audit-waves")]
+        if (not heads[0]["anchored"] or not heads[-1]["replayed"] or
+                not all(item["head"] == heads[0]["head"] for item in heads)):
+            raise RuntimeError("delivery audit mismatch")
+    reactions(work)
+
+
+def api(work):
+    # Prebuild the test binaries before creating short-lived fixture credentials.
+    run("cargo", "test", "--locked", "-p", "cli", "--bin", "aps", "--test", "reactive_api", "--no-run")
+    run(PY, "examples/fleet/lab/exercise.py", report=work / "staging.json")
+    run(PY, "examples/fleet/exchange/test_live.py", report=work / "exchange.json")
+    run(PY, "examples/fleet/drill/activation.py", report=work / "bootstrap.json")
+    run(PY, "examples/fleet/lab/admission.py")
+    run(PY, "-m", "unittest", "discover", "-s", "examples/fleet/previews", "-v")
+    run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive_api", "--", "--ignored",
+        "--nocapture", env={**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE)})
+    run(PY, "examples/fleet/capacity/run.py", "--aps", APS, report=work / "capacity.json")
+
+
+def partners(work):
+    run(PY, "compatibility/qualify.py", "--cache", CACHE, "--output", work / "upstream", "--aps", APS)
+    run(PY, "-B", "-m", "unittest", "discover", "-s", "compatibility/operators", "-v",
+        env={**os.environ, "APSIDES_OPERATOR_CACHE": str(CACHE)})
+    for profile in ("stg-eu", "stg-us"):
+        run(PY, "-B", "compatibility/operators/run.py", "--cache", CACHE, "--aps", APS,
+            "--profile", profile, "--output", work / profile)
+
+
+if __name__ == "__main__":
+    checks = {"contracts": contracts, "api": api, "partners": partners}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("check", choices=checks)
+    args = parser.parse_args()
+    os.chdir(ROOT)
+    os.umask(0o077)
+    destination = ROOT / "work/fleet-evidence"
+    destination.mkdir(parents=True, exist_ok=True)
+    evidence = Path(tempfile.mkdtemp(prefix=args.check + "-", dir=destination))
+    print("Evidence", evidence, flush=True)
+    checks[args.check](evidence)
+    (evidence / "passed").write_text(args.check + "\n")
