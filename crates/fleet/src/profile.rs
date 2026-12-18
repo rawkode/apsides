@@ -240,6 +240,10 @@ impl Snapshot {
                 && self.resource_version.len() <= 256,
             "profile object replaced or cluster identity changed",
         )?;
+        self.validate_evidence(now)
+    }
+
+    pub(crate) fn validate_evidence(&self, now: i64) -> Result<()> {
         let o = &self.observation;
         require(
             o.profile_revision == self.profile.profile_revision

@@ -74,6 +74,13 @@ class CompileTest(unittest.TestCase):
         self.resolve()
         self.deny("service or routing request")
 
+    def test_tampered_lock_pin_in_review_plan(self):
+        digest = self.change("const Shop", "// different source\nconst Shop")
+        plan = json.loads(self.plan.read_bytes())
+        plan["sources"]["application"]["lockDigest"] = digest
+        write(self.plan, plan)
+        self.deny("differs from frozen input or candidate")
+
     def test_tampered_target(self):
         plan = json.loads(self.plan.read_bytes())
         plan["targets"]["qa"]["input"]["hostname"] = "substituted.example.com"

@@ -103,10 +103,7 @@ fn prepare(
 
 pub(super) fn command(plan: &Path, id: &str, source: &Path, output: &Path) -> Result<()> {
     let resolution: Resolution = document(plan, "resolution")?;
-    let selected = resolution.targets.get(id).ok_or("unknown target")?;
-    if selected.input.id != id || selected.input_digest != digest(&selected.input)? {
-        return Err("target differs from frozen input".into());
-    }
+    let selected = resolution.checked_target(id)?;
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)?;
     }

@@ -9,6 +9,7 @@ pub mod catalog;
 #[cfg(feature = "coordinator")]
 pub mod inbox;
 pub mod profile;
+pub mod projection;
 pub mod signature;
 pub mod target;
 

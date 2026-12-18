@@ -179,6 +179,59 @@ pub struct Binding {
     pub epoch: u64,
     pub profile_digest: String,
     pub publisher_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<i64>,
+}
+
+fn candidate(
+    image: &str,
+    sources: &BTreeMap<String, Source>,
+    preview: Option<&Preview>,
+) -> Result<String> {
+    let app = sources
+        .get("application")
+        .ok_or(Error::Invalid("missing application source"))?;
+    if let Some(pr) = preview {
+        require(pr.image == image, "preview image changed")?;
+        digest(&(
+            "preview",
+            &app.repository,
+            pr.pull_request,
+            pr.lifecycle,
+            &pr.head,
+            image,
+            sources,
+        ))
+        .map_err(Into::into)
+    } else {
+        digest(&(image, sources)).map_err(Into::into)
+    }
+}
+
+impl Resolution {
+    /// Re-derive identities even in the unprivileged compiler. Authenticating
+    /// this whole graph requires separate trusted re-resolution at admission.
+    ///
+    /// # Errors
+    /// Rejects an edited input, revision vector or candidate digest.
+    pub fn checked_target(&self, id: &str) -> Result<&Resolved> {
+        let t = self
+            .targets
+            .get(id)
+            .ok_or(Error::Invalid("unknown target"))?;
+        require(
+            t.input.id == id
+                && t.input_digest == digest(&t.input)?
+                && t.input.profile.target == id
+                && t.input.profile.valid_until == t.preview.as_ref().map(|p| p.expires_at)
+                && (t.stage == Stage::Preview) == t.preview.is_some()
+                && t.candidate_digest
+                    == candidate(&t.input.image, &self.sources, t.preview.as_ref())?
+                && (t.stage == Stage::Preview || t.candidate_digest == self.candidate_digest),
+            "target differs from frozen input or candidate",
+        )?;
+        Ok(t)
+    }
 }
 
 fn repository(s: &str) -> bool {
@@ -247,6 +300,34 @@ impl Preview {
 }
 
 impl Platform {
+    /// Reconstruct the trusted binding without consulting an application or a plan.
+    ///
+    /// # Errors
+    /// Fails for an unknown target or cluster. Call validate before using a platform.
+    pub fn binding(&self, id: &str) -> Result<Binding> {
+        let e = self
+            .targets
+            .get(id)
+            .ok_or(Error::Invalid("target not enrolled"))?;
+        let c = self
+            .clusters
+            .get(&e.cluster_binding)
+            .ok_or(Error::Invalid("cluster not enrolled"))?;
+        Ok(Binding {
+            target: id.into(),
+            cluster_binding: e.cluster_binding.clone(),
+            domain: e.domain.clone(),
+            namespace: e.namespace.clone(),
+            namespace_uid: e.namespace_uid.clone(),
+            source_uid: c.source_uid.clone(),
+            projection_uid: e.projection_uid.clone(),
+            epoch: c.epoch,
+            profile_digest: c.profile_digest.clone(),
+            publisher_key: c.publisher_key.clone(),
+            valid_until: e.preview.as_ref().map(|v| v.expires_at),
+        })
+    }
+
     /// # Errors
     /// Rejects ambiguous enrollment, overlapping writers or unsafe reuse of a preview.
     pub fn validate(&self, now: i64) -> Result<()> {
@@ -449,18 +530,7 @@ impl Catalog {
             ingress_class: profile.routing.default_class.clone(),
             tls_profile: profile.routing.tls_profile.clone(),
             replicas,
-            profile: Binding {
-                target: id.into(),
-                cluster_binding: e.cluster_binding.clone(),
-                domain: e.domain.clone(),
-                namespace: e.namespace.clone(),
-                namespace_uid: e.namespace_uid.clone(),
-                source_uid: c.source_uid.clone(),
-                projection_uid: e.projection_uid.clone(),
-                epoch: c.epoch,
-                profile_digest: c.profile_digest.clone(),
-                publisher_key: c.publisher_key.clone(),
-            },
+            profile: p.binding(id)?,
         };
         let route = Route {
             hostname,
@@ -478,18 +548,7 @@ impl Catalog {
             .collect();
         // A PR consumes the protected controller source and a distinct untrusted
         // application revision. It cannot borrow the release candidate identity.
-        let candidate_digest = match &e.preview {
-            Some(pr) => digest(&(
-                "preview",
-                &p.repository,
-                pr.pull_request,
-                pr.lifecycle,
-                &pr.head,
-                &pr.image,
-                &self.sources,
-            ))?,
-            None => digest(&(&self.image, &self.sources))?,
-        };
+        let candidate_digest = candidate(&input.image, &self.sources, e.preview.as_ref())?;
         Ok(Resolved {
             candidate_digest,
             stage: e.stage,
