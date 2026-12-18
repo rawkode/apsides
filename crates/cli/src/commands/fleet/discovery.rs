@@ -2,8 +2,10 @@
 use super::{bytes, document, now};
 use crate::{Result, cli::fleet::Reader};
 use fleet::{
+    catalog::Binding,
     catalog::Platform,
     profile::{Cluster, PROFILE_NAME, Profile, Read, Snapshot},
+    projection::{PROJECTION_KEY, Projection},
     signature::{Signed, Signer},
 };
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace};
@@ -12,7 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::{path::Path, time::Duration};
 
-fn read<'a>(cm: &'a ConfigMap, system_uid: &'a str) -> Result<Read<'a>> {
+pub(super) fn read<'a>(cm: &'a ConfigMap, system_uid: &'a str) -> Result<Read<'a>> {
     if cm.metadata.deletion_timestamp.is_some()
         || cm.binary_data.is_some()
         || cm.metadata.name.as_deref() != Some(PROFILE_NAME)
@@ -50,7 +52,7 @@ pub(super) fn inspect(path: &Path) -> Result<Value> {
     )
 }
 
-fn authenticated_config(policy: &Cluster, reader: &Reader) -> Result<Config> {
+pub(super) fn authenticated_config(policy: &Cluster, reader: &Reader) -> Result<Config> {
     policy.validate()?;
     let pem_bytes = bytes(&reader.ca, 64 * 1024)?;
     if format!("sha256:{:x}", Sha256::digest(&pem_bytes)) != policy.ca_sha256 {
@@ -115,4 +117,93 @@ pub(super) async fn capture(reader: &Reader, key: &Path) -> Result<Signed<Snapsh
         &signer,
         now()?,
     )?)
+}
+
+pub(super) async fn pinned_projection(client: &Client, b: &Binding) -> Result<ConfigMap> {
+    let ns = Api::<Namespace>::all(client.clone())
+        .get(&b.namespace)
+        .await
+        .map_err(|_| "cannot read target namespace")?;
+    if ns.metadata.uid.as_ref() != Some(&b.namespace_uid)
+        || ns.metadata.deletion_timestamp.is_some()
+    {
+        return Err("namespace has been replaced or is terminating".into());
+    }
+    let cm = Api::<ConfigMap>::namespaced(client.clone(), &b.namespace)
+        .get(PROFILE_NAME)
+        .await
+        .map_err(|_| "cannot read target projection")?;
+    if cm.metadata.namespace.as_ref() != Some(&b.namespace)
+        || cm.metadata.name.as_deref() != Some(PROFILE_NAME)
+        || cm.metadata.uid.as_ref() != Some(&b.projection_uid)
+        || cm.metadata.deletion_timestamp.is_some()
+        || cm
+            .metadata
+            .resource_version
+            .as_deref()
+            .is_none_or(str::is_empty)
+        || cm.binary_data.is_some()
+    {
+        return Err("projection identity mismatch or missing version".into());
+    }
+    Ok(cm)
+}
+
+pub(super) fn verify_projection(cm: &ConfigMap, b: &Binding) -> Result<Projection> {
+    Ok(Projection::verify(
+        b,
+        cm.metadata.uid.as_deref().ok_or("missing UID")?,
+        cm.data.as_ref().ok_or("projection uninitialized")?,
+        now()?,
+    )?)
+}
+
+pub(super) async fn projection(reader: &Reader, target: &str, key: Option<&Path>) -> Result<Value> {
+    let platform: Platform = document(&reader.platform, "platform")?;
+    platform.validate(now()?)?;
+    let b = platform.binding(target)?;
+    if reader.cluster != b.cluster_binding {
+        return Err("selected target belongs to another cluster".into());
+    }
+    let policy = platform
+        .clusters
+        .get(&reader.cluster)
+        .ok_or("cluster not enrolled")?;
+    platform::install_rustls_ring_provider()?;
+    let client = Client::try_from(authenticated_config(policy, reader)?)
+        .map_err(|_| "invalid projection client")?;
+    // Read the destination first. If a newer publisher changes it while
+    // collecting or signing, its resourceVersion prevents this write.
+    let mut cm = pinned_projection(&client, &b).await?;
+    let source = observe(&client, policy).await?;
+    let read = read(&source, &policy.kube_system_uid)?;
+    if let Some(key) = key {
+        let signer = Signer::from_pkcs8(&bytes(key, 4096)?)?;
+        let capture_result = Snapshot::capture(&read, &reader.cluster, policy, &signer, now()?)?;
+        let envelope = Projection::issue(&platform, target, &capture_result, &signer, now()?)?;
+        cm.data = Some(std::collections::BTreeMap::from([(
+            PROJECTION_KEY.into(),
+            serde_json::to_string(&envelope)?,
+        )]));
+        let api = Api::<ConfigMap>::namespaced(client.clone(), &b.namespace);
+        api.replace(PROFILE_NAME, &kube::api::PostParams::default(), &cm)
+            .await
+            .map_err(|_| "projection update rejected or response lost. Re-read before retry")?;
+        cm = pinned_projection(&client, &b).await?;
+    }
+    let projected = verify_projection(&cm, &b)?;
+    // A telemetry-only update can be refreshed independently. Do not
+    // report success if the canonical object moved during this command.
+    let current = observe(&client, policy).await?;
+    if current.metadata.resource_version.as_deref() != Some(read.resource_version)
+        || current.metadata.uid.as_ref() != Some(&b.source_uid)
+        || projected.snapshot.resource_version != read.resource_version
+        || current.metadata.deletion_timestamp.is_some()
+    {
+        return Err("source changed or projection lags the canonical observation".into());
+    }
+    Ok(json!({"target":target,"clusterBinding":b.cluster_binding,
+        "profileDigest":b.profile_digest,"epoch":b.epoch,"expiresAt":projected.expires_at,
+        "sourceVersion":projected.snapshot.resource_version,"projectionVersion":cm.metadata.resource_version,
+        "nodesReadySchedulable": projected.snapshot.observation.nodes_ready_schedulable}))
 }

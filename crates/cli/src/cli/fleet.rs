@@ -32,6 +32,22 @@ pub enum Action {
         #[arg(long)]
         signing_key: PathBuf,
     },
+    /// Refresh a pre-enrolled projection with a conditional update, never create it.
+    Project {
+        #[command(flatten)]
+        reader: Reader,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        signing_key: PathBuf,
+    },
+    /// Verify the cluster source and the exact target's live projection.
+    Verify {
+        #[command(flatten)]
+        reader: Reader,
+        #[arg(long)]
+        target: String,
+    },
     /// Verify the fleet's signed evidence and freeze target settings and dependencies.
     Resolve(Inputs),
     /// Compare a previously reviewed plan with a freshly resolved fleet.

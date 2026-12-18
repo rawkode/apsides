@@ -94,6 +94,21 @@ pub fn command(action: &Action) -> Result<()> {
             let runtime = tokio::runtime::Runtime::new()?;
             report::emit(&runtime.block_on(discovery::capture(reader, signing_key))?)
         }
+        Action::Project {
+            reader,
+            target,
+            signing_key,
+        } => report::emit(
+            &tokio::runtime::Runtime::new()?.block_on(discovery::projection(
+                reader,
+                target,
+                Some(signing_key),
+            ))?,
+        ),
+        Action::Verify { reader, target } => report::emit(
+            &tokio::runtime::Runtime::new()?
+                .block_on(discovery::projection(reader, target, None))?,
+        ),
         Action::Resolve(inputs) => report::emit(&resolve(inputs)?),
         Action::Triage { inputs, previous } => {
             let previous: Resolution = document(previous, "previous plan")?;
