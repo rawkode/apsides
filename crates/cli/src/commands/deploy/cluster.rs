@@ -30,7 +30,10 @@ pub(super) async fn connect(
     // Authentication comes from the invoking environment's standard Kubernetes
     // configuration, never from files or executable hooks inside the release.
     let mut config = match (compiler_core::environment_binding(&plan.ir)?, authority) {
-        (Some(_), Some(auth)) => auth.config.clone(),
+        (Some(_), Some(auth)) => {
+            auth.recheck().await?;
+            auth.config.clone()
+        }
         (None, None) => Config::infer().await?,
         (Some(_), None) => return Err("environment-bound releases require aps fleet deploy".into()),
         (None, Some(_)) => return Err("fleet activation requires a bound profile".into()),
@@ -64,14 +67,31 @@ pub(super) async fn connect(
     let domain = &verified.compiled().ir.domain;
     let compatibility = compatibility(&bootstrap, verified.compiled()).await?;
     let coordination = crate::connection::connect_coordination().await?;
-    let issued = IssuedDeployment::connect(
-        config,
-        &domain.control_namespace,
-        &domain.namespace,
-        &domain.cluster_binding,
-        &domain.id,
-    )
-    .await?
+    let issued = if let Some(auth) = authority {
+        auth.recheck().await?;
+        let guard = std::sync::Arc::new(auth.clone());
+        IssuedDeployment::connect_guarded(
+            config,
+            &domain.control_namespace,
+            &domain.namespace,
+            &domain.cluster_binding,
+            &domain.id,
+            move || {
+                let check = guard.clone();
+                async move { check.recheck().await.is_ok() }
+            },
+        )
+        .await?
+    } else {
+        IssuedDeployment::connect(
+            config,
+            &domain.control_namespace,
+            &domain.namespace,
+            &domain.cluster_binding,
+            &domain.id,
+        )
+        .await?
+    }
     .with_stores(coordination.clone(), coordination.clone(), coordination);
     Ok(DeploymentContext {
         issued,

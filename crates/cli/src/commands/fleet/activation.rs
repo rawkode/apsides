@@ -17,11 +17,15 @@ use fleet::{
 use kube::{Client, Config};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::time::{Instant, timeout_at};
 
 /// One protected invocation descriptor. Each authority comes from outside
 /// the release directory and apart from the bearer token provided by CI.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Invocation {
     platform: PathBuf,
@@ -40,6 +44,7 @@ struct Invocation {
     cluster_ca: PathBuf,
 }
 
+#[derive(Clone)]
 struct Reservation {
     reviewed: Review,
     ticket: Ticket,
@@ -49,6 +54,7 @@ struct Reservation {
 }
 
 /// Constructible only by the protected path after scoped token exchange.
+#[derive(Clone)]
 pub(crate) struct Authority {
     reservation: Reservation,
     cluster: Cluster,
@@ -56,6 +62,7 @@ pub(crate) struct Authority {
     bootstrap: Client,
     actor: Actor,
     expires_at: u64,
+    deadline: Instant,
 }
 
 const fn environment(stage: Stage) -> &'static str {
@@ -110,22 +117,23 @@ impl Reservation {
         Ok(&self.selected()?.input.profile)
     }
 
-    fn check_permit(&self) -> Result<()> {
+    fn check_permit(&self) -> Result<i64> {
         let subject = &self.ticket.subject;
         let binding = self.binding()?;
         if self.fence_policy.cluster_binding != binding.cluster_binding {
             return Err("wrong profile journal".into());
         }
-        Fence::open_read_only(&self.descriptor.fence_database, self.fence_policy.clone())?
-            .check_permit_live(
-                binding,
-                &self.descriptor.activation_permit,
-                subject.revision,
-                &digest(subject)?,
-                &digest(&("apsides.dev/fleet-activation/v1", &self.ticket))?,
-                Kind::Activation,
-            )?;
-        Ok(())
+        Ok(
+            Fence::open_read_only(&self.descriptor.fence_database, self.fence_policy.clone())?
+                .check_permit_live(
+                    binding,
+                    &self.descriptor.activation_permit,
+                    subject.revision,
+                    &digest(subject)?,
+                    &digest(&("apsides.dev/fleet-activation/v1", &self.ticket))?,
+                    Kind::Activation,
+                )?,
+        )
     }
 
     fn check_plan(&self, plan: &CompiledPlan) -> Result<()> {
@@ -176,6 +184,22 @@ impl Reservation {
     }
 }
 
+/// Snapshot a monotonic deadline in addition to the journals' wall clock
+/// watermarks. A late network response cannot extend a subordinate credential.
+fn deployment_deadline(grant: u64, permit: i64, review: i64) -> Result<Instant> {
+    let expiry = grant.min(u64::try_from(permit.min(review))?);
+    let start = Instant::now();
+    let end = UNIX_EPOCH
+        .checked_add(Duration::from_secs(expiry))
+        .ok_or("invalid activation expiry")?;
+    let remaining = end
+        .duration_since(SystemTime::now())
+        .map_err(|_| "expired activation")?;
+    start
+        .checked_add(remaining)
+        .ok_or_else(|| "invalid activation deadline".into())
+}
+
 impl Authority {
     async fn authenticate(reservation: Reservation) -> Result<Self> {
         let paths = &reservation.descriptor;
@@ -195,8 +219,14 @@ impl Authority {
         let config = discovery::config_for(&cluster, &paths.cluster_ca, grant.bearer())?;
         let bootstrap =
             Client::try_from(config.clone()).map_err(|_| "invalid deployment transport")?;
+        let deadline = deployment_deadline(
+            grant.expires_at,
+            reservation.check_permit()?,
+            reservation.reviewed.expires_at,
+        )?;
         let result = Self {
             reservation,
+            deadline,
             cluster,
             config,
             bootstrap,
@@ -288,6 +318,19 @@ impl Authority {
     /// Every iteration of the protected transition must still be authorized.
     /// A lost connection or expired permit leaves a recoverable pending ticket.
     pub(crate) async fn recheck(&self) -> Result<()> {
+        if Instant::now() >= self.deadline {
+            return Err("expired activation deadline".into());
+        }
+        timeout_at(self.deadline, self.live_evidence())
+            .await
+            .map_err(|_| "timed out checking activation")??;
+        if Instant::now() >= self.deadline {
+            return Err("activation expired during read-back".into());
+        }
+        Ok(())
+    }
+
+    async fn live_evidence(&self) -> Result<()> {
         let b = self.reservation.binding()?;
         let projected = discovery::pinned_projection(&self.bootstrap, b).await?;
         let source = discovery::observe(&self.bootstrap, &self.cluster).await?;
@@ -322,7 +365,12 @@ pub(super) async fn run(path: &Path) -> Result<Value> {
         ownership_intents: Vec::new(),
         capacity: None,
     };
-    let outcome = deploy::deploy(&args, Some(&authority)).await?;
+    let outcome = timeout_at(
+        authority.deadline,
+        Box::pin(deploy::deploy(&args, Some(&authority))),
+    )
+    .await
+    .map_err(|_| "activation expired. Preserve the pending ticket until independent read-back")??;
     Ok(
         json!({"schemaVersion":"apsides.dev/fleet-attempt/v1","ticket":ticket,
         "actor":authority.actor,"outcome":outcome,"requiresIndependentReceipt":true}),
