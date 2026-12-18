@@ -118,6 +118,7 @@ pub(super) fn command(plan: &Path, id: &str, source: &Path, output: &Path) -> Re
     let stage = compile::stage_source(&entry, &artifact)?;
     let compiled = source::plan(&stage, Mode::Production)?;
     selected.check(&compiled)?;
+    check_provenance(&compiled, lock_digest)?;
     compile::emit(&compiled, &artifact, &stage)?;
     let review = json!({
         "schemaVersion":"apsides.dev/fleet-review/v1","target":id,"planDigest":digest(&resolution)?,
@@ -130,4 +131,38 @@ pub(super) fn command(plan: &Path, id: &str, source: &Path, output: &Path) -> Re
         &serde_json::to_vec_pretty(&review)?,
     )?;
     report::emit(&review)
+}
+
+/// The checked-in lock's entry must be one of the exact TSX input modules.
+/// Reconstruct its bytes from the verified IR, excluding only our generated input.
+pub(super) fn check_provenance(plan: &compiler_core::CompiledPlan, pin: &str) -> Result<()> {
+    let inputs: Vec<BuildInput> = plan
+        .ir
+        .provenance
+        .inputs
+        .iter()
+        .filter(|i| i.path != MODULE)
+        .cloned()
+        .collect();
+    if inputs.is_empty()
+        || inputs.len() >= 128
+        || !inputs.windows(2).all(|pair| pair[0].path < pair[1].path)
+    {
+        return Err("release lacks canonical application inputs".into());
+    }
+    for entry in inputs
+        .iter()
+        .filter(|i| Path::new(&i.path).extension().and_then(|e| e.to_str()) == Some("tsx"))
+    {
+        let original = Lock {
+            entry: entry.path.clone(),
+            inputs: inputs.clone(),
+            schema_version: "apsides.dev/source-lock/v1".into(),
+        };
+        let raw = format!("{}\n", serde_json::to_string_pretty(&original)?);
+        if format!("sha256:{:x}", Sha256::digest(raw.as_bytes())) == pin {
+            return Ok(());
+        }
+    }
+    Err("release provenance differs from application lock".into())
 }
