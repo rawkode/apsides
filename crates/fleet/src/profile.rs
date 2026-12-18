@@ -54,7 +54,8 @@ impl Cluster {
             "expected a pinned canonical HTTPS origin and CA digest",
         )?;
         require(
-            uid(&self.kube_system_uid)
+            crate::signature::public_key(&self.publisher_key).is_ok()
+                && uid(&self.kube_system_uid)
                 && uid(&self.source_uid)
                 && label(&self.control_namespace)
                 && self.profile_revision > 0

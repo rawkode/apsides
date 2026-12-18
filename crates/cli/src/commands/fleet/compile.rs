@@ -52,10 +52,21 @@ fn declared(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn prepare(source: &Path, destination: &Path, target: &Target) -> Result<PathBuf> {
+fn prepare(
+    source: &Path,
+    destination: &Path,
+    target: &Target,
+    lock_digest: &str,
+) -> Result<PathBuf> {
+    if !fs::symlink_metadata(source)?.is_file() {
+        return Err("expected a regular source entry".into());
+    }
     let source = source.canonicalize()?;
     let root = source.parent().ok_or("missing source root")?;
     let raw = bytes(&root.join("apsides.lock.json"), 128 * 1024)?;
+    if format!("sha256:{:x}", Sha256::digest(&raw)) != lock_digest {
+        return Err("source lock differs from the catalog pin".into());
+    }
     let mut lock: Lock = fleet::decode(std::str::from_utf8(&raw)?, 128 * 1024, "source lock")?;
     if lock.schema_version != "apsides.dev/source-lock/v1"
         || Path::new(&lock.entry).extension().and_then(|e| e.to_str()) != Some("tsx")
@@ -100,7 +111,12 @@ pub(super) fn command(plan: &Path, id: &str, source: &Path, output: &Path) -> Re
         fs::create_dir_all(parent)?;
     }
     fs::create_dir(output)?;
-    let entry = prepare(source, &output.join("source"), &selected.input)?;
+    let lock_digest = &resolution
+        .sources
+        .get("application")
+        .ok_or("application source missing")?
+        .lock_digest;
+    let entry = prepare(source, &output.join("source"), &selected.input, lock_digest)?;
     let artifact = output.join("artifact");
     let stage = compile::stage_source(&entry, &artifact)?;
     let compiled = source::plan(&stage, Mode::Production)?;
@@ -108,7 +124,7 @@ pub(super) fn command(plan: &Path, id: &str, source: &Path, output: &Path) -> Re
     compile::emit(&compiled, &artifact, &stage)?;
     let review = json!({
         "schemaVersion":"apsides.dev/fleet-review/v1","target":id,"planDigest":digest(&resolution)?,
-        "inputDigest":selected.input_digest,"candidateDigest":resolution.candidate_digest,
+        "inputDigest":selected.input_digest,"candidateDigest":selected.candidate_digest, "sourceLockDigest":lock_digest,
         "irDigest":compiled.ir_digest,"surfaceDigest":digest(&derive_surface(&compiled))?,
         "route":selected.route,"requires":selected.requires,"productionReady":false
     });

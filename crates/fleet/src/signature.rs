@@ -39,7 +39,7 @@ impl Signer {
     }
 }
 
-fn public_key(raw: &str) -> Result<Vec<u8>> {
+pub(crate) fn public_key(raw: &str) -> Result<Vec<u8>> {
     let key = STANDARD
         .decode(raw)
         .map_err(|_| Error::Invalid("malformed Ed25519 public key"))?;

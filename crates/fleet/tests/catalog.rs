@@ -62,6 +62,7 @@ fn matrix() -> Test<(Catalog, Platform, Snapshots)> {
     let source = Source {
         repository: repository.clone(),
         revision: "a".repeat(40),
+        lock_digest: format!("sha256:{}", "a".repeat(64)),
         path: "application".into(),
     };
     let platform = Platform {
@@ -113,6 +114,28 @@ fn one_revision_seven_disjoint_targets_and_two_staging_gates() -> Test {
         plan.targets["143"].route.hostname
     );
     assert!(plan.targets["143"].requires.is_empty());
+    assert_ne!(
+        plan.targets["143"].candidate_digest,
+        plan.targets["142"].candidate_digest
+    );
+    assert_ne!(plan.targets["143"].candidate_digest, plan.candidate_digest);
+    assert_eq!(plan.targets["prod"].candidate_digest, plan.candidate_digest);
+    let mut next_pr = p.clone();
+    next_pr
+        .targets
+        .get_mut("143")
+        .ok_or("143")?
+        .preview
+        .as_mut()
+        .ok_or("preview")?
+        .head = "f".repeat(40);
+    let new_head = c.resolve(&next_pr, &s, NOW)?;
+    assert_ne!(
+        new_head.targets["143"].candidate_digest,
+        plan.targets["143"].candidate_digest
+    );
+    assert_eq!(new_head.targets["142"], plan.targets["142"]);
+    assert_eq!(new_head.candidate_digest, plan.candidate_digest);
     let mut changed = c;
     changed
         .targets
@@ -159,6 +182,9 @@ fn prevent_skipping_a_required_wave_or_retargeting_a_preview() -> Test {
 #[test]
 fn reject_overlapping_or_ambiguous_inputs() -> Test {
     let (mut c, p, s) = matrix()?;
+    let mut bad = c.clone();
+    bad.image = format!("registry.example/shop-@sha256:{}", "a".repeat(64));
+    assert!(bad.resolve(&p, &s, NOW).is_err());
     let mut overlap = p.clone();
     overlap
         .targets

@@ -153,6 +153,25 @@ impl Resolved {
         let container = &pod["containers"][0];
         let ports = &svc["spec"]["ports"];
         let url = format!("https://{}", t.hostname);
+        // This profile has no sidecars, projected volumes, ambient tokens or
+        // external configuration. Never let envFrom or a volume turn a guard
+        // into an unverified rollout input on the next restart.
+        require(
+            pod.as_object().is_some_and(|p| {
+                p.keys()
+                    .all(|k| matches!(k.as_str(), "containers" | "automountServiceAccountToken"))
+            }) && container.as_object().is_some_and(|p| {
+                p.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "name" | "image" | "env" | "ports" | "resources" | "imagePullPolicy"
+                    )
+                })
+            }) && container["env"]
+                .as_array()
+                .is_some_and(|env| env.iter().all(|v| v.get("valueFrom").is_none())),
+            "unsupported pod settings or live configuration reference",
+        )?;
         require(
             route.service == t.application
                 && route.hostname == t.hostname
@@ -165,7 +184,13 @@ impl Resolved {
                 && labels["app"] == t.application
                 && ports.as_array().is_some_and(|a| a.len() == 1)
                 && ports[0]["port"] == route.port
-                && ports[0]["targetPort"].is_u64()
+                && ports[0]["targetPort"]
+                    .as_u64()
+                    .is_some_and(|v| (1..=65535).contains(&v))
+                && container["ports"].as_array().is_some_and(|a| a.len() == 1)
+                && container["ports"][0]
+                    .get("protocol")
+                    .is_none_or(|p| p == "TCP")
                 && ports[0]["targetPort"] == container["ports"][0]["containerPort"]
                 && ports[0].get("protocol").is_none_or(|p| p == "TCP"),
             "service or routing request differs from target",

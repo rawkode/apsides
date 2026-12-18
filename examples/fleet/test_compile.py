@@ -1,0 +1,95 @@
+"""Negative controls for the two trust boundaries in fleet compile."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from demo import CATALOG, EXAMPLE, ROOT, platform_fixtures, run, write
+
+
+class CompileTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.aps = Path(os.environ.get("APS", ROOT / "target/debug/aps")).resolve()
+        self.source = self.root / "program.tsx"
+        self.source.write_bytes((EXAMPLE / "program.tsx").read_bytes())
+        self.lock = self.root / "apsides.lock.json"
+        self.lock.write_bytes((EXAMPLE / self.lock.name).read_bytes())
+        platform_fixtures(self.root, self.root)
+        self.catalog = json.loads(CATALOG.read_bytes())
+        self.output = self.root / "compiled"
+        self.plan = self.root / "plan.json"
+        self.resolve()
+
+    def resolve(self):
+        catalog = self.root / "catalog.json"
+        write(catalog, self.catalog)
+        plan = run(self.aps, "resolve", "--platform", self.root / "platform.json",
+                   "--catalog", catalog, "--snapshots", self.root / "snapshots")
+        write(self.plan, plan)
+        return plan
+
+    def change(self, before, after):
+        from hashlib import sha256
+        self.assertIn(before, self.source.read_text())
+        self.source.write_text(self.source.read_text().replace(before, after))
+        lock = json.loads(self.lock.read_bytes())
+        lock["inputs"][0]["sha256"] = sha256(self.source.read_bytes()).hexdigest()
+        write(self.lock, lock)
+        return "sha256:" + sha256(self.lock.read_bytes()).hexdigest()
+
+    def deny(self, part, source=None):
+        p = subprocess.run([self.aps, "fleet", "compile", "--plan", self.plan, "--target", "qa",
+                            "--source", source or self.source, "--output", self.output],
+                           capture_output=True, text=True, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(part, p.stderr)
+        self.assertFalse((self.output / "review.json").exists())
+
+    def test_relocked_source_requires_new_review(self):
+        digest = self.change("const Shop", "// different source\nconst Shop")
+        self.deny("source lock differs")
+        old = json.loads(self.plan.read_bytes())
+        self.catalog["sources"]["application"]["lockDigest"] = digest
+        self.assertNotEqual(old["candidateDigest"], self.resolve()["candidateDigest"])
+
+    def test_symlink_entry(self):
+        link = self.root / "linked.tsx"
+        link.symlink_to(self.source)
+        self.deny("regular source entry", link)
+
+    def test_profile_reference_in_approved_source(self):
+        pin = self.change("env: [", 'envFrom: [{configMapRef: {name: "apsides-environment"}}], env: [')
+        self.catalog["sources"]["application"]["lockDigest"] = pin
+        self.resolve()
+        self.deny("live configuration reference")
+
+    def test_udp_container_port(self):
+        pin = self.change("containerPort: 8080", 'containerPort: 8080, protocol: "UDP"')
+        self.catalog["sources"]["application"]["lockDigest"] = pin
+        self.resolve()
+        self.deny("service or routing request")
+
+    def test_tampered_target(self):
+        plan = json.loads(self.plan.read_bytes())
+        plan["targets"]["qa"]["input"]["hostname"] = "substituted.example.com"
+        write(self.plan, plan)
+        self.deny("differs from frozen input")
+
+    def test_changed_observations_do_not_change_inputs(self):
+        from demo import sign
+        plan = json.loads(self.plan.read_bytes())
+        path = self.root / "snapshots/stg-eu.json"
+        snapshot = json.loads(path.read_bytes())
+        payload = snapshot["payload"]
+        payload["observation"]["nodesReadySchedulable"] -= 1
+        write(path, sign(self.root / "stg-eu.der", "apsides.dev/environment-snapshot/v1", payload))
+        self.assertEqual(self.resolve(), plan)
+
+
+if __name__ == "__main__":
+    unittest.main()

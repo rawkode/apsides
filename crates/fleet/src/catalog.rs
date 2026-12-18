@@ -94,6 +94,7 @@ pub struct Catalog {
 pub struct Source {
     pub repository: String,
     pub revision: String,
+    pub lock_digest: String,
     pub path: String,
 }
 
@@ -121,6 +122,7 @@ pub struct Resolution {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Resolved {
+    pub candidate_digest: String,
     pub stage: Stage,
     pub requires: Vec<String>,
     pub replica_sources: BTreeMap<String, u32>,
@@ -207,6 +209,13 @@ fn image(s: &str) -> bool {
         && path.split('/').all(|part| {
             !part.is_empty()
                 && part.as_bytes()[0].is_ascii_alphanumeric()
+                && part
+                    .as_bytes()
+                    .last()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && !["..", ".-", "-.", "._", "_.", "_-", "-_", "___"]
+                    .iter()
+                    .any(|bad| part.contains(bad))
                 && part.bytes().all(|c| {
                     c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_')
                 })
@@ -261,6 +270,7 @@ impl Platform {
             )?;
         }
         let mut namespaces = BTreeSet::new();
+        let mut live_uids = BTreeSet::new();
         let mut domains = BTreeSet::new();
         let mut stages = BTreeSet::new();
         let mut previews = BTreeSet::new();
@@ -272,12 +282,21 @@ impl Platform {
             require(
                 label(id)
                     && label(&e.domain)
+                    && e.domain.len() <= 40
                     && label(&e.namespace)
                     && label(&e.dns_label)
                     && uid(&e.namespace_uid)
                     && uid(&e.projection_uid)
                     && repository(&e.policy_ref)
                     && e.namespace != c.control_namespace
+                    && !matches!(
+                        e.namespace.as_str(),
+                        "default" | "kube-system" | "kube-public" | "kube-node-lease"
+                    )
+                    && live_uids.insert((&e.cluster_binding, &e.namespace_uid))
+                    && live_uids.insert((&e.cluster_binding, &e.projection_uid))
+                    && e.projection_uid != c.source_uid
+                    && e.namespace_uid != c.kube_system_uid
                     && namespaces.insert((&e.cluster_binding, &e.namespace))
                     && domains.insert((&e.cluster_binding, &e.domain)),
                 "invalid or overlapping domain enrollment",
@@ -334,6 +353,7 @@ impl Catalog {
                 label(id)
                     && repository(&s.repository)
                     && revision(&s.revision)
+                    && sha256(&s.lock_digest)
                     && s.path.len() <= 512
                     && s.path.split('/').all(|part| {
                         !matches!(part, "" | "." | "..")
@@ -456,7 +476,22 @@ impl Catalog {
             .filter(|(_, peer)| Some(peer.stage) == e.stage.predecessor())
             .map(|(key, _)| key.clone())
             .collect();
+        // A PR consumes the protected controller source and a distinct untrusted
+        // application revision. It cannot borrow the release candidate identity.
+        let candidate_digest = match &e.preview {
+            Some(pr) => digest(&(
+                "preview",
+                &p.repository,
+                pr.pull_request,
+                pr.lifecycle,
+                &pr.head,
+                &pr.image,
+                &self.sources,
+            ))?,
+            None => digest(&(&self.image, &self.sources))?,
+        };
         Ok(Resolved {
+            candidate_digest,
             stage: e.stage,
             requires,
             replica_sources,
