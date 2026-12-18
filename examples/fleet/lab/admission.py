@@ -44,12 +44,12 @@ def prepare(server, registry, output):
     return {"qa-01": server.request(cm_url(CONTROL))["metadata"]["resourceVersion"]}
 
 
-def account(server, name, namespace, rules):
+def account(server, name, namespace, rules, home=CONTROL):
     """Real TokenRequest identities with specific fixture permissions."""
-    path = NS + CONTROL + "/serviceaccounts"
+    path = NS + home + "/serviceaccounts"
     account = server.request(path, "POST", {"kind": "ServiceAccount", "apiVersion": "v1",
                              "metadata": {"name": name}, "automountServiceAccountToken": False})
-    user = "system:serviceaccount:" + CONTROL + ":" + name
+    user = "system:serviceaccount:" + home + ":" + name
     token = server.request(path + "/" + name + "/token", "POST", {
         "kind": "TokenRequest", "apiVersion": "authentication.k8s.io/v1",
         "spec": {"audiences": ["https://kubernetes.default.svc"], "expirationSeconds": 600}})
@@ -60,7 +60,7 @@ def account(server, name, namespace, rules):
                                               "metadata": meta, "rules": rules})
     server.request(rbac + "/rolebindings", "POST", {"apiVersion": ROLE + "/v1", "kind": "RoleBinding",
         "metadata": meta, "roleRef": {"apiGroup": ROLE, "kind": "Role", "name": meta["name"]},
-        "subjects": [{"kind": "ServiceAccount", "name": name, "namespace": CONTROL}]})
+        "subjects": [{"kind": "ServiceAccount", "name": name, "namespace": home}]})
     return user, account["metadata"]["uid"]
 
 
@@ -131,6 +131,66 @@ def register(api, port, proc):
                 content_type=PATCH)
 
 
+def unreviewed(body):
+    """Changes a legitimate writer could submit alongside reviewed fields."""
+    obj = deepcopy(body)
+    obj["metadata"].setdefault("annotations", {})["example.com/inject"] = "yes"
+    yield obj
+    if body["kind"] == "Deployment":
+        obj = deepcopy(body)
+        obj["spec"]["paused"] = True
+        yield obj
+        obj = deepcopy(body)
+        container = obj["spec"]["template"]["spec"]["containers"][0]
+        container["readinessProbe"] = {"exec": {"command": ["/bin/true"]}}
+        yield obj
+    elif body["kind"] == "ConfigMap":
+        yield {**body, "immutable": True}
+    elif body["kind"] == "Service":
+        obj = deepcopy(body)
+        obj["spec"]["publishNotReadyAddresses"] = True
+        yield obj
+
+
+def check_writes(api, paths, resources, user):
+    controller, _ = account(api, "deployment-controller", APP, [
+        {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["update"]}], "kube-system")
+    for resource in resources:
+        path, body = paths[resource["kind"]], resource["desired"]
+        api.request(path + "?dryRun=All", "POST", body, user)
+        for extra in unreviewed(body):
+            held(api.request(path + "?dryRun=All", "POST", extra, user, (403,)))
+        if resource["kind"] == "Service":
+            fixed = deepcopy(body)
+            fixed["spec"]["clusterIP"] = "10.96.0.75"
+            held(api.request(path + "?dryRun=All", "POST", fixed, user, (403,)))
+        api.request(path, "POST", body, user)
+        url = path + "/" + body["metadata"]["name"]
+        stored = api.request(url)
+        api.request(url + "?dryRun=All", "PUT", stored, user)
+        for extra in unreviewed(stored):
+            held(api.request(url + "?dryRun=All", "PUT", extra, user, (403,)))
+        if api.request(url) != stored:
+            raise AssertionError("a rejected write reached storage")
+        if resource["kind"] == "Deployment":
+            obj = deepcopy(stored)
+            obj["metadata"].setdefault("annotations", {})["deployment.kubernetes.io/revision"] = "1"
+            held(api.request(url + "?dryRun=All", "PUT", obj, user, (403,)))
+            held(api.request(url + "?dryRun=All", "PUT", next(unreviewed(obj)), controller, (403,)))
+            updated = api.request(url, "PUT", obj, controller)
+            api.request(url + "?dryRun=All", "PUT", updated, user)
+
+
+def check_ca(api, path, user):
+    publisher, _ = account(api, "root-ca-cert-publisher", APP, [
+        {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["create", "update"]}], "kube-system")
+    ca = {"kind": "ConfigMap", "apiVersion": "v1", "metadata": {"name": "kube-root-ca.crt"}}
+    held(api.request(path + "?dryRun=All", "POST", ca, user, (403,)))
+    obj = api.request(path, "POST", ca, publisher)
+    held(api.request(path + "/kube-root-ca.crt?dryRun=All", "PUT", obj, user, (403,)))
+    api.request(path + "/kube-root-ca.crt?dryRun=All", "PUT", obj, publisher)
+
+
 def exercise(api, user, cutover, writer, active, drill):
     folder = api.folder
     resources = json.loads(Path(writer["ir"]).read_bytes())["resources"]
@@ -147,10 +207,7 @@ def exercise(api, user, cutover, writer, active, drill):
         write(folder / "writer.json", {**writer, field: "wrong"})
         held(api.request(paths["Service"] + "?dryRun=All", "POST", desired, user, expect=(403,)))
     write(folder / "writer.json", writer)
-    for resource in resources:
-        path, body = paths[resource["kind"]], resource["desired"]
-        api.request(path + "?dryRun=All", "POST", body, user)
-        api.request(path, "POST", body, user)
+    check_writes(api, paths, resources, user)
     obj = api.request(svc)
     api.request(svc, "PUT", obj, user)
     held(api.request(svc, "PATCH", {"spec": {"selector": {"app": "peer"}}}, user, (403,), PATCH))
@@ -169,6 +226,7 @@ def exercise(api, user, cutover, writer, active, drill):
     next_source["data"]["profile.json"] = json.dumps(profile)
     held(api.request(source, "PUT", next_source, cutover, expect=(403,)))
     drill.freeze("qa")
+    check_ca(api, paths["ConfigMap"], user)
     held(api.request(svc, "PUT", api.request(svc), user, expect=(403,)))
     held(api.request(source, "PUT", next_source, cutover, expect=(403,)))
     lane = drill.fence("qa")

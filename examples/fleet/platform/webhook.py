@@ -35,7 +35,8 @@ def registration(endpoint, ca, namespaces):
                 webhook("writer", namespaces, [rule("", ["configmaps", "services"]),
                         rule("apps", ["deployments", "deployments/scale"])],
                         "request.resource.resource != 'configmaps' || "
-                        f"!(request.name in ['{PROFILE}', 'kube-root-ca.crt'])"),
+                        f"(request.name != '{PROFILE}' && !(request.name == 'kube-root-ca.crt' && "
+                        "request.userInfo.username == 'system:serviceaccount:kube-system:root-ca-cert-publisher'))"),
                 webhook("publication", [CONTROL], [rule("", ["configmaps"])],
                         f"request.userInfo.username == '{identity('cutover')}'") ]}
 

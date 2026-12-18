@@ -17,12 +17,21 @@ impl Writer {
         let subject = &self.subject;
         let release = &subject.release;
         let identity = deploy::allocation_names(&release.registry_uid, release.sequence)?;
-        principal(
-            request,
-            &policy.cluster.control_namespace,
-            &identity.service_account_name,
-            &self.service_account_uid,
-        )?;
+        let controller = request["userInfo"]["username"]
+            == "system:serviceaccount:kube-system:deployment-controller";
+        if controller {
+            if kind != "Deployment" || request["operation"] != "UPDATE" {
+                return Err("unsupported deployment controller operation".into());
+            }
+            revision_only(&request["oldObject"], &request["object"])?;
+        } else {
+            principal(
+                request,
+                &policy.cluster.control_namespace,
+                &identity.service_account_name,
+                &self.service_account_uid,
+            )?;
+        }
         let resolution: Resolution = document(&self.resolution, "protected resolution")?;
         let entry = resolution.checked_target(&subject.target)?;
         let binding = &entry.input.profile;
@@ -46,64 +55,181 @@ impl Writer {
             .iter()
             .find(|r| r.kind == kind && r.name == name && r.namespace == ns)
             .ok_or("resource is outside reviewed scope")?;
-        check_object(&resource.desired, &request["object"])?;
+        let baseline = if controller {
+            &request["object"]
+        } else {
+            &request["oldObject"]
+        };
+        check_object(&resource.desired, &request["object"], baseline)?;
         Ok(binding.clone())
     }
 }
 
-// Admission objects include server defaults, allocation fields and controller
-// metadata. Match every requested value and the entire membership of arrays.
-// Platform policy and the runtime ownership check still govern extra fields.
-fn contains(actual: &Value, expected: &Value) -> bool {
-    match expected {
-        Value::Object(fields) => {
-            actual.is_object()
-                && fields
-                    .iter()
-                    .all(|(k, v)| actual.get(k).is_some_and(|a| contains(a, v)))
-        }
-        Value::Array(items) => actual.as_array().is_some_and(|a| {
-            a.len() == items.len() && a.iter().zip(items).all(|(x, y)| contains(x, y))
-        }),
-        _ => actual == expected,
+const REVISION: &str = "deployment.kubernetes.io/revision";
+
+fn revision_only(old: &Value, new: &Value) -> Result<()> {
+    let next = &new["metadata"]["annotations"][REVISION];
+    if next
+        .as_str()
+        .and_then(|s| s.parse::<u64>().ok())
+        .is_none_or(|v| v == 0)
+    {
+        return Err("invalid deployment revision".into());
     }
+    let mut expected = old.clone();
+    expected["metadata"]["annotations"][REVISION] = next.clone();
+    let mut actual = new.clone();
+    for obj in [&mut expected, &mut actual] {
+        let meta = obj["metadata"].as_object_mut().ok_or("missing metadata")?;
+        meta.remove("managedFields");
+        // Updating a Deployment annotation may also advance its generation.
+        meta.remove("generation");
+    }
+    if actual != expected {
+        return Err("unexpected deployment controller change".into());
+    }
+    Ok(())
 }
 
-fn check_object(expected: &Value, actual: &Value) -> Result<()> {
-    if !contains(actual, expected) {
-        return Err("unapproved workload change".into());
+// Compare the whole object after allowing only the known v1.34 defaults.
+// A new default from another server version is a hold until separately reviewed.
+fn defaults(approved: &mut Value, proposed: &Value, values: &Value) -> Result<()> {
+    let fields = approved.as_object_mut().ok_or("expected reviewed object")?;
+    for (key, value) in values.as_object().ok_or("expected defaults")? {
+        if proposed.get(key).is_some() && !fields.contains_key(key) {
+            fields.insert(key.clone(), value.clone());
+        }
     }
-    let spec = &actual["spec"];
-    let ok = match actual["kind"].as_str() {
-        Some("ConfigMap") => actual["data"] == expected["data"] && actual["binaryData"].is_null(),
-        Some("Service") => {
-            spec["selector"] == expected["spec"]["selector"]
-                && spec["type"] == "ClusterIP"
-                && spec["externalIPs"].is_null()
-                && spec["externalName"].is_null()
+    Ok(())
+}
+
+fn ports(approved: &mut Value, proposed: &Value) -> Result<()> {
+    if let Some(items) = approved["ports"].as_array_mut() {
+        for (i, port) in items.iter_mut().enumerate() {
+            defaults(
+                port,
+                &proposed["ports"][i],
+                &serde_json::json!({"protocol":"TCP"}),
+            )?;
         }
+    }
+    Ok(())
+}
+
+fn deployment(approved: &mut Value, proposed: &Value) -> Result<()> {
+    defaults(
+        approved,
+        proposed,
+        &serde_json::json!({
+            "strategy":{"type":"RollingUpdate","rollingUpdate":{"maxUnavailable":"25%", "maxSurge":"25%"}},
+            "revisionHistoryLimit":10, "progressDeadlineSeconds":600
+        }),
+    )?;
+    let pod = &mut approved["template"]["spec"];
+    let actual = &proposed["template"]["spec"];
+    defaults(
+        pod,
+        actual,
+        &serde_json::json!({
+            "restartPolicy":"Always", "terminationGracePeriodSeconds":30,
+            "dnsPolicy":"ClusterFirst", "schedulerName":"default-scheduler"
+        }),
+    )?;
+    let containers = pod["containers"]
+        .as_array_mut()
+        .ok_or("missing containers")?;
+    for (i, container) in containers.iter_mut().enumerate() {
+        let seen = &actual["containers"][i];
+        defaults(
+            container,
+            seen,
+            &serde_json::json!({
+                "terminationMessagePath":"/dev/termination-log",
+                "terminationMessagePolicy":"File", "imagePullPolicy":"IfNotPresent"
+            }),
+        )?;
+        ports(container, seen)?;
+    }
+    Ok(())
+}
+
+fn service(approved: &mut Value, proposed: &Value, old: &Value) -> Result<()> {
+    ports(approved, proposed)?;
+    defaults(
+        approved,
+        proposed,
+        &serde_json::json!({
+            "type":"ClusterIP", "sessionAffinity":"None", "internalTrafficPolicy":"Cluster",
+            "ipFamilyPolicy":"SingleStack"
+        }),
+    )?;
+    // The API allocates the Service IP before validating admission. Accept
+    // exactly one consistent allocation and preserve it across updates.
+    let allocation = if old.is_null() { proposed } else { old };
+    let ip = allocation["clusterIP"]
+        .as_str()
+        .ok_or("missing allocation")?;
+    let address: std::net::IpAddr = ip.parse()?;
+    if address.is_unspecified() || address.is_loopback() || address.is_multicast() {
+        return Err("unexpected Service IP".into());
+    }
+    let family = if address.is_ipv4() { "IPv4" } else { "IPv6" };
+    approved["clusterIP"] = serde_json::json!(ip);
+    approved["clusterIPs"] = serde_json::json!([ip]);
+    approved["ipFamilies"] = serde_json::json!([family]);
+    Ok(())
+}
+
+fn check_object(expected: &Value, actual: &Value, old: &Value) -> Result<()> {
+    if actual["kind"] == "Service" && old.is_null() {
+        let managers = actual["metadata"]["managedFields"]
+            .as_array()
+            .ok_or("missing Service managed fields")?;
+        let mut witnessed = false;
+        for entry in managers {
+            let owned = &entry["fieldsV1"]["f:spec"];
+            witnessed |= owned.get("f:ports").is_some();
+            if ["f:clusterIP", "f:clusterIPs", "f:ipFamilies"]
+                .iter()
+                .any(|name| owned.get(*name).is_some())
+            {
+                return Err("explicit Service allocation".into());
+            }
+        }
+        if !witnessed {
+            return Err("unattributed Service".into());
+        }
+    }
+    let mut approved = expected.clone();
+    let mut proposed = actual.clone();
+    let obj = proposed.as_object_mut().ok_or("empty submission")?;
+    obj.remove("status");
+    let meta = obj
+        .get_mut("metadata")
+        .and_then(Value::as_object_mut)
+        .ok_or("missing metadata")?;
+    for field in [
+        "uid",
+        "resourceVersion",
+        "generation",
+        "creationTimestamp",
+        "managedFields",
+    ] {
+        meta.remove(field);
+    }
+    match expected["kind"].as_str() {
+        Some("ConfigMap") => {}
+        Some("Service") => service(&mut approved["spec"], &proposed["spec"], &old["spec"])?,
         Some("Deployment") => {
-            let pod = &spec["template"]["spec"];
-            let container = &pod["containers"][0];
-            spec["selector"] == expected["spec"]["selector"]
-                && pod["volumes"].is_null()
-                && pod["initContainers"].is_null()
-                && pod["ephemeralContainers"].is_null()
-                && ["hostPID", "hostIPC", "hostNetwork"]
-                    .iter()
-                    .all(|k| pod[k] != true)
-                && container["envFrom"].is_null()
-                && container["volumeMounts"].is_null()
-                && container["command"].is_null()
-                && container["args"].is_null()
-                && container["lifecycle"].is_null()
-                && container["securityContext"]["privileged"] != true
-                && container["securityContext"]["capabilities"]["add"].is_null()
+            if let Some(value) = old["metadata"]["annotations"].get(REVISION) {
+                approved["metadata"]["annotations"][REVISION] = value.clone();
+            }
+            deployment(&mut approved["spec"], &proposed["spec"])?;
         }
-        _ => false,
-    };
-    if !ok {
-        return Err("unexpected workload settings".into());
+        _ => return Err("unexpected workload kind".into()),
+    }
+    if proposed != approved {
+        return Err("unapproved workload fields or default changes".into());
     }
     Ok(())
 }
