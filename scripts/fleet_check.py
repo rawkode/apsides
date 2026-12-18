@@ -49,6 +49,7 @@ def reactions(work):
 
 def contracts(work):
     run("cargo", "test", "--locked", "-p", "fleet")
+    run("cargo", "test", "--locked", "-p", "cli", "--bin", "aps", "--", "commands::fleet::")
     for folder in ("examples/fleet", "examples/fleet/ci", "examples/fleet/capacity", "compatibility"):
         run(PY, "-m", "unittest", "discover", "-s", folder, "-v")
     run(PY, "tests/test_release_workflow.py")
