@@ -90,7 +90,7 @@ def cli(aps, server, folder, target, action, user, error=None, **override):
     args = [aps, "fleet", action, "--platform", platform, "--cluster", target,
             "--ca", ca, "--token-file", token]
     if action in ("capture", "project"):
-        args.extend(["--signing-key", folder / (target + ".der")])
+        args.extend(["--signing-key", override.get("signing_key", folder / (target + ".der"))])
     if action != "capture":
         args.extend(["--target", target])
     result = subprocess.run(args, capture_output=True, text=True, timeout=30)

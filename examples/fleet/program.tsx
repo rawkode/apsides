@@ -4,6 +4,11 @@ import { target } from "./apsides.target.ts";
 
 const Shop = () => {
   useConfigMap({ id: "cluster-profile", name: "apsides-environment" });
+  // The local traffic fixture uses the same pinned Podinfo image as the
+  // Flux fixture. Only this diagnostic image gets the HTTP identity probe.
+  const image: string = target.image;
+  const podinfo = image ===
+    "ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0";
   const labels = { app: target.application };
   const metadata = { name: target.application, namespace: target.namespace };
   return (
@@ -39,7 +44,22 @@ const Shop = () => {
                   capabilities: { drop: ["ALL"] },
                 },
                 ports: [{ containerPort: 8080 }],
-                env: [{ name: "PUBLIC_URL", value: "https://" + target.hostname }],
+                env: [
+                  { name: "PUBLIC_URL", value: "https://" + target.hostname },
+                  ...(podinfo
+                    ? [
+                      { name: "PODINFO_PORT", value: "8080" },
+                      {
+                        name: "PODINFO_UI_MESSAGE",
+                        value: JSON.stringify({
+                          target: target.id,
+                          image: target.image,
+                          url: "https://" + target.hostname,
+                        }),
+                      },
+                    ]
+                    : []),
+                ],
                 resources: {
                   requests: { cpu: "10m", memory: "16Mi" },
                   limits: { cpu: "100m", memory: "64Mi" },

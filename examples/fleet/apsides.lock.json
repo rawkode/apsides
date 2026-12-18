@@ -3,7 +3,7 @@
   "inputs": [
     {
       "path": "program.tsx",
-      "sha256": "bbb089d7240e18f4450f8300e6cdca83e6c30f7eab92b5cecc54502ffedf3859"
+      "sha256": "28b4526ada81d7fc2fd72c73f1581071ca7097fd0e30b293366169f9a99c90c6"
     }
   ],
   "schemaVersion": "apsides.dev/source-lock/v1"
