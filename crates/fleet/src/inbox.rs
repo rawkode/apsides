@@ -189,7 +189,7 @@ pub struct Reply {
     pub publication: Option<Data>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Pending {
     accepted_at: u64,
@@ -197,7 +197,7 @@ struct Pending {
     status: Outstanding,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Lane {
     policy: String,
@@ -233,14 +233,30 @@ impl Inbox {
         Ok(Self { connection, policy })
     }
 
-    /// Make one atomic transition using trusted Unix seconds. No response is
+    /// Make a transition with a supplied clock for deterministic replay.
+    /// Live callers use [Self::execute_live] to sample after lock acquisition.
+    /// No response is
     /// returned before commit. Never dispatch again after an ambiguous failure.
     ///
     /// # Errors
     /// Returns a redacted error on failed verification, stale evidence, a
     /// conflicting transition, an exhausted budget or a storage failure.
     pub fn execute(&mut self, command: Command, now: u64) -> Result<Reply> {
-        storage::execute(&mut self.connection, &self.policy, command, now)
+        storage::execute(&mut self.connection, &self.policy, command, || Ok(now))
+    }
+
+    /// Run a command using a fresh clock sampled under the SQLite writer lock.
+    /// Expiry and clock observations persist even on a rejected command.
+    ///
+    /// # Errors
+    /// As [Self::execute], including unavailable or regressing system time.
+    pub fn execute_live(&mut self, command: Command) -> Result<Reply> {
+        storage::execute(&mut self.connection, &self.policy, command, || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .map_err(|_| Error::Invalid("occurrence clock unavailable"))
+        })
     }
 }
 
@@ -256,7 +272,7 @@ fn fresh(observed: u64, expires: u64, now: u64) -> Result<()> {
 }
 
 impl Lane {
-    fn apply(&mut self, policy: &Policy, command: Command, now: u64) -> Result<Option<Data>> {
+    fn observe(&mut self, now: u64) -> Result<()> {
         require(
             now >= self.clock && (1..=MAX_TIME).contains(&now),
             "occurrence clock regressed or out of bounds",
@@ -268,6 +284,11 @@ impl Lane {
             item.status.phase = Phase::Dead;
             item.status.dead_at = Some(item.status.expires_at);
         }
+        self.clock = now;
+        Ok(())
+    }
+
+    fn apply(&mut self, policy: &Policy, command: Command, now: u64) -> Result<Option<Data>> {
         match command {
             Command::Accept { input } => self.accept(policy, input, now)?,
             Command::Resolve { receipt } => self.resolve(policy, &receipt, now)?,

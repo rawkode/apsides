@@ -64,7 +64,7 @@ fn accept_command(policy: &Policy, data: Data, key: &Signer) -> fleet::Result<Co
 }
 ```
 
-Serialize this command with `serde_json::to_vec`. The trusted consumer calls `Inbox::open(path, policy)?.execute(command, unix_seconds)` with a local clock. Validate the ticket and current evidence independently before any effect. A ticket alone grants no authority. The owner must enforce idempotency for the supplied key and refuse reuse for different input. Retain signed evidence by digest independently of SQLite.
+Serialize this command with `serde_json::to_vec`. The trusted consumer calls `Inbox::open(path, policy)?.execute_live(command)` with the clock sampled after SQLite grants the writer lock. Validate the ticket and current evidence independently before any effect. A ticket alone grants no authority. The owner must enforce idempotency for the supplied key and refuse reuse for different input. Retain signed evidence by digest independently of SQLite.
 
 ## Recovery
 
@@ -72,6 +72,6 @@ Serialize this command with `serde_json::to_vec`. The trusted consumer calls `In
 - Time fields are Unix seconds. Inputs require `observedAt <= asOf <= now < expiresAt`. Signed statements are valid for at most 300 seconds. A fresh read-back can settle an old uncertain ticket after its input expires. No new dispatch is allowed then.
 - A conclusive negative receipt schedules exponential delay with stable per-key jitter. Inspect `readyAt` before retrying. Failed or expired items become dead letters. Early operator orders and attempts to retire uncertainty fail closed.
 - Keep one non-reusing sequence issuer per lane. The cursor blocks replay after bounded receipt eviction. Recent ID reuse is rejected. The sink must remember IDs beyond this window if a producer can reissue an old ID under a new sequence. The sink key binds tenant, domain, source, scenario and ID across generation changes.
-- Each transition uses an immediate SQLite transaction, WAL and full synchronization. Clock regression, checksum failure or incompatible state holds work. The local checksum detects corruption. An independently protected checkpoint is required to detect rollback of an entire database. Back up the consistent SQLite state, including committed WAL content. Before restoring, fence writers and reconcile pending tickets and the last cursor with the external owner.
+- Each transition uses an immediate SQLite transaction, WAL and full synchronization. Even rejected commands persist the trusted clock watermark and newly observed expiry. Clock regression, checksum failure or incompatible state holds work. The local checksum detects corruption. An independently protected checkpoint is required to detect rollback of an entire database. Back up the consistent SQLite state, including committed WAL content. Before restoring, fence writers and reconcile pending tickets and the last cursor with the external owner.
 
 Run `cargo test --offline -p fleet --test inbox`. The tests use ephemeral keys, the four handler fixtures, a concurrent writer race, abrupt process exit and [shared Quint traces](../../verification/traces/occurrence.json). The sink is simulated. These tests qualify neither remote storage nor live external effects.

@@ -272,7 +272,6 @@ fn strict_ingress_rejects_scope_signature_replay_deadline_and_shape_changes() ->
         assert!(db.execute(Command::Accept { input }, NOW).is_err());
     }
     assert!(db.execute(lane.accept()?, NOW - 1).is_err());
-    assert!(db.execute(lane.accept()?, NOW + 290).is_err());
     let accepted = pending(db.execute(lane.accept()?, NOW)?)?;
     assert!(db.execute(Command::Publish, NOW - 1).is_err());
     assert!(db.execute(lane.dispatch(&accepted), NOW + 290).is_err());
@@ -528,6 +527,59 @@ fn valid_hold_cannot_dispatch_and_early_retirement_order_is_rejected() -> Test {
     let early = lane.order(&ready, Resolution::Retire, ready.expires_at - 1)?;
     assert!(db.execute(early, ready.expires_at).is_err());
     let dead = pending(db.execute(Command::Status, ready.expires_at)?)?;
+    assert_eq!(dead.phase, Phase::Dead);
+    assert_eq!(dead.attempts, 0);
+    Ok(())
+}
+
+#[test]
+fn rejected_commands_persist_expiry_and_time_across_reopen() -> Test {
+    let lane = Lane::new(Scenario::Promotion)?;
+    let mut db = lane.create()?;
+    let ready = pending(db.execute(lane.accept()?, NOW)?)?;
+    assert!(db.execute(lane.accept()?, NOW + 50).is_err());
+    drop(db);
+    let mut db = lane.reopen()?;
+    assert!(db.execute(Command::Publish, NOW + 49).is_err());
+    assert!(db.execute(lane.dispatch(&ready), ready.expires_at).is_err());
+    drop(db);
+    let mut db = lane.reopen()?;
+    assert!(
+        db.execute(lane.dispatch(&ready), ready.expires_at - 1)
+            .is_err()
+    );
+    let dead = pending(db.execute(Command::Status, ready.expires_at)?)?;
+    assert_eq!(dead.phase, Phase::Dead);
+    assert_eq!(dead.attempts, 0);
+    Ok(())
+}
+
+#[test]
+fn live_clock_is_sampled_after_waiting_for_writer_lock() -> Test {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let mut lane = Lane::new(Scenario::Promotion)?;
+    let mut db = lane.create()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    for fields in [&mut lane.fixture.input, &mut lane.fixture.result] {
+        for key in ["asOf", "observedAt"] {
+            fields.insert(key.into(), now.to_string());
+        }
+        fields.insert("expiresAt".into(), (now + 1).to_string());
+    }
+    let ready = pending(db.execute(lane.accept()?, now)?)?;
+    let mut locker = rusqlite::Connection::open(&lane.path)?;
+    let lock = locker.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let command = lane.dispatch(&ready);
+    let worker = thread::spawn(move || db.execute_live(command));
+    thread::sleep(Duration::from_secs(2));
+    lock.commit()?;
+    let error = worker
+        .join()
+        .map_err(|_| "worker failed")?
+        .err()
+        .ok_or("expired item dispatched")?;
+    assert!(error.to_string().contains("held or awaiting retry"));
+    let dead = pending(lane.reopen()?.execute_live(Command::Status)?)?;
     assert_eq!(dead.phase, Phase::Dead);
     assert_eq!(dead.attempts, 0);
     Ok(())

@@ -179,14 +179,21 @@ pub(super) fn execute(
     db: &mut Connection,
     policy: &Policy,
     command: Command,
-    now: u64,
+    clock: impl FnOnce() -> Result<u64>,
 ) -> Result<Reply> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| STORAGE)?;
     let mut lane = load(&tx, policy)?;
-    let publication = lane.apply(policy, command, now)?;
-    lane.clock = now;
+    let now = clock()?;
+    lane.observe(now)?;
+    // Rejecting a command must not rewind independently observed time or
+    // expiry. Discard *only* its tentative changes, then commit the observation.
+    let mut candidate = lane.clone();
+    let publication = candidate.apply(policy, command, now);
+    if publication.is_ok() {
+        lane = candidate;
+    }
     lane.validate(policy)?;
     let checkpoint = digest(&lane)?;
     let body = serde_json::to_string(&lane).map_err(|_| STORAGE)?;
@@ -203,6 +210,6 @@ pub(super) fn execute(
         checkpoint,
         outstanding: lane.pending.map(|p| p.status),
         receipts: lane.receipts,
-        publication,
+        publication: publication?,
     })
 }

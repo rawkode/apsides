@@ -84,7 +84,7 @@ pub fn command(action: &Action) -> Result<()> {
                 .map(|p| document(p, "occurrence command"))
                 .transpose()?
                 .unwrap_or(Command::Status);
-            report::emit(&lane.execute(operation, now()?.try_into()?)?)
+            report::emit(&lane.execute_live(operation)?)
         }
         Action::Inspect { object } => report::emit(&discovery::inspect(object)?),
         Action::Capture {
