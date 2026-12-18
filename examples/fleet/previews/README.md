@@ -27,7 +27,7 @@ admission controls and uses minimal storage schemas for Certificate and DNSEndpo
 | Privilege separation | A PR author cannot create namespaces. A router cannot claim a peer's hostname via Ingress, Certificate or DNSEndpoint. Cleanup cannot delete a peer's route or namespace. Admission denies additional NetworkPolicies from the provisioner. An independently injected policy blocks enrollment. |
 | 12 simultaneous PRs, four slots | Exactly four distinct hosts and namespace UIDs. The API denies a PVC dry run after a simulated quota status update. Duplicate retries preserve identity. A terminating namespace still consumes capacity. |
 | [A8](../../../docs/ROADMAP.md) | List 101 PRs across two pages during a close. Keep the omitted open PR and unrelated PVC. Hold on a missing direct read or cycling cursor. |
-| Recovery | Reject stale approvals after reopen, recheck after each delete, retain writer uncertainty, refuse a lost create response, same-name replacements, foreign PVCs and stale namespace UID or resourceVersion. |
+| Recovery | Persist the platform time watermark even on denied attempts. Reject stale approvals after clock rollback, restart or reopen, recheck after each delete, retain writer uncertainty, refuse a lost create response, same-name replacements, foreign PVCs and stale namespace UID or resourceVersion. |
 
 ## Operate the adapter
 

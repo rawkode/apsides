@@ -103,6 +103,8 @@ class Previews:
                 db.executescript("""
                     CREATE TABLE policy(id INTEGER PRIMARY KEY, uid TEXT, capacity INTEGER);
                     CREATE TABLE observed(pr INTEGER PRIMARY KEY, body TEXT);
+                    CREATE TABLE watermark(id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL);
+                    INSERT INTO watermark VALUES(1,0);
                     CREATE TABLE slots(
                         pr INTEGER, cycle INTEGER, host TEXT UNIQUE, preview TEXT, uids TEXT, phase TEXT,
                         PRIMARY KEY(pr, cycle));
@@ -114,6 +116,18 @@ class Previews:
     def _connect(self):
         require(self.path.is_file() and not self.path.is_symlink(), "missing protected inventory")
         return closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=10))
+
+    def _time(self, db):
+        # Commit every observation before checking deadlines, including denials.
+        # Use the same serialized time for all workers sharing this inventory.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self.clock()
+            require(positive(current) and current < 2**63, "invalid platform clock")
+            prior = db.execute("SELECT at FROM watermark WHERE id=1").fetchone()
+            require(prior and current >= prior[0], "platform clock regressed")
+            db.execute("UPDATE watermark SET at=? WHERE id=1", (current,))
+        return current
 
     def scan(self, grants, approvals=()):
         # Enumerate first. A lost page or failed direct read never becomes a close.
@@ -133,6 +147,7 @@ class Previews:
         # Separate local processes share a PR lock and a transactional host registry.
         with (self.directory / f"pr-{number}.lock").open("a") as lock, self._connect() as db:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            self._time(db)
             pull = direct(self.source, number)
             record(db, pull)
             target, retirements, active = None, [], pull.open
@@ -141,7 +156,7 @@ class Previews:
             for preview, uids, phase in rows:
                 old = json.loads(preview)
                 same = pull.lifecycle == old["lifecycle"]
-                if same and active and phase == "reserved" and self.clock() < old["expiresAt"]:
+                if same and active and phase == "reserved" and self._time(db) < old["expiresAt"]:
                     continue
                 if same:
                     active = False
@@ -158,15 +173,16 @@ class Previews:
             # Keep the newer watermark even when this attempt is interrupted.
             record(db, current)
             raise Hold("PR changed before effect")
-        now = self.clock()
+        now = self._time(db)
         require(now < deadline, "expired authorization")
         if old:
             require(not pull.open or pull.lifecycle > old["lifecycle"] or now >= old["expiresAt"],
                     "preview still active")
 
     def _provision(self, db, pull, grant):
+        now = self._time(db)
         require(isinstance(grant, Grant) and grant.pull == pull and positive(grant.expires_at)
-                and self.clock() < grant.expires_at <= self.clock() + 3600
+                and now < grant.expires_at <= now + 3600
                 and isinstance(grant.image, str)
                 and re.fullmatch("example[.]com/shop@sha256:[0-9a-f]{64}", grant.image),
                 "unreviewed PR, mutable image or invalid lifetime")
@@ -222,7 +238,7 @@ class Previews:
                 continue
             require(isinstance(approval, Retirement) and approval.exclusive is True
                     and approval.fenced is True and approval.drained is True
-                    and positive(approval.expires_at) and approval.expires_at <= self.clock() + 300,
+                    and positive(approval.expires_at) and approval.expires_at <= self._time(db) + 300,
                     "need fresh approval, sole namespace ownership, fencing and confirmed drain")
             proposal["status"] = self._retire(db, pull, old, ns, uids, approval)
             if proposal["status"] == "retired":

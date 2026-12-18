@@ -147,6 +147,7 @@ impl Resolved {
                 && container["ports"][0]
                     .get("protocol")
                     .is_none_or(|p| p == "TCP")
+                && (self.preview.is_none() || ports[0]["targetPort"] == 8080)
                 && ports[0]["targetPort"] == container["ports"][0]["containerPort"]
                 && ports[0].get("protocol").is_none_or(|p| p == "TCP"),
             "service or routing request differs from target",

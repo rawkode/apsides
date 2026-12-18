@@ -52,7 +52,7 @@ class Source:
 class PreviewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        names = {name(n, 1) for n in range(142, 176)} | {name(n, 2) for n in (144, 145)}
+        names = {name(n, 1) for n in range(142, 177)} | {name(n, 2) for n in (144, 145)}
         server = control_plane(identities(names))
         cls.api = server.__enter__()
         cls.addClassCleanup(server.__exit__, None, None, None)
@@ -233,7 +233,7 @@ class PreviewTests(unittest.TestCase):
         self.assertIsNone(result["target"])
         approval = self.approve(result["retirements"][0])
         self.now -= 1
-        with self.assertRaisesRegex(Hold, "still active"):
+        with self.assertRaisesRegex(Hold, "clock regressed"):
             self.restart().reconcile(146, approvals=[approval])
         self.now += 1
         result = self.restart().reconcile(146, approvals=[approval])
@@ -244,6 +244,21 @@ class PreviewTests(unittest.TestCase):
         self.source.change(n, open=False)
         proposal, = self.service.reconcile(n)["retirements"]
         return self.approve(proposal)
+
+    def test_rejected_retirement_survives_restart_and_clock_regression(self):
+        self.provision(176)
+        approval = self.close(176)
+        original = self.platform.delete
+        calls = []
+        self.platform.delete = lambda *args: calls.append(args)
+        self.addCleanup(setattr, self.platform, "delete", original)
+        self.now = approval.expires_at
+        with self.assertRaisesRegex(Hold, "expired authorization"):
+            self.restart().reconcile(176, approvals=[approval])
+        self.now -= 1
+        with self.assertRaisesRegex(Hold, "clock regressed"):
+            self.restart().reconcile(176, approvals=[approval])
+        self.assertEqual(calls, [])
 
     def test_finalizer_and_restart(self):
         ns = self.provision(147)["namespace"]

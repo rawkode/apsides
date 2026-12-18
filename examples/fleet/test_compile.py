@@ -42,8 +42,8 @@ class CompileTest(unittest.TestCase):
         write(self.lock, lock)
         return "sha256:" + sha256(self.lock.read_bytes()).hexdigest()
 
-    def deny(self, part, source=None):
-        p = subprocess.run([self.aps, "fleet", "compile", "--plan", self.plan, "--target", "qa",
+    def deny(self, part, source=None, target="qa"):
+        p = subprocess.run([self.aps, "fleet", "compile", "--plan", self.plan, "--target", target,
                             "--source", source or self.source, "--output", self.output],
                            capture_output=True, text=True, check=False)
         self.assertNotEqual(p.returncode, 0)
@@ -73,6 +73,13 @@ class CompileTest(unittest.TestCase):
         self.catalog["sources"]["application"]["lockDigest"] = pin
         self.resolve()
         self.deny("must be paired")
+
+    def test_preview_port_is_bound_to_the_platform_network_policy(self):
+        pin = self.change("8080", "8081")
+        self.catalog["sources"]["application"]["lockDigest"] = pin
+        plan = self.resolve()
+        target = next(key for key, entry in plan["targets"].items() if entry["stage"] == "preview")
+        self.deny("service or routing request", target=target)
 
     def test_udp_container_port(self):
         pin = self.change("containerPort: 8080", 'containerPort: 8080, protocol: "UDP"')
