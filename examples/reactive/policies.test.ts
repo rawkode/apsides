@@ -107,6 +107,31 @@ Deno.test("SLO pairs windows, checks regression and requires samples and dwell",
   throws(() => run("slo", { shortErrors: "5001" }), /exceed/);
 });
 
+Deno.test("SLO compares exact rates even when displayed milli-burn values coincide", () => {
+  const small = {
+    shortErrors: "1",
+    shortRequests: "1000000",
+    longErrors: "10",
+    longRequests: "10000000",
+    baselineErrors: "1",
+    baselineRequests: "10000000",
+  };
+  const result = run("slo", small);
+  equal(result.shortBurnMilli, result.baselineBurnMilli);
+  equal(result.reason, "release-regression");
+  equal(run("slo", { ...small, baselineErrors: "5" }).decision, "proceed");
+  const boundary = {
+    shortErrors: "144000",
+    shortRequests: "10000000",
+    longErrors: "288000",
+    longRequests: "20000000",
+  };
+  equal(run("slo", boundary).decision, "freeze");
+  const below = run("slo", { ...boundary, shortErrors: "143999" });
+  equal(below.shortBurnMilli, "14400");
+  equal(below.decision, "hold");
+});
+
 Deno.test("stopped publisher blocks the next dry run without an event", () => {
   const { input, result } = fixtures.slo;
   const now = Number(input.expiresAt) - 1;

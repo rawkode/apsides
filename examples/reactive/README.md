@@ -27,7 +27,7 @@ digests, then invokes the exact JavaScript embedded in the controller through it
 V8 engine. It uses a memory sink. Each handler runs twice on its fixture, once with a malformed
 source and once with its output grant removed. Both failures must leave the sink and logs empty.
 
-**Local results** · All 26 Deno tests passed. The Rust test passed for all 12 handlers and 48
+**Local results** · All 27 Deno policy tests passed. The Rust test passed for all 12 handlers and 48
 invocations. These checks cover the compiled policy and its declared authority. Kubernetes writes,
 Pod readiness, network traffic, release approvals and partner effects require separate live evidence.
 `aps test --cluster` in fixture mode skips handler execution.

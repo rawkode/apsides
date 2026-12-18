@@ -10,7 +10,7 @@ type Weight = 0 | 5 | 25 | 50 | 100;
 class Gateway {
   readonly requests: Weight[] = [];
   generation = 1;
-  ack = 1;
+  private accepted = 1;
   private sequence = 0;
   private sampleAt = start;
   private verifiedSince: number | undefined = start;
@@ -31,8 +31,13 @@ class Gateway {
     this.verifiedSince = undefined;
   }
 
+  set ack(revision: number) {
+    this.accepted = revision;
+    if (revision !== this.generation) this.verifiedSince = undefined;
+  }
+
   get acknowledged() {
-    return this.ack === this.generation;
+    return this.accepted === this.generation;
   }
 
   // Report success only after current acknowledgement AND a separate
@@ -82,6 +87,9 @@ class Gateway {
   }
 
   private currentWindow(p95: number) {
+    if (!this.acknowledged || this.desired !== this.observed || !this.tls || this.servedDigest !== candidate) {
+      this.verifiedSince = undefined;
+    }
     const input = {
       ...fixtures.canary.input,
       sequence: String(this.sequence),
@@ -188,6 +196,19 @@ Deno.test("6 · canary waits for every traffic step, including the last one", ()
   equal(gateway.advance(gateway.canaryReview(210, now + 299), 210, now + 299), "hold");
   equal(gateway.advance(gateway.canaryReview(210, now + 300), 210, now + 300), "complete");
   deepStrictEqual(gateway.requests, [25, 50, 100]);
+});
+
+Deno.test("6 · a lost acknowledgement requires a new probe and full uninterrupted dwell", () => {
+  const gateway = new Gateway(5);
+  gateway.ack = 0;
+  equal(gateway.advance(gateway.canaryReview(210, start + 299), 210, start + 299), "hold");
+  gateway.ack = gateway.generation;
+  equal(gateway.advance(gateway.canaryReview(210, start + 300), 210, start + 300), "hold");
+  equal(gateway.advance(gateway.canaryReview(210, start + 600), 210, start + 600), "hold");
+  gateway.observe(5, start + 600);
+  equal(gateway.advance(gateway.canaryReview(210, start + 899), 210, start + 899), "hold");
+  equal(gateway.advance(gateway.canaryReview(210, start + 900), 210, start + 900), "requested");
+  deepStrictEqual(gateway.requests, [25]);
 });
 
 Deno.test("6 · regression after review invalidates promotion and requires verified abort", () => {

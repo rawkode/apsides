@@ -7,8 +7,8 @@ of the systems responsible for acting on each decision. Run from the repository 
 deno test --config examples/reactive/deno.json --no-lock examples/reactive/partners/
 ```
 
-**Recorded local result** · 22 simulation tests passed. The full `examples/reactive/` suite
-also includes 26 policy tests. No deployment, traffic, operations or production access is required.
+**Recorded local result** · 23 simulation tests passed. The full `examples/reactive/` suite
+also includes 27 policy tests. No deployment, traffic, operations or production access is required.
 
 Every model imports its actual [policy](../handlers/) and uses [captured observations](../fixtures.json).
 The tests control time, identities, acknowledgements and failure ordering explicitly. The

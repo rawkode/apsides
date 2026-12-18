@@ -43,7 +43,7 @@
     },
     {
       "path": "handlers/slo.ts",
-      "sha256": "cbc952abf90fd8b1579832efcaee3293d9a632565f65053ebab940318a0ebe91"
+      "sha256": "2f066b7b7f19c91c7e3b87257c3a0b6e4dea9fbef4b190b8c90f64730a05be5c"
     },
     {
       "path": "handlers/supply-chain.ts",
