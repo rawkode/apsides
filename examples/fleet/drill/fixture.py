@@ -290,7 +290,12 @@ class Fixture:
 
     def approve_production(self, target):
         subject = self.waves.read(command="preview", target=target)["requestedSubject"]
-        signed = self.waves.sign("production", "production-approval", timed(subject=subject))
+        state = self.waves.read()
+        peers = self.plan["targets"][target]["requires"]
+        require(all(t in state["verified"] for t in peers), "pre-production not verified")
+        evidence = {t: state["progress"][t]["health"] for t in peers}
+        signed = self.waves.sign("production", "production-approval",
+                                 timed(subject=subject, predecessorDigest=digest(evidence)))
         self.waves.submit({"command": "approve", "approval": signed})
 
     def retire(self, target):

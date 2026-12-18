@@ -68,7 +68,7 @@ impl Record {
         ))?)
     }
 
-    fn anchored(&self, policy: &Policy, now: i64) -> Result<()> {
+    fn anchored(&self, policy: &Policy, now: i64) -> Result<i64> {
         let path = &policy.checkpoint_path;
         let meta = fs::symlink_metadata(path).map_err(|_| UNWITNESSED)?;
         require(
@@ -87,7 +87,8 @@ impl Record {
         require(
             pin.head == self.head,
             "profile journal and external checkpoint disagree",
-        )
+        )?;
+        Ok(pin.expires_at)
     }
 
     fn apply(&mut self, policy: &Policy, command: Command, time: i64) -> Result<bool> {
@@ -394,15 +395,23 @@ pub(super) fn execute(
 
 pub(super) fn read<T>(
     fence: &mut Fence,
-    check: impl FnOnce(&State, &Policy, i64) -> Result<T>,
+    check: impl Fn(&State, &Policy, i64, i64) -> Result<T>,
 ) -> Result<T> {
     let policy = &fence.policy;
     let tx = fence.db.transaction().map_err(|_| STORAGE)?;
     let record = load(&tx, policy)?;
     let time = tick(&mut fence.clock, &record.head.policy_digest, now)?;
     require(time > 0 && time >= record.clock, "profile clock regressed")?;
-    record.anchored(policy, time)?;
-    let checked = check(&record.state, policy, time)?;
+    let until = record.anchored(policy, time)?;
+    let checked = check(&record.state, policy, time, until)?;
     tx.commit().map_err(|_| STORAGE)?;
+    let finished = now();
+    require(
+        finished >= time && finished < until,
+        "profile checkpoint expired during validation",
+    )?;
+    if finished != time {
+        return check(&record.state, policy, finished, until);
+    }
     Ok(checked)
 }

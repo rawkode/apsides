@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
 };
-pub use storage::{Journal, Proposal};
+pub use storage::{Authorization, Journal, Proposal};
 
 pub const REVIEW: &str = "apsides.dev/delivery-review/v1";
 pub const PRODUCTION: &str = "apsides.dev/production-approval/v1";
@@ -123,6 +123,8 @@ pub struct Subject {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Approval {
     pub subject: Subject,
+    /// Canonical digest of the required predecessor IDs and exact health records.
+    pub predecessor_digest: String,
     pub issued_at: i64,
     pub expires_at: i64,
 }

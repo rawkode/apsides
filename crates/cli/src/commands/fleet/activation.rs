@@ -82,7 +82,8 @@ impl Reservation {
         let fence_policy: BarrierPolicy =
             document(&descriptor.fence_policy, "profile barrier policy")?;
         let reviewed = Journal::open(&descriptor.wave_database, wave_policy.clone())?
-            .authorize_live(&ticket)?;
+            .authorize_live(&ticket)?
+            .review;
         let fresh = resolve(&Inputs {
             catalog: descriptor.catalog.clone(),
             platform: descriptor.platform.clone(),
@@ -339,11 +340,15 @@ impl Authority {
         let r = &self.reservation;
         let current = Journal::open(&r.descriptor.wave_database, r.wave_policy.clone())?
             .authorize_live(&r.ticket)?;
-        if current != r.reviewed {
+        if current.review != r.reviewed {
             return Err("stale delivery reservation".into());
         }
-        r.check_permit()?;
+        let fence_until = r.check_permit()?;
         let time = now()?;
+        current.check_at(time)?;
+        if time >= fence_until {
+            return Err("writer permit expired".into());
+        }
         verified.check_source(&input, time)?;
         if u64::try_from(time)? >= self.expires_at {
             return Err("deployment grant expired".into());

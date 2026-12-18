@@ -419,7 +419,7 @@ impl Fence {
     /// # Errors
     /// Holds for missing or divergent checkpoints, pending writers or partial drain.
     pub fn check_publication_live(&mut self, publication: &Publication) -> Result<()> {
-        store::read(self, |state, _, now| {
+        store::read(self, |state, _, now, _| {
             let expected = &state.publication_ready(&publication.id, now)?.publication;
             require(
                 expected.next_revision == publication.next_revision
@@ -440,7 +440,7 @@ impl Fence {
         old: &crate::profile::Read<'_>,
         next: &crate::profile::Read<'_>,
     ) -> Result<()> {
-        store::read(self, |state, policy, now| {
+        store::read(self, |state, policy, now, _| {
             let id = &state
                 .frozen
                 .as_ref()
@@ -488,7 +488,7 @@ impl Fence {
         generation: u64,
         plan_digest: &str,
     ) -> Result<()> {
-        store::read(self, |state, policy, now| {
+        store::read(self, |state, policy, now, _| {
             state.writer(policy, binding, generation, plan_digest, now)
         })
     }
@@ -508,7 +508,7 @@ impl Fence {
         operation_digest: &str,
         kind: Kind,
     ) -> Result<i64> {
-        store::read(self, |state, policy, now| {
+        store::read(self, |state, policy, now, pin_until| {
             let target = state.admit(policy, binding, now)?;
             let ticket = target
                 .pending
@@ -531,6 +531,7 @@ impl Fence {
             )?;
             Ok(ticket
                 .expires_at
+                .min(pin_until)
                 .min(target.projection_until)
                 .min(state.sample_until)
                 .min(

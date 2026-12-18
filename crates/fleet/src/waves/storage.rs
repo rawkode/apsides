@@ -43,6 +43,25 @@ pub struct Proposal {
     pub accepted_at: i64,
 }
 
+/// Carry this evidence limit across any subsequent I/O. It never extends
+/// an approval, observation, TLS validity interval or witness checkpoint.
+pub struct Authorization {
+    pub review: Review,
+    pub checked_at: i64,
+    pub expires_at: i64,
+}
+
+impl Authorization {
+    /// # Errors
+    /// Rejects clock rollback or a crossed deadline before the protected effect.
+    pub fn check_at(&self, now: i64) -> Result<()> {
+        require(
+            now >= self.checked_at && now < self.expires_at,
+            "delivery authority expired during validation",
+        )
+    }
+}
+
 pub struct Journal {
     db: Connection,
     policy: Policy,
@@ -134,7 +153,7 @@ fn read(db: &Connection, policy: &Policy) -> Result<(Record, Head)> {
     Ok((record, head))
 }
 
-fn anchored(policy: &Policy, head: &Head, now: i64) -> Result<()> {
+fn anchored(policy: &Policy, head: &Head, now: i64) -> Result<i64> {
     let path = &policy.checkpoint_path;
     require(
         fs::symlink_metadata(path).is_ok_and(|m| m.is_file()),
@@ -154,7 +173,8 @@ fn anchored(policy: &Policy, head: &Head, now: i64) -> Result<()> {
             && now < checkpoint.expires_at
             && checkpoint.expires_at <= checkpoint.issued_at.saturating_add(300),
         "independent witness has not anchored this delivery head",
-    )
+    )?;
+    Ok(checkpoint.expires_at)
 }
 
 impl Record {
@@ -318,7 +338,7 @@ impl Journal {
     ///
     /// # Errors
     /// An unanchored, expired, superseded or mismatched ticket cannot proceed.
-    pub fn authorize_live(&mut self, ticket: &Ticket) -> Result<Review> {
+    pub fn authorize_live(&mut self, ticket: &Ticket) -> Result<Authorization> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -326,11 +346,18 @@ impl Journal {
         let (record, head) = read(&tx, &self.policy)?;
         let now = clock()?;
         watermark(&tx, now)?;
-        let result = anchored(&self.policy, &head, now)
-            .and_then(|()| record.book.authorized(&self.policy, ticket, now))
-            .cloned();
+        let result = anchored(&self.policy, &head, now).and_then(|pin_until| {
+            let (review, until) = record.book.authorized(&self.policy, ticket, now)?;
+            Ok(Authorization {
+                review: review.clone(),
+                checked_at: now,
+                expires_at: until.min(pin_until),
+            })
+        });
         tx.commit().map_err(|_| CORRUPT)?;
-        result
+        let authorization = result?;
+        authorization.check_at(clock()?)?;
+        Ok(authorization)
     }
 
     /// Recompute the audit head for a witness *before* it signs a checkpoint.

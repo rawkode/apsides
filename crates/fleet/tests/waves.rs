@@ -285,6 +285,10 @@ impl Lab {
                 assert_eq!(self.review.revision, c.parse::<u64>()?);
                 let a = Approval {
                     subject: self.review.subject("prod")?,
+                    predecessor_digest: digest(&BTreeMap::from([(
+                        "pre",
+                        &self.state.progress["pre"].health,
+                    )]))?,
                     issued_at: now()?,
                     expires_at: now()? + 120,
                 };
@@ -367,7 +371,7 @@ fn approval_integrity_anchor_and_negative_evidence() -> Test {
     lab.anchor(&lab.state.head)?;
     let journal = lab.journal.as_mut().ok_or("journal")?;
     let current = journal.authorize_live(&ticket)?;
-    assert_eq!(current, lab.review);
+    assert_eq!(current.review, lab.review);
     let mut bad = ticket.clone();
     bad.subject.release.ir_digest = digest(&"bad")?;
     assert!(journal.authorize_live(&bad).is_err());
@@ -484,6 +488,59 @@ fn untouched_allocations_survive_supersession() -> Test {
     lab.step("abandon 2")?;
     lab.step("start 2 2")?;
     assert_eq!(lab.ticket(id)?.subject.release.sequence, 1);
+    Ok(())
+}
+
+#[test]
+fn approval_follows_exact_predecessor_and_earliest_deadline_survives_later_io() -> Test {
+    let mut lab = Lab::new()?;
+    for id in 1..=4 {
+        lab.step(&format!("start {id} 1"))?;
+        lab.step(&format!("finish {id} 1"))?;
+        lab.step(&format!("health {id} 1"))?;
+    }
+    let mut sample = lab.state.progress["pre"]
+        .health
+        .clone()
+        .ok_or("no pre-prod")?;
+    sample.sequence += 1;
+    sample.tls_valid_until = now()? + 15;
+    lab.send(Command::Observe {
+        health: Box::new(lab.probe.sign(HEALTH, sample)?),
+    })?;
+    lab.step("approve 1")?;
+    lab.step("start 5 1")?;
+    let ticket = lab.ticket("prod")?;
+    let authorization = lab
+        .journal
+        .as_mut()
+        .ok_or("offline")?
+        .authorize_live(&ticket)?;
+    assert_eq!(
+        authorization.expires_at,
+        lab.state.progress["pre"]
+            .health
+            .as_ref()
+            .ok_or("pre")?
+            .tls_valid_until
+    );
+    authorization.check_at(authorization.expires_at - 1)?;
+    assert!(authorization.check_at(authorization.expires_at).is_err());
+    assert!(
+        authorization
+            .check_at(authorization.checked_at - 1)
+            .is_err()
+    );
+    lab.sequence += 1;
+    lab.step("health 4 1")?;
+    assert!(
+        lab.journal
+            .as_mut()
+            .ok_or("offline")?
+            .authorize_live(&ticket)
+            .is_err()
+    );
+    assert!(lab.step("finish 5 1").is_err());
     Ok(())
 }
 

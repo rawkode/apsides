@@ -120,6 +120,21 @@ impl Book {
         )
     }
 
+    fn predecessor_digest(&self, entry: &Resolved) -> Result<String> {
+        let inputs = entry
+            .requires
+            .iter()
+            .map(|id| {
+                self.progress
+                    .get(id)
+                    .and_then(|p| p.health.as_ref())
+                    .map(|health| (id, health))
+                    .ok_or(Error::Invalid("missing verified predecessor"))
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        Ok(digest(&inputs)?)
+    }
+
     fn approve(&mut self, policy: &Policy, signed: &Signed<Approval>, now: i64) -> Result<()> {
         let a = signed.verify(PRODUCTION, &policy.production_key)?;
         let review = self.current(now)?;
@@ -137,13 +152,14 @@ impl Book {
         )?;
         self.predecessors(entry, policy, now)?;
         require(
-            entry.requires.iter().all(|id| {
-                self.progress
-                    .get(id)
-                    .and_then(|p| p.health.as_ref())
-                    .is_some_and(|h| h.observed_at <= a.issued_at)
-            }),
-            "production approval predates verification",
+            a.predecessor_digest == self.predecessor_digest(entry)?
+                && entry.requires.iter().all(|id| {
+                    self.progress
+                        .get(id)
+                        .and_then(|p| p.health.as_ref())
+                        .is_some_and(|h| h.observed_at <= a.issued_at)
+                }),
+            "production approval predates or differs from verification",
         )?;
         let status = self.status_mut(target)?;
         require(
@@ -192,9 +208,11 @@ impl Book {
         )?;
         self.predecessors(entry, policy, now)?;
         if entry.stage == Stage::Production {
+            let observations = self.predecessor_digest(entry)?;
             require(
                 status.approval.as_ref().is_some_and(|a| {
                     a.expires_at > now
+                        && a.predecessor_digest == observations
                         && a.subject.revision == review.revision
                         && a.subject.target == target
                 }),
@@ -380,12 +398,37 @@ impl Book {
         Ok(())
     }
 
-    pub(super) fn authorized(&self, policy: &Policy, ticket: &Ticket, now: i64) -> Result<&Review> {
+    pub(super) fn authorized(
+        &self,
+        policy: &Policy,
+        ticket: &Ticket,
+        now: i64,
+    ) -> Result<(&Review, i64)> {
         let status = self.gate(policy, &ticket.subject.target, now)?;
         require(
             now >= self.clock && status.pending.as_ref() == Some(ticket),
             "missing or superseded reservation",
         )?;
-        self.current(now)
+        let review = self.current(now)?;
+        let entry = review.resolution.checked_target(&ticket.subject.target)?;
+        let mut until = review.expires_at;
+        if let Some(preview) = &entry.preview {
+            until = until.min(preview.expires_at);
+        }
+        if let Some(approval) = &status.approval {
+            until = until.min(approval.expires_at);
+        }
+        for id in &entry.requires {
+            let health = self
+                .progress
+                .get(id)
+                .and_then(|p| p.health.as_ref())
+                .ok_or(Error::Invalid("missing predecessor health"))?;
+            until = until
+                .min(health.expires_at)
+                .min(health.tls_valid_until)
+                .min(health.observed_at.saturating_add(policy.health_ttl_seconds));
+        }
+        Ok((review, until))
     }
 }
