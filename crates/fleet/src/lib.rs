@@ -9,9 +9,9 @@ pub mod catalog;
 #[cfg(feature = "coordinator")]
 pub mod fence;
 #[cfg(feature = "coordinator")]
-pub mod inbox;
-#[cfg(feature = "coordinator")]
 pub mod identity;
+#[cfg(feature = "coordinator")]
+pub mod inbox;
 pub mod profile;
 pub mod projection;
 pub mod signature;
