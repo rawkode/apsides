@@ -10,7 +10,9 @@
 //! files this test process itself owns under its own temp directory -- so
 //! a successful read of that file, followed by proof that Landlock really
 //! is enforced immediately afterward (see the second half of this test),
-//! can only mean the read happened first.
+//! can only mean the read happened first. On an unsupported kernel we
+//! instead assert the exact fail-closed startup error and independently
+//! confirm the kernel result. No ordering claim is possible there.
 //!
 //! `harness = false` (see `Cargo.toml`), the same reason
 //! `engine/tests/landlock_order.rs` uses it: this binary's `fn main`
@@ -133,11 +135,7 @@ contexts:
         // does not need to wait out a real poll interval or reach any
         // Kubernetes server at all.
         "maxWatchCycles": 1,
-        // Not asserted by this test (that is
-        // `landlock_allows_no_landlock_in_fixture_mode`'s job) -- `false`
-        // here so this test also incidentally proves the ordinary,
-        // fail-closed path succeeds when Landlock *is* supported (as it is
-        // on every environment this workspace's CI runs on).
+        // Always exercise the strict path, including on unsupported kernels.
         "allowNoLandlock": false,
     });
     fs::write(
@@ -183,6 +181,20 @@ fn run_in_locked_down_child() -> Result<(), String> {
     match runtime::start(IR, HANDLERS) {
         Ok(()) => {}
         Err(error) => {
+            let reason = format!("Landlock lockdown: {}", engine::LockdownError::NotEnforced);
+            if matches!(
+                error.downcast_ref::<runtime::RuntimeError>(),
+                Some(runtime::RuntimeError::Configuration(detail)) if *detail == reason
+            ) && matches!(
+                engine::apply_deny_all_or_fail_closed(false),
+                Err(engine::LockdownError::NotEnforced)
+            ) {
+                eprintln!(
+                    "[startup-reads-before-lock] confirmed strict startup refusal on a kernel \
+                     without Landlock. File ordering and enforcement could not be exercised."
+                );
+                return Ok(());
+            }
             return Err(format!(
                 "runtime::start failed, which means the temp-dir kubeconfig referenced by \
                  the startup config at {kubeconfig_path} was not successfully read before \
@@ -197,19 +209,11 @@ fn run_in_locked_down_child() -> Result<(), String> {
 
     // Now prove Landlock really is active (not merely that `start`
     // returned `Ok` because lockdown was silently skipped): a fresh file
-    // open must be denied, or -- only if this kernel cannot enforce
-    // Landlock at all -- reported as a skip, exactly like
-    // `engine/tests/landlock_fs.rs`'s equivalent check.
+    // open must be denied after every successful strict startup.
     match fs::File::open(DENY_ALL_PROBE_PATH) {
-        Ok(_) => {
-            eprintln!(
-                "[startup-reads-before-lock] Landlock is unsupported on this kernel \
-                 (open({DENY_ALL_PROBE_PATH}) unexpectedly succeeded); not asserting \
-                 file-access denial, but the temp-dir kubeconfig read above still \
-                 proves startup's file reads happen before it ever attempts lockdown."
-            );
-            Ok(())
-        }
+        Ok(_) => Err(format!(
+            "strict startup succeeded but open({DENY_ALL_PROBE_PATH}) was allowed"
+        )),
         Err(err) if err.kind() == ErrorKind::PermissionDenied => {
             eprintln!(
                 "[startup-reads-before-lock] confirmed Landlock is enforced after \
