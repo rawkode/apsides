@@ -1,0 +1,61 @@
+//! Environment inputs and deployment coordination for externally deployed domains.
+//!
+//! This crate never infers authority from a source checkout, cluster facts or an
+//! unverified event. The caller supplies a separately administered trust root.
+
+#![forbid(unsafe_code)]
+
+pub mod profile;
+pub mod signature;
+
+use serde::de::DeserializeOwned;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("invalid {0}: malformed, duplicate, unknown, missing or out-of-range field")]
+    Document(&'static str),
+    #[error("invalid canonical representation")]
+    Encoding(#[from] compiler_core::Error),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+fn require(ok: bool, message: &'static str) -> Result<()> {
+    ok.then_some(()).ok_or(Error::Invalid(message))
+}
+
+/// Parse bounded strict JSON. Never forward parser errors containing values.
+///
+/// # Errors
+/// Rejects duplicate keys including within maps, unsupported numbers and schema errors.
+pub fn decode<T: DeserializeOwned>(raw: &str, limit: usize, kind: &'static str) -> Result<T> {
+    let value =
+        compiler_core::parse_bounded(raw, limit, kind).map_err(|_| Error::Document(kind))?;
+    serde_json::from_value(value).map_err(|_| Error::Document(kind))
+}
+
+fn label(s: &str) -> bool {
+    (1..=63).contains(&s.len())
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn hostname(s: &str) -> bool {
+    s.len() <= 253 && s.contains('.') && s.split('.').all(label)
+}
+
+fn uid(s: &str) -> bool {
+    (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn sha256(s: &str) -> bool {
+    s.strip_prefix("sha256:").is_some_and(|v| {
+        v.len() == 64
+            && v.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}

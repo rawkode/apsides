@@ -494,6 +494,7 @@ dependencies = [
  "coordination",
  "deploy",
  "engine",
+ "fleet",
  "inventory 0.1.0",
  "k8s-openapi",
  "kube",
@@ -1245,6 +1246,20 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "fleet"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "compiler-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "url",
 ]
 
 [[package]]

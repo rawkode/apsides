@@ -16,7 +16,14 @@ use std::{
 };
 
 /// The crates whose `Cargo.toml` and `src/` are packaging sources.
-pub const CRATES: [&str; 5] = ["cli", "compiler-core", "container", "packaging", "release"];
+pub const CRATES: [&str; 6] = [
+    "cli",
+    "compiler-core",
+    "container",
+    "fleet",
+    "packaging",
+    "release",
+];
 /// The workspace files that are packaging sources.
 pub const ROOT_FILES: [&str; 2] = ["Cargo.lock", "Cargo.toml"];
 

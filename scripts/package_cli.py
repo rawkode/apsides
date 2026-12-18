@@ -30,12 +30,14 @@ CRATES = (
     "coordination",
     "deploy",
     "engine",
+    "fleet",
     "inventory",
     "packaging",
     "platform",
     "release",
     "runtime",
     "test-cluster",
+    "test-sigstore",
 )
 STATIC_SOURCES = (
     "Cargo.lock",
