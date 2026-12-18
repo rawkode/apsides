@@ -338,6 +338,8 @@ pub struct State {
     pub sample_until: i64,
     pub targets: BTreeMap<String, Target>,
     pub retired: BTreeMap<String, Member>,
+    /// Never forget old UIDs when re-enrolling the same logical target.
+    pub used_uids: BTreeSet<String>,
     pub frozen: Option<Frozen>,
     pub incident: Option<String>,
 }

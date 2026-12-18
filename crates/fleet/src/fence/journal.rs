@@ -39,6 +39,7 @@ impl State {
             sample_until: 0,
             targets: BTreeMap::new(),
             retired: BTreeMap::new(),
+            used_uids: std::collections::BTreeSet::new(),
             frozen: None,
             incident: None,
         }
@@ -148,17 +149,13 @@ impl State {
                 && self.targets.values().all(|t| {
                     t.member.domain != member.domain && t.member.namespace != member.namespace
                 })
-                && self
-                    .targets
-                    .values()
-                    .map(|t| &t.member)
-                    .chain(self.retired.values())
-                    .all(|m| {
-                        m.namespace_uid != member.namespace_uid
-                            && m.projection_uid != member.projection_uid
-                    }),
+                && member.namespace_uid != member.projection_uid
+                && !self.used_uids.contains(&member.namespace_uid)
+                && !self.used_uids.contains(&member.projection_uid),
             "invalid, overlapping or stale enrollment",
         )?;
+        self.used_uids.insert(member.namespace_uid.clone());
+        self.used_uids.insert(member.projection_uid.clone());
         self.retired.remove(id);
         self.targets.insert(
             id.to_owned(),

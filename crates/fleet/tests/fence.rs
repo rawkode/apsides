@@ -649,6 +649,33 @@ fn restored_consistent_old_database_fails_against_independent_checkpoint() -> Te
 }
 
 #[test]
+fn cannot_reenroll_retired_uids_across_many_lifecycles() -> Test {
+    let (lab, mut db) = Lab::new()?;
+    for line in ["enroll 142", "retire 142 1", "enroll 142", "retire 142 2"] {
+        lab.run(&mut db, line)?;
+    }
+    let original = member("142", 1);
+    for stale in [
+        Member {
+            namespace_uid: original.namespace_uid,
+            ..member("142", 3)
+        },
+        Member {
+            projection_uid: original.projection_uid,
+            ..member("142", 3)
+        },
+    ] {
+        let operation = Operation::Enroll {
+            target: "142".to_owned(),
+            member: stale,
+        };
+        assert!(lab.submit(&mut db, operation).is_err());
+    }
+    lab.run(&mut db, "enroll 142")?;
+    Ok(())
+}
+
+#[test]
 fn simultaneous_enrollment_and_freeze_commit_only_one_witnessed_parent() -> Test {
     let (lab, mut db) = Lab::new()?;
     lab.setup(&mut db)?;
