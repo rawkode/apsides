@@ -71,7 +71,16 @@ impl Lab {
         ));
         fs::create_dir(&root)?;
         let db = root.join("journal");
+        let (mut c, mut p, mut s) = matrix::matrix()?;
+        for id in ["142", "143"] {
+            c.targets.remove(id);
+            p.targets.remove(id);
+        }
+        p.clusters.remove("preview");
+        s.remove("preview");
+        let resolution = c.resolve(&p, &s, NOW)?;
         let policy = Policy {
+            targets: p.targets.clone(),
             fleet_id: "primary".into(),
             repository: "example/shop".into(),
             application: "shop".into(),
@@ -85,14 +94,6 @@ impl Lab {
             health_ttl_seconds: 120,
             rollback_window_seconds: 3600,
         };
-        let (mut c, mut p, mut s) = matrix::matrix()?;
-        for id in ["142", "143"] {
-            c.targets.remove(id);
-            p.targets.remove(id);
-        }
-        p.clusters.remove("preview");
-        s.remove("preview");
-        let resolution = c.resolve(&p, &s, NOW)?;
         let mut releases = BTreeMap::new();
         for (n, id) in resolution.targets.keys().enumerate() {
             let registry = format!("00000000-0000-0000-0000-{n:012}");
@@ -386,5 +387,81 @@ fn malformed_graph_or_in_place_rollback_cannot_be_approved() -> Test {
     lab.replace()?;
     assert!(lab.step("start 1 1").is_err());
     lab.step("start 1 2")?;
+    Ok(())
+}
+
+#[test]
+fn reviewer_cannot_swap_production_and_qa_under_unchanged_platform_digest() -> Test {
+    let mut lab = Lab::new()?;
+    lab.review.revision = 2;
+    let targets = &mut lab.review.resolution.targets;
+    targets.get_mut("prod").ok_or("prod")?.stage = fleet::catalog::Stage::Qa;
+    targets.get_mut("qa").ok_or("qa")?.stage = fleet::catalog::Stage::Production;
+    targets.get_mut("prod").ok_or("prod")?.requires.clear();
+    targets.get_mut("qa").ok_or("qa")?.requires = vec!["pre".into()];
+    for id in ["stg-eu", "stg-us"] {
+        targets.get_mut(id).ok_or("stage")?.requires = vec!["prod".into()];
+    }
+    let result = lab
+        .submit()
+        .err()
+        .ok_or("unenrolled production was admitted")?;
+    assert!(result.to_string().contains("protected enrollment"));
+    assert!(lab.step("start 5 1").is_err());
+    Ok(())
+}
+
+#[test]
+fn lost_external_success_needs_two_attestations_and_new_review() -> Test {
+    let mut lab = Lab::new()?;
+    lab.step("start 1 1")?;
+    let old = lab.ticket("qa")?;
+    lab.replace()?;
+    assert!(lab.step("finish 1 1").is_err());
+    let generation = old.subject.release.generation.clone();
+    let receipt = Receipt {
+        ticket: old.clone(),
+        observed_at: now()?,
+        generation: generation.clone(),
+        artifact_digest: old.subject.release.release_digest.clone(),
+        registry_revision: "rv-4".into(),
+        evidence_digest: digest(&"observed")?,
+    };
+    let mut drain = Drain {
+        ticket: old,
+        observed_at: now()?,
+        stopped: true,
+        no_pending_writes: false,
+        observed_generation: Some(generation.clone()),
+        evidence_digest: digest(&"stopped")?,
+    };
+    let observed = lab.probe.sign(RECEIPT, receipt)?;
+    assert!(
+        lab.send(Command::Reconcile {
+            receipt: Box::new(observed.clone()),
+            drain: Box::new(lab.recovery.sign(DRAIN, drain.clone())?)
+        })
+        .is_err()
+    );
+    drain.no_pending_writes = true;
+    lab.send(Command::Reconcile {
+        receipt: Box::new(observed),
+        drain: Box::new(lab.recovery.sign(DRAIN, drain)?),
+    })?;
+    lab.step("crash")?;
+    lab.step("recover")?;
+    assert!(lab.state.progress["qa"].committed.is_none());
+    assert!(lab.step("start 1 2").is_err());
+    assert!(lab.step("start 2 2").is_err());
+    lab.review.revision = 3;
+    assert!(lab.submit().is_err());
+    lab.review
+        .releases
+        .get_mut("qa")
+        .ok_or("missing QA")?
+        .expected_generation = Some(generation);
+    lab.submit()?;
+    lab.step("start 1 3")?;
+    assert!(lab.step("start 2 3").is_err());
     Ok(())
 }

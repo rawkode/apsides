@@ -7,7 +7,7 @@ mod storage;
 
 use crate::{
     Error, Result,
-    catalog::{Resolution, Resolved, Stage},
+    catalog::{Enrollment, Resolution, Resolved, Stage},
     label, require, sha256,
     signature::{Signed, public_key},
     uid,
@@ -33,6 +33,9 @@ pub struct Policy {
     pub fleet_id: String,
     pub repository: String,
     pub application: String,
+    /// Independent copy of the protected target enrollment. Reviewers cannot
+    /// move a target to another stage or disable an edge by relabeling it.
+    pub targets: BTreeMap<String, Enrollment>,
     pub review_key: String,
     pub production_key: String,
     pub observer_key: String,
@@ -216,6 +219,10 @@ pub enum Command {
     Observe {
         health: Box<Signed<Health>>,
     },
+    Reconcile {
+        receipt: Box<Signed<Receipt>>,
+        drain: Box<Signed<Drain>>,
+    },
     Abandon {
         drain: Box<Signed<Drain>>,
     },
@@ -224,6 +231,8 @@ pub enum Command {
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Progress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovered: Option<Receipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<Ticket>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -292,13 +301,35 @@ impl Review {
                 && sha256(&graph.platform_digest)
                 && sha256(&graph.candidate_digest)
                 && (1..=1024).contains(&graph.targets.len())
-                && graph.targets.keys().eq(self.releases.keys()),
+                && graph.targets.keys().eq(self.releases.keys())
+                && graph.targets.keys().eq(policy.targets.keys()),
             "review differs from protected fleet",
         )?;
         let mut stages = BTreeSet::new();
         let mut domains = BTreeSet::new();
         for (id, release) in &self.releases {
             let entry = graph.checked_target(id)?;
+            let pin = policy
+                .targets
+                .get(id)
+                .ok_or(Error::Invalid("unenrolled delivery target"))?;
+            let t = &entry.input;
+            require(
+                entry.stage == pin.stage
+                    && t.cluster_binding == pin.cluster_binding
+                    && t.domain == pin.domain
+                    && t.namespace == pin.namespace
+                    && t.profile.namespace_uid == pin.namespace_uid
+                    && t.profile.projection_uid == pin.projection_uid
+                    && t.policy_ref == pin.policy_ref
+                    && t.hostname.split('.').next() == Some(pin.dns_label.as_str())
+                    && entry
+                        .preview
+                        .as_ref()
+                        .map(|p| (p.pull_request, p.lifecycle))
+                        == pin.preview.as_ref().map(|p| (p.pull_request, p.lifecycle)),
+                "stage or target changed from protected enrollment",
+            )?;
             if entry.stage != Stage::Preview {
                 stages.insert(entry.stage);
             }

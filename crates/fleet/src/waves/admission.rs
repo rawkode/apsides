@@ -48,11 +48,15 @@ impl Book {
                 let current = last
                     .committed
                     .as_ref()
+                    .or(last.recovered.as_ref())
                     .map(|c| &c.generation)
                     .or(previous.expected_generation.as_ref());
                 require(
                     item.registry_uid == previous.registry_uid
                         && item.expected_generation.as_ref() == current
+                        && last.recovered.as_ref().is_none_or(|seen| {
+                            item.sequence > seen.ticket.subject.release.sequence
+                        })
                         && item.sequence >= previous.sequence
                         && (last.committed.is_none() && last.pending.is_none()
                             || item.sequence > previous.sequence),
@@ -63,6 +67,7 @@ impl Book {
         for id in r.releases.keys() {
             let status = self.progress.entry(id.clone()).or_default();
             status.committed = None;
+            status.recovered = None;
             status.approval = None;
             status.health = None;
         }
@@ -153,6 +158,10 @@ impl Book {
             "preview expired",
         )?;
         require(status.committed.is_none(), "target already committed")?;
+        require(
+            self.progress.values().all(|p| p.recovered.is_none()),
+            "recovery requires fresh approval against the observed generation",
+        )?;
         require(
             self.progress
                 .values()
@@ -260,6 +269,42 @@ impl Book {
         Ok(())
     }
 
+    /// A late success is a baseline for a future reviewed generation only.
+    /// It never supplies promotion evidence, even for the same application.
+    fn reconcile(
+        &mut self,
+        policy: &Policy,
+        signed: &Signed<Receipt>,
+        proof: &Signed<Drain>,
+        now: i64,
+    ) -> Result<()> {
+        let seen = signed.verify(RECEIPT, &policy.observer_key)?;
+        let drain = proof.verify(DRAIN, &policy.recovery_key)?;
+        let ticket = &seen.ticket;
+        let state = self.status_mut(&ticket.subject.target)?;
+        require(
+            state.pending.as_ref() == Some(ticket)
+                && &drain.ticket == ticket
+                && drain.stopped
+                && drain.no_pending_writes
+                && drain.observed_generation.as_ref() == Some(&seen.generation)
+                && seen.generation == ticket.subject.release.generation
+                && seen.artifact_digest == ticket.subject.release.release_digest
+                && !seen.registry_revision.is_empty()
+                && seen.registry_revision.len() <= 256
+                && seen.observed_at >= ticket.issued_at
+                && drain.observed_at >= seen.observed_at
+                && timely(seen.observed_at, now, policy.health_ttl_seconds)
+                && timely(drain.observed_at, now, 60)
+                && sha256(&seen.evidence_digest)
+                && sha256(&drain.evidence_digest),
+            "independent late activation proof and drain required",
+        )?;
+        state.pending = None;
+        state.recovered = Some(seen.clone());
+        Ok(())
+    }
+
     fn abandon(&mut self, policy: &Policy, signed: &Signed<Drain>, now: i64) -> Result<()> {
         let drain = signed.verify(DRAIN, &policy.recovery_key)?;
         let state = self.status_mut(&drain.ticket.subject.target)?;
@@ -303,6 +348,7 @@ impl Book {
             Command::Complete { receipt } => self.complete(policy, receipt, now)?,
             Command::Observe { health } => self.observe(policy, health, now)?,
             Command::Abandon { drain } => self.abandon(policy, drain, now)?,
+            Command::Reconcile { receipt, drain } => self.reconcile(policy, receipt, drain, now)?,
         }
         self.clock = now;
         Ok(())

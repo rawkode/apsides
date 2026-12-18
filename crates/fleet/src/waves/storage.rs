@@ -238,7 +238,14 @@ impl Journal {
         match &command {
             Command::Status => {}
             Command::Preview { target } => {
-                subject = Some(record.book.current(now)?.subject(target)?);
+                let preview = record.book.current(now).and_then(|r| r.subject(target));
+                match preview {
+                    Ok(value) => subject = Some(value),
+                    Err(err) => {
+                        tx.commit().map_err(|_| CORRUPT)?;
+                        return Err(err);
+                    }
+                }
             }
             _ => {
                 let result = require(witnessed, "new independent delivery checkpoint required")
