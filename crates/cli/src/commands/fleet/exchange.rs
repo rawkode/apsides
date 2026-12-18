@@ -95,7 +95,12 @@ async fn response(reply: hyper::Response<Incoming>) -> Result<Bytes> {
     Ok(body.to_bytes())
 }
 
-async fn post(url: &Url, connector: TlsConnector, body: &[u8]) -> Result<Bytes> {
+async fn post(
+    url: &Url,
+    connector: TlsConnector,
+    body: &[u8],
+    authorize: impl FnOnce() -> Result<()>,
+) -> Result<Bytes> {
     let host = url.domain().ok_or("missing provider hostname")?;
     let sni = ServerName::try_from(host.to_owned()).map_err(|_| "invalid provider hostname")?;
     let address = resolve(host, url.port().unwrap_or(443)).await?;
@@ -124,6 +129,8 @@ async fn post(url: &Url, connector: TlsConnector, body: &[u8]) -> Result<Bytes> 
         .body(Full::new(Bytes::copy_from_slice(body)))
         .map_err(|_| "cannot construct provider request")?;
     let send = async {
+        // DNS, TLS and HTTP setup may outlive the signed reservation.
+        authorize()?;
         let reply = sender
             .send_request(request)
             .await
@@ -146,6 +153,7 @@ pub(super) async fn grant(
     ca: &Path,
     token_file: &Path,
     executor: &str,
+    authorize: impl FnOnce() -> Result<()>,
 ) -> Result<Grant> {
     let pem = connector(ca, &policy.provider_ca_sha256)?;
     let bytes = bytes(token_file, 32 * 1024 + 2).map_err(|_| "cannot read provider ID token")?;
@@ -162,7 +170,7 @@ pub(super) async fn grant(
         return Err("OIDC executor differs from reserved run".into());
     }
     let url = Url::parse(&policy.provider_url).map_err(|_| "invalid provider endpoint")?;
-    let reply = timeout(DEADLINE, post(&url, pem, exchange.body()))
+    let reply = timeout(DEADLINE, post(&url, pem, exchange.body(), authorize))
         .await
         .map_err(|_| "provider exchange timed out")??;
     exchange

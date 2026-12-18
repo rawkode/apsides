@@ -17,6 +17,7 @@ impl Provider {
             self.ca.path(),
             self.jwt.path(),
             "github-812-1",
+            || Ok(()),
         )
         .await
     }
@@ -33,6 +34,23 @@ impl Provider {
 }
 
 #[tokio::test]
+async fn cancelled_authority_never_sends_an_exchange() -> Result<()> {
+    let provider = Provider::start(Reply::Grant, TOKEN.into()).await?;
+    let rejected = grant(
+        &provider.policy,
+        provider.ca.path(),
+        provider.jwt.path(),
+        "github-812-1",
+        || Err("activation withdrawn".into()),
+    )
+    .await;
+    let error = rejected.err().ok_or("unapproved provider grant")?;
+    assert!(error.to_string().contains("withdrawn"));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn mismatched_run_does_not_consume_exchange() -> Result<()> {
     let server = Provider::start(Reply::Grant, TOKEN.into()).await?;
     for executor in ["github-812-2", "github-801-1"] {
@@ -41,6 +59,7 @@ async fn mismatched_run_does_not_consume_exchange() -> Result<()> {
             server.ca.path(),
             server.jwt.path(),
             executor,
+            || Ok(()),
         )
         .await
         .err()

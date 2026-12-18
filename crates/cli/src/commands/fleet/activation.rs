@@ -77,6 +77,12 @@ const fn environment(stage: Stage) -> &'static str {
 
 impl Reservation {
     fn load(descriptor: Invocation) -> Result<Self> {
+        let initial = Self::read_wave(descriptor)?;
+        initial.check_permit()?;
+        Ok(initial)
+    }
+
+    fn read_wave(descriptor: Invocation) -> Result<Self> {
         let ticket: Ticket = document(&descriptor.ticket, "delivery ticket")?;
         let wave_policy: Policy = document(&descriptor.wave_policy, "delivery policy")?;
         let fence_policy: BarrierPolicy =
@@ -96,15 +102,28 @@ impl Reservation {
                 "review changed since approval. Re-resolve and authorize a new generation".into(),
             );
         }
-        let result = Self {
+        Ok(Self {
             reviewed,
             ticket,
             wave_policy,
             fence_policy,
             descriptor,
-        };
-        result.check_permit()?;
-        Ok(result)
+        })
+    }
+
+    fn check_authority(&self) -> Result<()> {
+        let current = Journal::open(&self.descriptor.wave_database, self.wave_policy.clone())?
+            .authorize_live(&self.ticket)?;
+        if current.review != self.reviewed {
+            return Err("stale delivery reservation".into());
+        }
+        let fence_until = self.check_permit()?;
+        let time = now()?;
+        current.check_at(time)?;
+        if time >= fence_until {
+            return Err("writer permit expired".into());
+        }
+        Ok(())
     }
 
     fn selected(&self) -> Result<&Resolved> {
@@ -215,6 +234,7 @@ impl Authority {
             &paths.provider_ca,
             &paths.id_token_file,
             &reservation.ticket.executor,
+            || reservation.check_authority(),
         )
         .await?;
         let config = discovery::config_for(&cluster, &paths.cluster_ca, grant.bearer())?;
@@ -337,18 +357,8 @@ impl Authority {
         let source = discovery::observe(&self.bootstrap, &self.cluster).await?;
         let input = discovery::read(&source, &self.cluster.kube_system_uid)?;
         let verified = discovery::verify_projection(&projected, b)?;
-        let r = &self.reservation;
-        let current = Journal::open(&r.descriptor.wave_database, r.wave_policy.clone())?
-            .authorize_live(&r.ticket)?;
-        if current.review != r.reviewed {
-            return Err("stale delivery reservation".into());
-        }
-        let fence_until = r.check_permit()?;
+        self.reservation.check_authority()?;
         let time = now()?;
-        current.check_at(time)?;
-        if time >= fence_until {
-            return Err("writer permit expired".into());
-        }
         verified.check_source(&input, time)?;
         if u64::try_from(time)? >= self.expires_at {
             return Err("deployment grant expired".into());

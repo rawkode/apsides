@@ -236,10 +236,16 @@ async fn changed_source() -> Result<()> {
     Ok(())
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires a frozen profile in examples/fleet/drill/activation.py"]
-fn frozen() -> Result<()> {
+async fn frozen() -> Result<()> {
     let lab = Lab::read()?;
-    let context: Invocation = document(&lab.descriptor, "activation descriptor")?;
-    refused(Reservation::load(context), "profile frozen")
+    let provider = Provider::deployment("unused".into(), "1").await?;
+    let context = lab.context(&provider)?;
+    refused(Reservation::load(context.clone()), "profile frozen")?;
+    // Model a job that finished reading the signed wave before the freeze.
+    let reservation = Reservation::read_wave(context)?;
+    refused(Authority::authenticate(reservation).await, "profile frozen")?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    Ok(())
 }
