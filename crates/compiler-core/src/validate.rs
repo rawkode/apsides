@@ -8,7 +8,7 @@ use crate::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn require(condition: bool, message: impl Into<String>) -> Result<()> {
+pub(crate) fn require(condition: bool, message: impl Into<String>) -> Result<()> {
     if condition {
         Ok(())
     } else {
@@ -16,7 +16,7 @@ fn require(condition: bool, message: impl Into<String>) -> Result<()> {
     }
 }
 
-fn dns_label(value: &str, max: usize) -> bool {
+pub(crate) fn dns_label(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.len() <= max
         && value
@@ -135,6 +135,7 @@ pub fn validate(ir: &Ir) -> Result<CompiledPlan> {
     validate_output_wiring(ir, &inputs)?;
     validate_reactions(ir, &resources, &inputs)?;
     validate_handlers(ir, &inputs, &outputs)?;
+    crate::environment_binding(ir)?;
     derive_plan(ir, &inputs)
 }
 
@@ -275,7 +276,7 @@ fn validate_resources(ir: &Ir) -> Result<BTreeMap<String, &Resource>> {
         require(
             !(api.api_group.is_empty()
                 && api.plural == "configmaps"
-                && resource.name == "apsides-environment"),
+                && resource.name == crate::PROFILE_NAME),
             "apsides-environment is a platform-owned, read-only ConfigMap",
         )?;
         require(

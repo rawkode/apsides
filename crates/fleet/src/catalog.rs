@@ -165,23 +165,7 @@ pub struct Target {
     pub profile: Binding,
 }
 
-/// Pinned by the approved compiled generation, outside the workload's control.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Binding {
-    pub target: String,
-    pub cluster_binding: String,
-    pub domain: String,
-    pub namespace: String,
-    pub namespace_uid: String,
-    pub source_uid: String,
-    pub projection_uid: String,
-    pub epoch: u64,
-    pub profile_digest: String,
-    pub publisher_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub valid_until: Option<i64>,
-}
+pub use compiler_core::ProfileBinding as Binding;
 
 fn candidate(
     image: &str,

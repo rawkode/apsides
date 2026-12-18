@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-pub const PROFILE_NAME: &str = "apsides-environment";
+pub use compiler_core::PROFILE_NAME;
 pub const SNAPSHOT_PURPOSE: &str = "apsides.dev/environment-snapshot/v1";
 const MAX_PROFILE_BYTES: usize = 32 * 1024;
 const MAX_AGE: i64 = 300;

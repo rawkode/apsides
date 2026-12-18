@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod environment;
 mod handler_budgets;
 mod json;
 mod kubernetes_version;
@@ -15,6 +16,7 @@ mod surface_policy;
 mod test_plan;
 mod validate;
 
+pub use environment::{BINDING_NAME, PROFILE_NAME, ProfileBinding, environment_binding};
 pub use handler_budgets::{
     HANDLER_ARRAY_BUFFER_CAP_BYTES, HANDLER_FETCH_BUDGET_TOTAL_BYTES,
     HANDLER_FETCH_REQUEST_BODY_BYTES, HANDLER_HEAP_HEADROOM_TOTAL_BYTES,

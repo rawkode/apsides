@@ -66,7 +66,13 @@ class CompileTest(unittest.TestCase):
         pin = self.change("env: [", 'envFrom: [{configMapRef: {name: "apsides-environment"}}], env: [')
         self.catalog["sources"]["application"]["lockDigest"] = pin
         self.resolve()
-        self.deny("live configuration reference")
+        self.deny("cannot supply workload configuration")
+
+    def test_unpaired_binding_rejected_during_ir_validation(self):
+        pin = self.change('name: "apsides-environment"', 'name: "other-profile"')
+        self.catalog["sources"]["application"]["lockDigest"] = pin
+        self.resolve()
+        self.deny("must be paired")
 
     def test_udp_container_port(self):
         pin = self.change("containerPort: 8080", 'containerPort: 8080, protocol: "UDP"')

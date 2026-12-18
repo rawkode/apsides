@@ -2,18 +2,16 @@
 
 use crate::{
     Error, Result,
-    catalog::{Binding, Resolved, Target},
-    decode,
+    catalog::{Resolved, Target},
     profile::PROFILE_NAME,
     require,
 };
-use compiler_core::{CompiledPlan, InputMode, Ir, canonical_bytes, digest};
+use compiler_core::{CompiledPlan, canonical_bytes, digest};
 use ring::digest::{SHA256, digest as hash};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 
 pub const MODULE: &str = "apsides.target.ts";
-pub const BINDING_NAME: &str = "apsides-environment-binding";
 
 impl Target {
     /// # Errors
@@ -35,59 +33,7 @@ impl Target {
     }
 }
 
-/// An environment observation is exclusively a safety guard. Reject aliases
-/// and any path that would consume live profile changes as desired state.
-///
-/// # Errors
-/// Rejects an incomplete or conflicting guard. Ordinary domains have none.
-pub fn guard(ir: &Ir) -> Result<Option<Binding>> {
-    let mut observed = ir
-        .inputs
-        .iter()
-        .filter(|i| i.kind == "ConfigMap" && i.name == PROFILE_NAME);
-    let mut bindings = ir
-        .resources
-        .iter()
-        .filter(|r| r.kind == "ConfigMap" && r.name == BINDING_NAME);
-    let (input, managed) = match (observed.next(), bindings.next()) {
-        (None, None) => return Ok(None),
-        (Some(i), Some(m)) => (i, m),
-        _ => {
-            return Err(Error::Invalid(
-                "profile observation and compiled binding must be paired",
-            ));
-        }
-    };
-    require(
-        observed.next().is_none()
-            && bindings.next().is_none()
-            && input.mode == InputMode::Observed
-            && !managed.handler_output
-            && !managed.force
-            && ir.handlers.iter().all(|h| !h.inputs.contains(&input.id))
-            && ir.reactions.iter().all(|r| !r.inputs.contains(&input.id)),
-        "reserved profile cannot be a reaction or handler input",
-    )?;
-    let raw = managed
-        .desired
-        .pointer("/data/binding.json")
-        .and_then(Value::as_str)
-        .ok_or(Error::Invalid("missing binding.json"))?;
-    let b: Binding = decode(raw, 8192, "profile binding")?;
-    require(
-        b.domain == ir.domain.id
-            && b.cluster_binding == ir.domain.cluster_binding
-            && b.namespace == ir.domain.namespace
-            && b.epoch > 0
-            && crate::sha256(&b.profile_digest)
-            && crate::uid(&b.namespace_uid)
-            && crate::uid(&b.source_uid)
-            && crate::uid(&b.projection_uid)
-            && crate::label(&b.target),
-        "compiled profile binding differs from domain",
-    )?;
-    Ok(Some(b))
-}
+pub use compiler_core::environment_binding as guard;
 
 impl Resolved {
     /// Cross-check the app's target-specific outputs before review and at
