@@ -107,6 +107,32 @@ class PackageCliTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["cwd"], root)
             self.assertEqual(run.call_args.kwargs["env"]["CI"], "1")
 
+    def test_packaged_deno_uses_installed_modules_without_rewriting_verified_assets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "deno.json"
+            config.write_text('{"workspace":["pkg"],"nodeModulesDir":"auto"}')
+            store = root / "node_modules/.deno"
+            store.mkdir(parents=True)
+            for name in (".setup-cache.bin", ".deno.lock", "dependency.js"):
+                (store / name).write_bytes(b"test")
+            package_cli._freeze_javascript(root)
+            self.assertEqual(json.loads(config.read_bytes()), {"workspace": ["pkg"], "nodeModulesDir": "manual"})
+            self.assertEqual(list(store.iterdir()), [store / "dependency.js"])
+            self.assertIn("node_modules/.deno/dependency.js", package_cli.asset_entries(root))
+
+    def test_freeze_rejects_symlinked_store(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "deno.json").write_text("{}")
+            (root / "node_modules").mkdir()
+            (root / "node_modules/.deno").symlink_to(root)
+            marker = root / ".setup-cache.bin"
+            marker.write_text("untouched")
+            with self.assertRaises(package_cli.PackagingError):
+                package_cli._freeze_javascript(root)
+            self.assertEqual(marker.read_text(), "untouched")
+
     def test_install_rejects_an_unpinned_deno_host(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

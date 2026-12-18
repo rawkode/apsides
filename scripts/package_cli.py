@@ -242,6 +242,24 @@ def _install_javascript(share: Path) -> None:
     _run(["deno", "install", "--frozen"], cwd=share, env=environment)
 
 
+def _freeze_javascript(share: Path) -> None:
+    """Keep the installed dependency tree immutable when the CLI is moved.
+
+    In auto mode Deno rewrites its setup cache on the first run in a new
+    prefix. That invalidates the embedded asset digest between compilation
+    and native build. Only the staged copy uses manual resolution.
+    """
+    config = share / "deno.json"
+    document = json.loads(config.read_bytes())
+    document["nodeModulesDir"] = "manual"
+    config.write_bytes((json.dumps(document, indent=2) + "\n").encode())
+    store = share / "node_modules/.deno"
+    if store.parent.is_symlink() or store.is_symlink() or not store.is_dir():
+        raise PackagingError("installed dependency store is missing or linked")
+    for name in (".setup-cache.bin", ".deno.lock"):
+        (store / name).unlink(missing_ok=True)
+
+
 def _build_cli(share: Path, target_dir: Path, profile: str, digest: str) -> Path:
     environment = os.environ.copy()
     environment["APS_ASSET_MANIFEST_SHA256"] = digest
@@ -291,6 +309,7 @@ def package(output: Path, target_dir: Path, profile: str) -> None:
         share.mkdir(parents=True)
         _copy_sources(share)
         _install_javascript(share)
+        _freeze_javascript(share)
         entries = asset_entries(share)
         raw_manifest = manifest_bytes(entries)
         digest = hashlib.sha256(raw_manifest).hexdigest()
