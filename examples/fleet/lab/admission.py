@@ -152,6 +152,31 @@ def unreviewed(body):
         yield obj
 
 
+def apply(api, path, body, user):
+    # Same conditional server-side apply parameters as platform::conditional_apply_request.
+    url = path + "/" + body["metadata"]["name"]
+    params = "?fieldManager=apsides-probe&fieldValidation=Strict"
+    submitted = deepcopy(body)
+    submitted["metadata"]["resourceVersion"] = api.request(path)["metadata"]["resourceVersion"]
+
+    def send(payload, *, dry=True, deny=False):
+        return api.request(url + params + ("&dryRun=All" if dry else ""), "PATCH", payload, user,
+                           expect=(403,) if deny else (200, 201), content_type="application/apply-patch+yaml")
+
+    send(submitted)
+    for extra in unreviewed(submitted):
+        held(send(extra, deny=True))
+    created = send(submitted, dry=False)
+    current = created["metadata"]
+    submitted["metadata"].update(uid=current["uid"], resourceVersion=current["resourceVersion"])
+    send(submitted)
+    for extra in unreviewed(submitted):
+        held(send(extra, deny=True))
+    if send(submitted, dry=False) != created or api.request(url) != created:
+        raise AssertionError("unchanged apply was not quiescent")
+    return url
+
+
 def check_writes(api, paths, resources, user):
     controller, _ = account(api, "deployment-controller", APP, [
         {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["update"]}], "kube-system")
@@ -164,8 +189,7 @@ def check_writes(api, paths, resources, user):
             fixed = deepcopy(body)
             fixed["spec"]["clusterIP"] = "10.96.0.75"
             held(api.request(path + "?dryRun=All", "POST", fixed, user, (403,)))
-        api.request(path, "POST", body, user)
-        url = path + "/" + body["metadata"]["name"]
+        url = apply(api, path, body, user)
         stored = api.request(url)
         api.request(url + "?dryRun=All", "PUT", stored, user)
         for extra in unreviewed(stored):
