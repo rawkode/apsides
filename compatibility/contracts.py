@@ -3,6 +3,7 @@ import copy
 import re
 
 from lab import canonical, digest, require
+from pins import PODINFO
 
 
 def sources(vector):
@@ -86,7 +87,9 @@ def reviewed_values(refs, inputs, inline, permits):
 
 
 def ready(obj, condition="Ready"):
-    generation = obj["metadata"].get("generation")
+    if not isinstance(obj, dict) or not isinstance(obj.get("status"), dict):
+        return False
+    generation = obj.get("metadata", {}).get("generation")
     return any(c.get("type") == condition and c.get("status") == "True" and
                c.get("observedGeneration", obj["status"].get("observedGeneration")) == generation
                and generation is not None for c in obj.get("status", {}).get("conditions", []))
@@ -102,11 +105,27 @@ def argo_synced(app, commit):
             and operation.get("syncResult", {}).get("revision") == commit)
 
 
-def flux_synced(source, sync, release, commit, values):
-    revision = source.get("status", {}).get("artifact", {}).get("revision", "")
-    return (all(ready(obj) for obj in (source, sync, release))
-            and revision == f"main@sha1:{commit}" and sync["status"].get("lastAppliedRevision") == revision
-            and canonical(release["spec"]["values"]) == canonical(values))
+def flux_synced(source, sync, release, commit, values, chart=None):
+    if not all(ready(obj) for obj in (source, sync, release, chart)):
+        return False
+    # source-controller v1.8.2 with reconcileStrategy Revision adds the
+    # 12-character Git suffix. Also require the *full* observed source.
+    revision = f"main@sha1:{commit}"
+    version = f"{PODINFO}+{commit[:12]}"
+    helm, artifact = release["status"], chart["status"]
+    identity = f"{chart['metadata'].get('namespace')}/{chart['metadata'].get('name')}"
+    ref = chart.get("spec", {}).get("sourceRef", {})
+    history = helm.get("history") or []
+    latest = max(history, key=lambda h: h.get("version", 0), default={})
+    return (source["status"].get("artifact", {}).get("revision") == revision
+            and sync["status"].get("lastAppliedRevision") == revision
+            and helm.get("helmChart") == identity == "flux-system/podinfo-podinfo"
+            and ref.get("kind") == "GitRepository" and ref.get("name") == "review"
+            and artifact.get("observedSourceArtifactRevision") == revision
+            and artifact.get("artifact", {}).get("revision") == version
+            and helm.get("lastAttemptedRevision") == version
+            and latest.get("status") == "deployed" and latest.get("chartVersion") == version
+            and canonical(release.get("spec", {}).get("values")) == canonical(values))
 
 
 def compare_review(expected, observed, sidecar=None):

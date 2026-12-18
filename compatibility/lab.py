@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import tarfile
 from contextlib import contextmanager
@@ -33,6 +34,23 @@ def digest(value):
 
 
 class Loader(yaml.CSafeLoader):
+    def construct_scalar(self, node):
+        # PyYAML and Kubernetes disagree on some YAML 1.1 scalar forms.
+        # Accept the shared unambiguous subset. Quoted strings retain their bytes.
+        if not node.style:
+            value = node.value
+            tag = node.tag.removeprefix("tag:yaml.org,2002:")
+            if tag in {"int", "float"}:
+                require(re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value),
+                        "ambiguous numeric scalar")
+            elif tag == "str":
+                require(value.lower() not in {"y", "n"} and
+                        not re.fullmatch(r"[+-]?(?:[0-9][0-9_]*\.?[0-9_]*[eE][+-]?[0-9]+|0[oO]?[0-9_]+)", value),
+                        "ambiguous plain scalar")
+            elif tag == "timestamp":
+                raise Hold("ambiguous date scalar")
+        return super().construct_scalar(node)
+
     def construct_mapping(self, node, deep=False):
         result = super().construct_mapping(node, deep=deep)
         require(len(result) == len(node.value), "duplicate YAML key")

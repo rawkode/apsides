@@ -15,7 +15,7 @@ from fetch import verify
 from lab import Hold, documents, run
 from live import approved, route_ready
 from native import compile_native, normalize, source
-from pins import ARGO
+from pins import ARGO, PODINFO
 
 CM = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "sample"}, "data": {"a": "b"}}
 
@@ -31,6 +31,13 @@ class ImportTests(unittest.TestCase):
         ):
             with self.assertRaises(Hold):
                 normalize([CM, invalid], "compat")
+
+    def test_ambiguous_yaml_numbers_are_never_coerced(self):
+        for literal in ("1:20", "1:20.5", "023", "0x10", "1e2", "2026-01-01", "y"):
+            with self.subTest(literal=literal):
+                with self.assertRaisesRegex(Hold, "ambiguous"):
+                    documents("replicas: " + literal)
+                self.assertEqual(documents(f'replicas: "{literal}"'), [{"replicas": literal}])
 
     def test_duplicate_keys(self):
         with self.assertRaises(Hold):
@@ -76,11 +83,32 @@ class PolicyTests(unittest.TestCase):
         rev = "main@sha1:" + ARGO
         git = {**fresh, "status": {**fresh["status"], "artifact": {"revision": rev}}}
         applied = {**fresh, "status": {**fresh["status"], "lastAppliedRevision": rev}}
-        release = {**fresh, "spec": {"values": {"hello": "world"}}}
-        self.assertTrue(flux_synced(git, applied, release, ARGO, {"hello": "world"}))
-        self.assertFalse(flux_synced(git, applied, release, ARGO, {"hello": "other"}))
+        values = {"hello": "world"}
+        version = f"{PODINFO}+{ARGO[:12]}"
+        chart = {"metadata": {"generation": 2, "namespace": "flux-system", "name": "podinfo-podinfo"},
+                 "spec": {"sourceRef": {"kind": "GitRepository", "name": "review"}},
+                 "status": {**fresh["status"], "artifact": {"revision": version},
+                            "observedSourceArtifactRevision": rev}}
+        deployed = {"version": 2, "status": "deployed", "chartVersion": version}
+        release = {**fresh, "spec": {"values": values}, "status": {
+            **fresh["status"], "helmChart": "flux-system/podinfo-podinfo",
+            "lastAttemptedRevision": version, "history": [deployed]}}
+        for pending in (None, {}, {"metadata": {"generation": 1}}, fresh):
+            self.assertFalse(flux_synced(git, applied, pending, ARGO, values, chart))
+            self.assertFalse(flux_synced(git, applied, release, ARGO, values, pending))
+        self.assertTrue(flux_synced(git, applied, release, ARGO, values, chart))
+        self.assertFalse(flux_synced(git, applied, release, ARGO, {"hello": "other"}, chart))
+        # Keep Git, Kustomization, Ready and values green while the chart or
+        # actually deployed Helm release is still on the preceding revision.
+        for stale_part in ({"observedSourceArtifactRevision": "main@sha1:old"},
+                           {"artifact": {"revision": "old"}}):
+            stale_chart = {**chart, "status": {**chart["status"], **stale_part}}
+            self.assertFalse(flux_synced(git, applied, release, ARGO, values, stale_chart))
+        release["status"]["history"].append({**deployed, "version": 3, "chartVersion": "old"})
+        self.assertFalse(flux_synced(git, applied, release, ARGO, values, chart))
+        release["status"]["history"].pop()
         git["status"]["observedGeneration"] = 1
-        self.assertFalse(flux_synced(git, applied, release, ARGO, {"hello": "world"}))
+        self.assertFalse(flux_synced(git, applied, release, ARGO, values, chart))
 
     def test_a2_shared_repo_distinct_ids(self):
         entry = {"id": "a", "repo": "repo", "path": "apps", "revision": ARGO}

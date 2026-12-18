@@ -123,7 +123,8 @@ def sync(c, partner, commit, values):
         })
         until(lambda: flux_synced(c.get("flux-system", "gitrepository/review"),
                                   c.get("flux-system", "kustomization/apps"),
-                                  c.get("podinfo", "helmrelease/podinfo"), commit, values),
+                                  c.get("podinfo", "helmrelease/podinfo"), commit, values,
+                                  c.get("flux-system", "helmchart/podinfo-podinfo")),
               "Flux source, applied revision, values or readiness mismatch")
 
 
