@@ -728,8 +728,7 @@ impl HandlerRuntime {
     /// "Delivery", and review item E: reconciles and inventory publishing
     /// must never be starved by a busy handler queue). Returns the
     /// conditions to fold into the cycle's existing conditions list, or
-    /// `Err` only for a fatal error (`RuntimeError::Terminating` /
-    /// `RuntimeError::Platform`) that must abort the whole reconcile cycle
+    /// `Err` only for a fatal error that must abort the whole reconcile cycle
     /// the same way a reconciler resource apply does -- every other
     /// failure is already folded into a `RuntimeCondition` plus backoff
     /// before this returns.
@@ -1087,9 +1086,7 @@ impl HandlerRuntime {
                     &outcome,
                 );
                 outcome.map_err(|error| match error {
-                    RuntimeError::Terminating | RuntimeError::Platform(_) => {
-                        InvokeCommitError::Fatal(error)
-                    }
+                    error if error.aborts_cycle() => InvokeCommitError::Fatal(error),
                     other => InvokeCommitError::Code(format!("HANDLER_COMMIT_FAILED:{other}")),
                 })
             }

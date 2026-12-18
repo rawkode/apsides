@@ -57,6 +57,8 @@ pub enum RuntimeError {
     Output(#[from] std::io::Error),
     #[error("runtime is terminating")]
     Terminating,
+    #[error("environment-projection-invalid")]
+    EnvironmentProjectionInvalid,
     #[error("runtime configuration error: {0}")]
     Configuration(String),
     #[error("runtime plan error: {0}")]
@@ -65,6 +67,17 @@ pub enum RuntimeError {
     Kubernetes(String),
     #[error(transparent)]
     Platform(#[from] platform::Error),
+}
+
+impl RuntimeError {
+    /// A failed authority check or shutdown invalidates the entire cycle,
+    /// including any later handler commits.
+    const fn aborts_cycle(&self) -> bool {
+        matches!(
+            self,
+            Self::Terminating | Self::Platform(_) | Self::EnvironmentProjectionInvalid
+        )
+    }
 }
 
 /// The controller's effective filesystem-lockdown state.

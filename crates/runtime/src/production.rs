@@ -42,6 +42,7 @@ const MAX_DIAGNOSTIC_CONDITIONS: usize = 256;
 const MAX_POLL_MILLIS: u64 = 30_000;
 const MAX_BACKOFF_MILLIS: u64 = 60_000;
 const MAX_MUTATION_INTERVAL_MILLIS: u64 = 60_000;
+const ENVIRONMENT_HOLD: &str = "environment-projection-invalid";
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -820,7 +821,7 @@ impl ProductionController {
     async fn check_environment(&self) -> Result<(), RuntimeError> {
         use fleet::{profile::PROFILE_NAME, projection::Projection, target::guard};
         use k8s_openapi::api::core::v1::ConfigMap;
-        let hold = || RuntimeError::Kubernetes("environment-projection-invalid".into());
+        let hold = || RuntimeError::EnvironmentProjectionInvalid;
         let Some(binding) = guard(&self.plan.ir).map_err(|_| hold())? else {
             return Ok(());
         };
@@ -862,7 +863,7 @@ impl ProductionController {
         })?;
         self.check_environment()
             .await
-            .map_err(|_| CycleControl::Retry("environment-projection-invalid"))?;
+            .map_err(|_| CycleControl::Retry(ENVIRONMENT_HOLD))?;
         let mut previous = self
             .authority
             .read_inventory()
@@ -878,8 +879,14 @@ impl ProductionController {
             .map_err(|error| match error {
                 RuntimeError::Platform(platform::Error::Inactive) => CycleControl::Continue,
                 RuntimeError::Terminating => CycleControl::Terminate,
+                RuntimeError::EnvironmentProjectionInvalid => CycleControl::Retry(ENVIRONMENT_HOLD),
                 _ => CycleControl::Retry("reconciliation-authority-failed"),
             })?;
+        // An unchanged target can skip the write-time recheck entirely. Do
+        // not publish a completed cycle or report Ready on stale evidence.
+        self.check_environment()
+            .await
+            .map_err(|_| CycleControl::Retry(ENVIRONMENT_HOLD))?;
         self.diagnostics
             .reconciliations
             .fetch_add(1, Ordering::Relaxed);
@@ -1034,9 +1041,7 @@ impl ProductionController {
                     observations.insert(observation.identity.clone(), observation);
                     applied.insert(resource.id.clone());
                 }
-                Err(error @ (RuntimeError::Platform(_) | RuntimeError::Terminating)) => {
-                    return Err(error);
-                }
+                Err(error) if error.aborts_cycle() => return Err(error),
                 Err(error) => conditions.push(condition_for(resource, &error)),
             }
         }
@@ -1092,9 +1097,7 @@ impl ProductionController {
                 Ok(observation) => {
                     observations.insert(observation.identity.clone(), observation);
                 }
-                Err(error @ (RuntimeError::Platform(_) | RuntimeError::Terminating)) => {
-                    return Err(error);
-                }
+                Err(error) if error.aborts_cycle() => return Err(error),
                 Err(error) => conditions.push(condition_for(resource, &error)),
             }
         }
@@ -1807,6 +1810,7 @@ fn condition_for(resource: &Resource, error: &RuntimeError) -> RuntimeCondition 
         RuntimeError::Configuration(_) => "runtime-configuration-invalid",
         RuntimeError::Plan(_) => "runtime-plan-invalid",
         RuntimeError::Terminating => "termination-requested",
+        RuntimeError::EnvironmentProjectionInvalid => ENVIRONMENT_HOLD,
         RuntimeError::Output(_) => "runtime-output-unavailable",
     };
     RuntimeCondition {
@@ -1983,6 +1987,8 @@ mod tests {
     use serde_json::json;
     use std::{collections::VecDeque, sync::Mutex as StdMutex};
     use tower::service_fn;
+
+    mod environment;
 
     #[test]
     fn write_diagnostics_preserve_status_categories_without_api_values() -> TestResult {
