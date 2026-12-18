@@ -307,6 +307,17 @@ fn provider_reply_is_exact_time_bounded_and_redacted() -> Test {
         ("accessToken", json!(token)),
         ("accessToken", json!(format!("{TOKEN}\nnew-header"))),
         ("extra", json!(TOKEN)),
+        (
+            "scope",
+            json!([
+                "production",
+                "prod-01",
+                "shop-prod",
+                "shop",
+                "production",
+                "deploy"
+            ]),
+        ),
         ("scope.purpose", json!("retire")),
         ("scope.target", json!("other")),
         ("scope.namespace", json!("other")),

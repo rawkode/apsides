@@ -90,7 +90,7 @@ struct Request<'a> {
     subject_token: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Response {
     schema_version: u8,
@@ -249,7 +249,9 @@ impl Exchange {
     /// Rejects stale, unbound, malformed or overlong grants, including an echo
     /// of the original ID token. This method does not authenticate the transport.
     pub fn finish(self, response: &[u8], now: u64) -> Result<Grant> {
-        let grant: Response = strict(response, 16_384)?;
+        let raw = std::str::from_utf8(response)
+            .map_err(|_| Error::Invalid("malformed provider response"))?;
+        let grant: Response = crate::decode(raw, 16_384, "provider response")?;
         require(
             grant.schema_version == 1
                 && grant.nonce == self.nonce
