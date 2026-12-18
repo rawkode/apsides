@@ -1,0 +1,22 @@
+{
+  "interruptedWave": [
+    "!start 2 1", "start 1 1", "finish 1 1", "!start 3 1", "health 1 1",
+    "start 2 1", "start 3 1", "finish 2 1", "health 2 1",
+    "crash", "!finish 3 1", "recover", "!start 2 1", "!start 4 1",
+    "finish 3 1", "health 3 1", "!start 5 1", "!approve 1",
+    "start 4 1", "expire 2", "!finish 4 1", "health 2 1", "finish 4 1",
+    "health 4 1", "!start 5 1", "approve 1", "start 5 1", "finish 5 1",
+    "health 5 1", "!start 5 1"
+  ],
+  "staleEvidence": [
+    "start 1 1", "finish 1 1", "health 1 1", "start 2 1", "finish 2 1",
+    "health 2 1", "start 3 1", "finish 3 1", "wrongConfig 3 1", "!start 4 1",
+    "health 3 1", "expire 2", "!start 4 1", "health 2 1", "start 4 1"
+  ],
+  "supersededPlan": [
+    "start 1 1", "finish 1 1", "health 1 1", "start 2 1", "supersede",
+    "!finish 2 1", "abandon 2", "!start 3 1", "!start 2 2",
+    "start 1 2", "finish 1 2", "health 1 1", "!start 2 2",
+    "health 1 2", "start 2 2", "finish 2 2"
+  ]
+}

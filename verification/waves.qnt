@@ -1,0 +1,114 @@
+// Frozen graph. Each candidate ID identifies the complete immutable release
+// vector. A configuration observation must also match the effective target.
+module waves {
+  pure val targets = Set(1, 2, 3, 4, 5)
+  pure val graph = Map(1 -> Set(), 2 -> Set(1), 3 -> Set(1), 4 -> Set(2, 3), 5 -> Set(4))
+  type Slot = { active: int, pending: int, observed: int, config: bool, fresh: bool }
+  type Witness = {
+    target: int, request: int, selected: int, approval: int,
+    qa: bool, eu: bool, us: bool, preprod: bool
+  }
+  var s: { slots: int -> Slot, candidate: int, approval: int, up: bool, last: Witness }
+
+  // Each checkpoint is reachable by completing a prefix of 1,2,3,4 and
+  // delivering fresh, matching evidence. It contains no pending requests.
+  action checkpoint(n) = s' = {
+    slots: targets.mapBy(t => {
+      val c = if (t <= n) 1 else 0
+      { active: c, pending: 0, observed: c, config: c != 0, fresh: c != 0 }
+    }),
+    candidate: 1, approval: 0, up: true,
+    last: { target: 1, request: 1, selected: 1, approval: 0,
+            qa: false, eu: false, us: false, preprod: false }
+  }
+  action init = checkpoint(0)
+  action boundedInit = {
+    nondet n = 0.to(4).oneOf()
+    checkpoint(n)
+  }
+
+  def slot(t) = s.slots.get(t)
+  def healthy(t, c) = {
+    val x = slot(t)
+    x.active == c and x.observed == c and x.config and x.fresh
+  }
+  def prerequisites(t, c) = graph.get(t).forall(p => healthy(p, c))
+  def ready(t, c) = all {
+    s.up, c == s.candidate, prerequisites(t, c),
+    t != 5 or s.approval == c
+  }
+
+  // Both durable intent and the actual activation revalidate the graph.
+  // A completed target is never activated a second time for the same plan.
+  action transition(t, c, completing, bypassGate) = {
+    val x = slot(t)
+    val revised = if (completing)
+      { active: c, pending: 0, observed: 0, config: false, fresh: false }
+    else { ...x, pending: c }
+    all {
+      x.active != c, x.pending == (if (completing) c else 0),
+      ready(t, c) or bypassGate,
+      s' = { ...s,
+        slots: s.slots.set(t, revised),
+        last: { target: t, request: c, selected: s.candidate, approval: s.approval,
+                qa: healthy(1, c), eu: healthy(2, c), us: healthy(3, c), preprod: healthy(4, c) }
+      }
+    }
+  }
+  action start(t, c) = transition(t, c, false, false)
+  action finish(t, c) = transition(t, c, true, false)
+  action approve(c) = all {
+    s.up, c == s.candidate, healthy(4, c), s' = { ...s, approval: c }
+  }
+
+  // A valid report may concern an old deployment. An incorrect target digest
+  // or an expired report is retained for diagnostics and cannot open an edge.
+  action observe(t, c, matches) = all {
+    slot(t).active != 0,
+    s' = { ...s, slots: s.slots.set(t,
+      { ...slot(t), observed: c, fresh: true, config: matches }) }
+  }
+  action health(t, c) = observe(t, c, true)
+  action wrongConfig(t, c) = observe(t, c, false)
+  action expire(t) = s' = { ...s, slots: s.slots.set(t, { ...slot(t), fresh: false }) }
+  action supersede = all {
+    s.up, s.candidate == 1,
+    s' = { ...s, candidate: 2, approval: 0 }
+  }
+  // Discarding a superseded intent requires proof of executor and API drain.
+  action abandon(t) = all {
+    s.up, slot(t).pending != 0, slot(t).pending != s.candidate,
+    s' = { ...s, slots: s.slots.set(t, { ...slot(t), pending: 0 }) }
+  }
+  action crash = all { s.up, s' = { ...s, up: false } }
+  action recover = all { not(s.up), s' = { ...s, up: true } }
+
+  action step = {
+    nondet t = targets.oneOf()
+    nondet c = Set(1, 2).oneOf()
+    any {
+      start(t, c), finish(t, c), approve(c), health(t, c), wrongConfig(t, c),
+      expire(t), supersede, abandon(t), crash, recover
+    }
+  }
+
+  // Independent edge oracle. The graph and the admission algorithm may change
+  // without silently changing which predecessors must have been observed.
+  val ordered = all {
+    (s.last.target == 2 or s.last.target == 3).implies(s.last.qa),
+    (s.last.target == 4).implies(s.last.eu and s.last.us),
+    (s.last.target == 5).implies(s.last.preprod and s.last.approval == s.last.request)
+  }
+  val current = s.last.request == s.last.selected
+  val safe = ordered and current
+
+  action mutantStep = any { step, transition(4, 1, false, true) }
+
+  run missingPeerTest = checkpoint(2).then(transition(4, 1, false, true)).expect(not(ordered))
+  run stalePeerTest = checkpoint(3).then(start(4, 1)).then(expire(2))
+    .then(transition(4, 1, true, true)).expect(not(ordered))
+  run skippedPreprodTest = checkpoint(3).then(transition(5, 1, false, true)).expect(not(ordered))
+  run noApprovalTest = checkpoint(4).then(transition(5, 1, false, true)).expect(not(ordered))
+  run staleExecutorTest = init.then(start(1, 1)).then(supersede)
+    .then(transition(1, 1, true, true)).expect(not(current))
+}

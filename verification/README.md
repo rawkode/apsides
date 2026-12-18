@@ -1,0 +1,42 @@
+# Fleet verification
+
+Run from the repository root with Node 24, npm 11, Java 21, curl and tar.
+
+```sh
+npm ci --prefix verification --ignore-scripts --no-audit --no-fund
+node verification/check.mjs
+```
+
+Quint 0.35.0 and its transitive dependencies are locked. The full check fetches Apalache 0.62.4 and verifies the release archive's SHA-256 before extraction. For offline use set `APALACHE_TGZ` to a local copy of [that archive](https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz). Supply model names to select a subset. For example, `node verification/check.mjs --simulate profile waves` runs just the deterministic tests and seeded TypeScript simulations for those models. This fast path needs neither Java nor the archive.
+
+Every run prints its own ignored directory under `verification/evidence/`. Archive the whole run in CI. It includes tool versions, test logs and Informal Trace Format (ITF) traces, simulation logs, compiled Quint JSON, checker logs and the deliberately broken model's counterexample under `_apalache-out`. The sources of record are the specifications and shared JSON command vectors. Regenerate test runs and traces from those inputs.
+
+## What the checks mean
+
+1. Deterministic tests exercise complete successful paths and expected denials. Broken-guard tests must violate a named safety property.
+2. Simulation samples 500 traces per model with at most 30 transitions using seed `0xa551de5`. This is a repeatable sample.
+3. Bounded verification compiles the original specification to Quint JSON and feeds it directly to Apalache's `check` with `--next=step --inv=safe`. This avoids an ambient RPC server. The runner requires a successful result at the specified depth. A separate run with `--next=mutantStep` must produce an invariant violation and a nonempty ITF counterexample. Timeout, unknown result, missing evidence and unexpected success of a mutant all fail the check.
+
+| Model | Initial states and bounds | Safety claim | Normal / mutant depth |
+|---|---|---|---|
+| profile | PRs 142 and 143 installed at epoch 1, PR 144 arrives later. Two publishers, two epochs and up to two lifecycles per PR | Membership freezes before publication. No pending write crosses epochs. Admission needs current projection UID, approval and sample | 6 / 3 |
+| waves | QA, EU, US, pre-production and production. Two candidates. Start from any healthy prefix through pre-production | Admission and completion check current candidate and fresh evidence on each predecessor edge, plus separate production approval | 5 / 1 |
+| occurrence | One source lane with any completed prefix of IDs 1 through 3, two recent receipts and two attempts | A matching read-back is necessary for advancement. Neither restart nor cache eviction permits duplicate effects | 8 / 5 |
+| routing | One routing owner, up to six revisions, blue-green or 5/25/50/100 percent progression | Sum of weights is 100. Forward shifts require readiness, acknowledged revision, matching traffic probe and a passing analysis window | 8 / 1 |
+| failover | Two regions, two commits, two handoffs. Zero-loss simulated policy | A single writer survives. A handoff requires an enforced fence, drain, fresh assessment and final replication position | 8 / 1 |
+| snapshot | One coalescing slot, one output and one Deployment. Up to two metrics observations | No redundant rollout, replacement mutation or promotion from expired or mismatched advice | 6 / 3 |
+
+The two prefix initializers shorten paths to later gates, including after cache eviction. Full deterministic traces start at the beginning. The models assume trusted evidence verification, independently proved recovery and drain where specified, durable local transitions and an authenticated clock. Unknown results and network failures may delay progress indefinitely. No temporal proof or unconditional availability claim is made. Recovery traces assume stable inputs, fair retries, compatible writers and eventual service. They demonstrate selected recoveries. Measure latency, retry rate, capacity, scheduling, policy arithmetic, TLS, route behavior and actual admission on the declared runtime profile.
+
+## Replaying against adapters
+
+Each file under `traces/` maps a trace name to ordered commands from a fresh initial state. Arguments are decimal integers. A leading `!` requires a rejection without an effect. Each rejected action is tested from exactly the successful prefix preceding it. The generated Quint runs check `safe` at each accepted step. Run one model again to replay its vectors.
+
+| Commands | Adapter event or observation |
+|---|---|
+| profile `write`, `activate`, `finish` | Reserve a dependent mutation or activation, then account for the previously accepted operation. Freeze blocks new work. `publish` requires complete drain under the same publisher identity. `project` refreshes a trusted projection. `replace` simulates a UID mismatch. `retire` includes authoritative close confirmation for the supplied lifecycle. |
+| waves `start t c`, `finish t c`, `health t c` | Record intent, commit activation, then observe candidate c and the expected effective configuration at target t. Target numbers follow the table above. A late report is recorded for diagnostics. `wrongConfig` and `expire` invalidate evidence. `abandon` requires confirmed drain of a superseded executor. |
+| occurrence `accept`, `send`, `effect`, `confirm`, `absent` | Persist the input, reserve a dispatch, simulate the independent sink applying it, then verify a matching positive receipt. `absent` means conclusive proof of nonexecution and drain. An ambiguous timeout cannot substitute. |
+| snapshot, routing, failover | Exercise handler checkpoints, independent expiry, route observations and hypothetical failback. These traces are model-only until an adapter replays them. |
+
+A graph or implementation change needs corresponding replay and fault tests. Passing these models alone never qualifies live infrastructure, policy enforcement, an external sink, CI federation, or regional automation.

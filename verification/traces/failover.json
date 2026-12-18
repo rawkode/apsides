@@ -1,0 +1,13 @@
+{
+  "partitionAndFailback": [
+    "issue 1", "partition", "!promote 1", "fence 1", "!drain 1",
+    "commit", "drain 1", "!assess 1", "!replicate", "heal", "replicate",
+    "assess 1", "expire", "!promote 1", "assess 1", "promote 1",
+    "!promote 1", "!issue 1", "issue 2", "commit", "replicate",
+    "fence 2", "drain 2", "assess 2", "promote 2", "!fence 1"
+  ],
+  "oldPrimaryAlive": [
+    "partition", "issue 1", "commit", "!assess 1", "!promote 1",
+    "fence 1", "!issue 1", "drain 1", "!promote 1"
+  ]
+}

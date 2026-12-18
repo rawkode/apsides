@@ -1,0 +1,19 @@
+{
+  "normalizedReplay": [
+    "edit 1", "relist", "commit", "rollout", "relist", "!commit", "!rollout",
+    "edit 2", "relist", "commit", "!rollout", "crash", "recover",
+    "!rollout", "relist", "!commit", "!rollout"
+  ],
+  "watchRecovery": [
+    "edit 1", "relist", "disconnect", "edit 2", "edit 0", "!commit",
+    "relist", "!commit", "!rollout", "edit 3", "relist", "failHandler", "!commit",
+    "edit 1", "relist", "commit", "replaceDeployment", "!rollout"
+  ],
+  "evidenceExpiry": [
+    "good", "recommend", "gate", "expire", "!gate",
+    "burn", "!gate", "recommend", "!gate"
+  ],
+  "candidateBinding": [
+    "other", "recommend", "!gate", "good", "!gate", "recommend", "gate"
+  ]
+}
