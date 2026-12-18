@@ -4,7 +4,7 @@ use crate::{
     Error, Result,
     catalog::{Binding, Platform},
     decode,
-    profile::Snapshot,
+    profile::{Read, Snapshot},
     require,
     signature::{Signed, Signer},
 };
@@ -62,6 +62,35 @@ impl Projection {
                 expires_at,
             },
         )
+    }
+
+    /// Recheck the last canonical read *after* blocking network work. An
+    /// authenticated but delayed projection must not be reported as current.
+    ///
+    /// # Errors
+    /// Rejects any change in the source contents, identity, version or freshness.
+    pub fn check_source(&self, read: &Read<'_>, now: i64) -> Result<()> {
+        let s = &self.snapshot;
+        let field = |name| read.data.get(name).ok_or(Error::Document(name));
+        require(
+            now < self.expires_at
+                && read.data.len() == 2
+                && read.source_uid == s.source_uid
+                && read.kube_system_uid == s.kube_system_uid
+                && read.resource_version == s.resource_version
+                && decode::<crate::profile::Profile>(
+                    field("profile.json")?,
+                    32 * 1024,
+                    "profile.json",
+                )? == s.profile
+                && decode::<crate::profile::Observation>(
+                    field("observations.json")?,
+                    32 * 1024,
+                    "observations.json",
+                )? == s.observation,
+            "projection expired or lags the canonical observation",
+        )?;
+        s.validate_evidence(now)
     }
 
     /// The caller obtains a live named v1 `ConfigMap` from the authenticated

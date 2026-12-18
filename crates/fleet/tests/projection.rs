@@ -53,6 +53,16 @@ fn check_expiry_lagging_epoch_replacement_and_namespace() -> Test {
     assert!(Projection::verify(&binding, "uid-eu", &data, NOW + TTL_SECONDS).is_err());
     assert!(Projection::verify(&binding, "replacement", &data, NOW).is_err());
     assert!(Projection::verify(&platform.binding("us")?, "uid-us", &data, NOW).is_err());
+    let read = fleet::profile::Read {
+        source_uid: &f.cluster.source_uid,
+        kube_system_uid: &f.cluster.kube_system_uid,
+        resource_version: "opaque/version",
+        data: &f.data,
+    };
+    let checked = Projection::verify(&binding, "uid-eu", &data, NOW + TTL_SECONDS - 1)?;
+    checked.check_source(&read, NOW + TTL_SECONDS - 1)?;
+    // The final GET waited one second after the projection was verified.
+    assert!(checked.check_source(&read, NOW + TTL_SECONDS).is_err());
     let mut stale = binding;
     stale.epoch += 1;
     assert!(Projection::verify(&stale, "uid-eu", &data, NOW).is_err());

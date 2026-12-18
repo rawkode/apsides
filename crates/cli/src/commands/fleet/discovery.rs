@@ -176,10 +176,11 @@ pub(super) async fn projection(reader: &Reader, target: &str, key: Option<&Path>
     // collecting or signing, its resourceVersion prevents this write.
     let mut cm = pinned_projection(&client, &b).await?;
     let source = observe(&client, policy).await?;
-    let read = read(&source, &policy.kube_system_uid)?;
+    let original = read(&source, &policy.kube_system_uid)?;
     if let Some(key) = key {
         let signer = Signer::from_pkcs8(&bytes(key, 4096)?)?;
-        let capture_result = Snapshot::capture(&read, &reader.cluster, policy, &signer, now()?)?;
+        let capture_result =
+            Snapshot::capture(&original, &reader.cluster, policy, &signer, now()?)?;
         let envelope = Projection::issue(&platform, target, &capture_result, &signer, now()?)?;
         cm.data = Some(std::collections::BTreeMap::from([(
             PROJECTION_KEY.into(),
@@ -195,13 +196,14 @@ pub(super) async fn projection(reader: &Reader, target: &str, key: Option<&Path>
     // A telemetry-only update can be refreshed independently. Do not
     // report success if the canonical object moved during this command.
     let current = observe(&client, policy).await?;
-    if current.metadata.resource_version.as_deref() != Some(read.resource_version)
+    if current.metadata.resource_version.as_deref() != Some(original.resource_version)
         || current.metadata.uid.as_ref() != Some(&b.source_uid)
-        || projected.snapshot.resource_version != read.resource_version
+        || projected.snapshot.resource_version != original.resource_version
         || current.metadata.deletion_timestamp.is_some()
     {
         return Err("source changed or projection lags the canonical observation".into());
     }
+    projected.check_source(&read(&current, &policy.kube_system_uid)?, now()?)?;
     Ok(json!({"target":target,"clusterBinding":b.cluster_binding,
         "profileDigest":b.profile_digest,"epoch":b.epoch,"expiresAt":projected.expires_at,
         "sourceVersion":projected.snapshot.resource_version,"projectionVersion":cm.metadata.resource_version,
