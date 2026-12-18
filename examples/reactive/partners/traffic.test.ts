@@ -1,6 +1,6 @@
 // Scenarios 5–6. Simulated gateway status, synthetic request counts and
 // service probes are distinct observations. No HTTP request leaves the test.
-import { deepStrictEqual, equal } from "node:assert/strict";
+import { deepStrictEqual, equal, ok } from "node:assert/strict";
 import { decide as blueGreen } from "../handlers/blue-green.ts";
 import { decide as canary } from "../handlers/canary.ts";
 import { candidate, capture, fixtures, matches, other, type Review, start } from "./observations.ts";
@@ -11,6 +11,9 @@ class Gateway {
   readonly requests: Weight[] = [];
   generation = 1;
   ack = 1;
+  private sequence = 0;
+  private sampleAt = start;
+  private verifiedSince: number | undefined = start;
   observed: Weight;
   servedDigest = candidate;
   tls = true;
@@ -25,6 +28,7 @@ class Gateway {
     this.requests.push(weight);
     this.generation++;
     this.desired = weight;
+    this.verifiedSince = undefined;
   }
 
   get acknowledged() {
@@ -63,9 +67,28 @@ class Gateway {
     return "requested";
   }
 
-  canaryReview(p95: number) {
+  // A new route needs both its own acknowledgement and a matching
+  // service observation before a continuous dwell window can start.
+  observe(weight: Weight, now: number) {
+    this.observed = weight;
+    if (this.verify() !== "verified") this.verifiedSince = undefined;
+    else this.verifiedSince ??= now;
+  }
+
+  canaryReview(p95: number, now: number) {
+    this.sampleAt = now;
+    this.sequence++;
+    return this.currentWindow(p95);
+  }
+
+  private currentWindow(p95: number) {
     const input = {
       ...fixtures.canary.input,
+      sequence: String(this.sequence),
+      observedAt: String(this.sampleAt),
+      asOf: String(this.sampleAt),
+      expiresAt: String(this.sampleAt + 60),
+      dwellSeconds: String(this.verifiedSince === undefined ? 0 : this.sampleAt - this.verifiedSince),
       weight: String(this.desired),
       stableWeight: String(100 - this.desired),
       routeAcknowledged: String(this.acknowledged),
@@ -79,7 +102,7 @@ class Gateway {
   advance(review: Review, currentP95: number, now: number) {
     if (
       !this.blueReady || this.desired === 0 ||
-      !matches(review, this.canaryReview(currentP95), now)
+      !matches(review, this.currentWindow(currentP95), now)
     ) return "hold";
     if (review.result.decision === "hold") return "hold";
     if (this.verify() !== "verified") return "unverified";
@@ -138,25 +161,41 @@ Deno.test("5 · missing backup or stale review leaves traffic untouched", () => 
 Deno.test("6 · canary waits for every traffic step, including the last one", () => {
   // The routing owner established 5% before starting the analysis.
   const gateway = new Gateway(5);
+  let now = start;
   for (const weight of [25, 50, 100] as const) {
-    const review = gateway.canaryReview(210);
-    equal(gateway.advance(review, 210, start), "requested");
+    now += 300;
+    const early = gateway.canaryReview(210, now - 1);
+    equal(early.result.reason, "dwell");
+    equal(gateway.advance(early, 210, now - 1), "hold");
+    const review = gateway.canaryReview(210, now);
+    ok(early.input.sequence);
+    const replay = {
+      ...review,
+      input: { ...review.input, sequence: early.input.sequence },
+      result: { ...review.result, sequence: early.input.sequence },
+    };
+    equal(gateway.advance(replay, 210, now), "hold");
+    equal(gateway.advance(review, 210, now), "requested");
     equal(gateway.desired, weight);
-    equal(gateway.advance(review, 210, start), "hold");
-    equal(gateway.advance(gateway.canaryReview(210), 210, start), "hold");
+    equal(gateway.advance(review, 210, now), "hold");
+    equal(gateway.advance(gateway.canaryReview(210, now), 210, now), "hold");
     gateway.ack = gateway.generation;
-    equal(gateway.advance(gateway.canaryReview(210), 210, start), "hold");
-    gateway.observed = weight;
+    equal(gateway.advance(gateway.canaryReview(210, now), 210, now), "hold");
+    now += 10;
+    gateway.observe(weight, now);
+    equal(gateway.advance(gateway.canaryReview(210, now), 210, now), "hold");
   }
-  equal(gateway.advance(gateway.canaryReview(210), 210, start), "complete");
+  equal(gateway.advance(gateway.canaryReview(210, now + 299), 210, now + 299), "hold");
+  equal(gateway.advance(gateway.canaryReview(210, now + 300), 210, now + 300), "complete");
   deepStrictEqual(gateway.requests, [25, 50, 100]);
 });
 
 Deno.test("6 · regression after review invalidates promotion and requires verified abort", () => {
   const gateway = new Gateway(25);
-  const review = gateway.canaryReview(210);
-  equal(gateway.advance(review, 300, start), "hold");
-  equal(gateway.advance(gateway.canaryReview(300), 300, start), "aborting");
+  const now = start + 300;
+  const review = gateway.canaryReview(210, now);
+  equal(gateway.advance(review, 300, now), "hold");
+  equal(gateway.advance(gateway.canaryReview(300, now), 300, now), "aborting");
   equal(gateway.verify(), "waiting");
   gateway.ack = gateway.generation;
   gateway.observed = 0;

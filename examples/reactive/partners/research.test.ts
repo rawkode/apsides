@@ -52,6 +52,10 @@ class Regions {
   simulateTransfer(proposal: Review, now: number) {
     const current = this.review();
     if (!this.quorum || !this.blocked || this.pending.size !== 0 || !matches(proposal, current, now)) return false;
+    // Re-evaluate at consumption. A fresh signature can outlive the
+    // remaining recovery budget, including the time needed to transfer.
+    const elapsed = Number(current.input.elapsedSeconds) + now - Number(current.input.asOf);
+    if (elapsed + Number(current.input.recoveryEstimateSeconds) > 300) return false;
     const required = this.primary === "east" ? "recommend-failover" : "recommend-failback";
     if (proposal.result.decision !== required) return false;
     this.primary = this.primary === "east" ? "west" : "east";
@@ -60,6 +64,18 @@ class Regions {
     return true;
   }
 }
+
+Deno.test("11 · evidence age counts against the recovery deadline even while the review is fresh", () => {
+  for (const age of [150, 151, 200]) {
+    const regions = new Regions();
+    regions.quorum = true;
+    regions.blocked = true;
+    const view = regions.review();
+    equal(view.result.decision, "recommend-failover");
+    equal(regions.simulateTransfer(view, start + age), age === 150);
+    equal(regions.primary, age === 150 ? "west" : "east");
+  }
+});
 
 Deno.test("11 · partition, in-flight write, replayed recommendation and failback", () => {
   const regions = new Regions();
