@@ -50,7 +50,8 @@ def reactions(work):
 def contracts(work):
     run("cargo", "test", "--locked", "-p", "fleet")
     run("cargo", "test", "--locked", "-p", "cli", "--bin", "aps", "--", "commands::fleet::")
-    for folder in ("examples/fleet", "examples/fleet/ci", "examples/fleet/capacity", "compatibility"):
+    for folder in ("examples/fleet", "examples/fleet/ci", "examples/fleet/capacity",
+                   "examples/fleet/traffic", "compatibility"):
         run(PY, "-m", "unittest", "discover", "-s", folder, "-v")
     run(PY, "tests/test_release_workflow.py")
     with tempfile.TemporaryDirectory(prefix="aps-waves-") as folder:
@@ -80,6 +81,15 @@ def api(work):
     run(PY, "examples/fleet/capacity/run.py", "--aps", APS, report=work / "capacity.json")
 
 
+def traffic(work):
+    summary = run(PY, "-B", "examples/fleet/traffic/run.py", report=work / "traffic.json")
+    if (not summary["audit"]["replayed"] or summary["productionTouched"]
+            or summary["partialPromotion"] != "held" or summary["outage"] != "held"
+            or summary["completePromotion"] != "eligible"
+            or {k: v["replicasVerified"] for k, v in summary["staging"].items()} != {"stg-eu": 2, "stg-us": 3}):
+        raise RuntimeError("incomplete traffic evidence")
+
+
 def partners(work):
     run(PY, "compatibility/qualify.py", "--cache", CACHE, "--output", work / "upstream", "--aps", APS)
     run(PY, "-B", "-m", "unittest", "discover", "-s", "compatibility/operators", "-v",
@@ -90,7 +100,7 @@ def partners(work):
 
 
 if __name__ == "__main__":
-    checks = {"contracts": contracts, "api": api, "partners": partners}
+    checks = {"contracts": contracts, "api": api, "traffic": traffic, "partners": partners}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", choices=checks)
     args = parser.parse_args()

@@ -23,6 +23,11 @@ tasks: {
 		command: "python3"
 		args: ["scripts/fleet_check.py", "api"]
 	}
+	fleetTrafficTest: {
+		dependsOn: [build, install]
+		command: "python3"
+		args: ["scripts/fleet_check.py", "traffic"]
+	}
 	fleetCompatibility: {
 		dependsOn: [build, install, fleetFixtures]
 		command: "python3"
