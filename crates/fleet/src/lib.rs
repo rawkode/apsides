@@ -30,10 +30,21 @@ fn require(ok: bool, message: &'static str) -> Result<()> {
 ///
 /// # Errors
 /// Rejects duplicate keys including within maps, unsupported numbers and schema errors.
-pub fn decode<T: DeserializeOwned>(raw: &str, limit: usize, kind: &'static str) -> Result<T> {
+pub fn decode<T: DeserializeOwned + serde::Serialize>(
+    raw: &str,
+    limit: usize,
+    kind: &'static str,
+) -> Result<T> {
     let value =
         compiler_core::parse_bounded(raw, limit, kind).map_err(|_| Error::Document(kind))?;
-    serde_json::from_value(value).map_err(|_| Error::Document(kind))
+    // Serde also accepts positional arrays for structs and object tags for
+    // unit variants. Reject shape changes before digesting or signing. JSON
+    // object key order and whitespace remain irrelevant.
+    let typed = T::deserialize(&value).map_err(|_| Error::Document(kind))?;
+    if serde_json::to_value(&typed).map_err(|_| Error::Document(kind))? != value {
+        return Err(Error::Document(kind));
+    }
+    Ok(typed)
 }
 
 fn label(s: &str) -> bool {

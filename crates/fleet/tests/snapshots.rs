@@ -100,3 +100,57 @@ fn reject_mixed_samples_and_allow_telemetry_only_refresh() -> Test {
     assert_eq!(before.payload.profile, refreshed.payload.profile);
     Ok(())
 }
+
+#[test]
+fn named_fields_are_mandatory_even_when_serde_accepts_an_alternate_shape() -> Test {
+    use serde_json::{Value, json};
+    let mut f = Fixture::new("eu")?;
+    let valid = f.snapshot("eu")?;
+    let profile = serde_json::to_value(&valid.payload.profile)?;
+    let array = json!([1, 17, "eu", "eu", profile["routing"], profile["scaling"]]);
+    let mut nested = profile.clone();
+    nested["scaling"] = json!(["fixed", 1, 2, 6]);
+    let mut mode = profile;
+    mode["scaling"]["mode"] = json!({"fixed":null});
+    for invalid in [array, nested, mode] {
+        f.data.insert("profile.json".into(), invalid.to_string());
+        assert!(f.snapshot("eu").is_err());
+    }
+    f.data.insert(
+        "profile.json".into(),
+        serde_json::to_string_pretty(&valid.payload.profile)?,
+    );
+    assert_eq!(f.snapshot("eu")?, valid);
+    f.data.insert(
+        "observations.json".into(),
+        json!([17, "2026-01-02T12:00:00Z", 5, 4]).to_string(),
+    );
+    assert!(f.snapshot("eu").is_err());
+    let envelope: Value = json!([valid.payload, valid.signature]);
+    assert!(
+        fleet::decode::<fleet::signature::Signed<Snapshot>>(
+            &envelope.to_string(),
+            8192,
+            "signature"
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn capture_cannot_extend_the_measurement_lifetime() -> Test {
+    let mut f = Fixture::new("eu")?;
+    let key = "observations.json";
+    let value = f.data.get(key).ok_or("sample")?.clone();
+    f.data
+        .insert(key.into(), value.replace("12:00:00", "11:55:01"));
+    let captured = f.snapshot("eu")?;
+    Snapshot::verified(&captured, "eu", &f.cluster, NOW + 1)?;
+    assert!(Snapshot::verified(&captured, "eu", &f.cluster, NOW + 2).is_err());
+    for time in ["12:00:16", "12:00:15.999"] {
+        f.data.insert(key.into(), value.replace("12:00:00", time));
+        assert!(f.snapshot("eu").is_err());
+    }
+    Ok(())
+}

@@ -247,11 +247,14 @@ impl Snapshot {
         )?;
         let observed = OffsetDateTime::parse(&o.observed_at, &Rfc3339)
             .map_err(|_| Error::Invalid("invalid observations.observedAt"))?
-            .unix_timestamp();
+            .unix_timestamp_nanos();
+        let timely = |clock: i64| {
+            let delta = i128::from(clock) * 1_000_000_000 - observed;
+            (-i128::from(CLOCK_SKEW) * 1_000_000_000..=i128::from(MAX_AGE) * 1_000_000_000)
+                .contains(&delta)
+        };
         require(
-            fresh(observed, self.captured_at)
-                && fresh(observed, now)
-                && fresh(self.captured_at, now),
+            timely(self.captured_at) && timely(now) && fresh(self.captured_at, now),
             "stale or future cluster evidence",
         )
     }
