@@ -6,8 +6,9 @@ from pathlib import Path
 import tempfile
 
 from endpoint import authority, ingress, replicas, require, verify
-from staging import EU, US, Staging
-from journal import now
+from staging import EU, US, Staging, NAMES, url
+from demo import write
+from journal import load, now
 from exercise import ROOT, USERS, control_plane
 
 
@@ -18,12 +19,37 @@ def route(drill, target, deployment, host, other):
             yield lambda: verify(drill.secrets, port, target, host, pool, other)
 
 
+def reject_change(drill, folder, kind, action):
+    """A modified artifact must neither reach the API nor establish health."""
+    path = folder / "artifact/ir.json"
+    original = path.read_bytes()
+    ir = load(path)
+    desired = next(r["desired"] for r in ir["resources"] if r["kind"] == kind)
+    if kind == "Service":
+        desired["spec"]["selector"] = {"app": "substitute"}
+    else:
+        desired["data"]["binding.json"] = "{}"
+    head = drill.waves.read()["head"]
+    try:
+        write(path, ir)
+        action()
+    except ValueError as error:
+        if str(error) != "IR differs from approved digest":
+            raise
+    else:
+        raise AssertionError("edited IR was trusted")
+    finally:
+        path.write_bytes(original)
+    require(drill.waves.read()["head"] == head, "tampering changed the journal")
+
+
 def run(drill):
     # The previous US deployment is an isolated baseline, outside the test release journal.
     previous = drill.compile_us("previous", previous=True)
     equivalent = drill.compile_us("equivalent", equivalent=True)
     original = drill.output / "original"
-    before = drill.apply(US, previous)
+    reject_change(drill, previous, "Service", lambda: drill.baseline(previous))
+    before = drill.baseline(previous)
     eu_host, us_host = (drill.plan["targets"][t]["route"]["hostname"] for t in (EU, US))
     require(before["Deployment"]["metadata"]["generation"] == 1, "unexpected baseline")
     production = drill.waves.read()["progress"]["prod"]
@@ -32,11 +58,16 @@ def run(drill):
     eu, us = drill.reserve(EU), drill.reserve(US)
     drill.publish(EU, eu)
     drill.publish(US, us)
+    for kind in ("Service", "ConfigMap"):
+        reject_change(drill, original / EU, kind, lambda: drill.apply(EU, original / EU))
+    for kind in NAMES:
+        drill.servers[EU].request(url(kind), user=drill.users[EU], expect=(404,))
     region = drill.apply(EU, original / EU)
     with route(drill, EU, region["Deployment"], eu_host, us_host) as eu_probe:
         drill.probes[EU] = eu_probe
         drill.apply_effect(eu)
         drill.complete(eu)
+        reject_change(drill, original / EU, "ConfigMap", lambda: drill.observe(eu))
         with route(drill, US, before["Deployment"], "previous.us.staging.example.com", us_host) as old:
             previous_reply = old()
             require(previous_reply["hostname"] != us_host, "expected different US hostname")
@@ -87,7 +118,7 @@ def run(drill):
             require(current == drill.apply(US, equivalent), "route restart caused another rollout")
         return {"mode": "local-containers-and-isolated-apis", "staging": drill.receipts,
                 "previous": previous_reply, "productionTouched": False,
-                "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",
+                "editedIR": "rejected", "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",
                 "sameInput": "unchanged", "equivalentEdit": "unchanged", "restart": "unchanged",
                 "approval": "test keys", "registry": "simulated", "qa": "simulated",
                 "audit": drill.waves.audit()}

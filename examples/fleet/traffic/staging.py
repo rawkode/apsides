@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE / "lab"))
 from exercise import NS, cli, cm_url, enroll, identity
 from admission import account
-from demo import run, write
+from demo import digest, run, write
 from drill.fixture import Fixture, load, now
 
 EU, US = "stg-eu", "stg-us"
@@ -24,8 +24,18 @@ NAMES = {"Deployment": "shop", "Service": "shop", "ConfigMap": "apsides-environm
 APPLY = "?fieldManager=aps-traffic&fieldValidation=Strict"
 
 
-def objects(folder):
-    ir = load(folder / "artifact" / "ir.json")
+def unique(items):
+    data = dict(items)
+    require(len(data) == len(items), "duplicate IR key")
+    return data
+
+
+def objects(folder, pin):
+    with (folder / "artifact/ir.json").open("rb") as source:
+        raw = source.read(1_048_577)
+    require(len(raw) <= 1_048_576, "oversized IR")
+    ir = json.loads(raw, object_pairs_hook=unique)
+    require(digest(ir) == pin, "IR differs from approved digest")
     items = ir["resources"]
     require(len(items) == 3 and {r["kind"] for r in items} == NAMES.keys(),
             "incomplete fixture resource inventory")
@@ -68,6 +78,8 @@ class Staging(Fixture):
         super().__init__(aps, output, self.enroll)
         self.servers = servers
         self.users = {}
+        self.previous = None
+        self.applied = {}
         self.stored = {}
         self.probes = {}
         self.receipts = {}
@@ -111,6 +123,8 @@ class Staging(Fixture):
         current = self.original[1][US]
         require(review["candidateDigest"] == current["candidateDigest"] and
                 (review["irDigest"] != current["irDigest"]) == previous, "unexpected artifact drift")
+        if previous:
+            self.previous = (folder / US, review["irDigest"])
         if equivalent:
             require(plan["catalogDigest"] != self.plan["catalogDigest"], "missing distinct edit")
         return folder / US
@@ -118,10 +132,31 @@ class Staging(Fixture):
     def live(self, target, kind):
         return self.servers[target].request(url(kind), user=self.users[target])
 
+    def ticket(self, target):
+        state = self.waves.read()["progress"][target]
+        ticket = state.get("pending") or state.get("committed", {}).get("ticket")
+        require(ticket is not None, "no witnessed staging authority")
+        subject = ticket["subject"]
+        entry = self.plan["targets"][target]
+        require(subject["target"] == target and subject["reviewDigest"] == self.review_digest and
+                subject["candidateDigest"] == entry["candidateDigest"] and
+                subject["inputDigest"] == entry["inputDigest"], "wrong witnessed release")
+        return ticket
+
+    def baseline(self, folder):
+        require(self.previous and folder == self.previous[0] and not self.stored and
+                not self.waves.read()["progress"][US], "late or unreviewed baseline")
+        return self._apply(US, folder, self.previous[1])
+
     def apply(self, target, folder):
+        pin = self.ticket(target)["subject"]["release"]["irDigest"]
+        self.check_profile(target)
+        return self._apply(target, folder, pin)
+
+    def _apply(self, target, folder, pin):
         api, user = self.servers[target], self.users[target]
         prior = self.stored.get(target, {})
-        expected = objects(folder)
+        expected = objects(folder, pin)
         actual = {}
         for kind, obj in expected.items():
             body = deepcopy(obj)
@@ -144,6 +179,7 @@ class Staging(Fixture):
                 require(prior[kind]["metadata"]["uid"] == result["metadata"]["uid"], "identity changed")
             require(self.live(target, kind) == result, "missing read-back")
             actual[kind] = result
+        self.applied[target] = (folder, pin)
         self.stored[target] = actual
         return actual
 
@@ -167,11 +203,17 @@ class Staging(Fixture):
         self.check_profile(target)
         entry = self.plan["targets"][target]
         observed = self.probes[target]()
+        folder, pin = self.applied[target]
+        require(reservation["ticket"] == self.ticket(target) and subject["release"]["irDigest"] == pin,
+                "observed the wrong applied release")
+        objects(folder, pin)
+        objects(self.output / "original" / target, pin)
+        self.check_profile(target)
         require(all(self.live(target, key) == obj for key, obj in self.stored[target].items()),
                 "observed resource or allocation changed")
         svc = self.stored[target]["Service"]["metadata"]
         dep = self.stored[target]["Deployment"]["metadata"]
-        verified = {**observed, "serviceUid": svc["uid"], "deploymentUid": dep["uid"],
+        verified = {**observed, "irDigest": pin, "serviceUid": svc["uid"], "deploymentUid": dep["uid"],
                     "deploymentGeneration": dep["generation"], "ingressClass": entry["route"]["ingressClass"],
                     "inputDigest": entry["inputDigest"], "candidateDigest": entry["candidateDigest"]}
         self.receipts[target] = verified
