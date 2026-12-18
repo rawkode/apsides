@@ -16,6 +16,7 @@ use std::{collections::BTreeMap, path::Path};
 
 pub const INPUT_PURPOSE: &str = "apsides.dev/occurrence-input/v1";
 pub const RECEIPT_PURPOSE: &str = "apsides.dev/occurrence-receipt/v1";
+pub const CHECKPOINT_PURPOSE: &str = "apsides.dev/occurrence-checkpoint/v1";
 pub const RECOVERY_PURPOSE: &str = "apsides.dev/occurrence-recovery/v1";
 
 const MAX_SEQUENCE: u64 = (1 << 53) - 1;
@@ -136,6 +137,17 @@ pub struct Recovery {
     pub expires_at: u64,
 }
 
+/// The workflow owner observed a waiting checkpoint without any side effect.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Checkpoint {
+    pub key: String,
+    pub input_digest: String,
+    pub decision: Data,
+    pub observed_at: u64,
+    pub expires_at: u64,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, tag = "command", rename_all = "kebab-case")]
 pub enum Command {
@@ -144,6 +156,7 @@ pub enum Command {
     Publish,
     Dispatch { key: String, decision: Data },
     Resolve { receipt: Signed<Settlement> },
+    Checkpoint { ack: Signed<Checkpoint> },
     Recover { order: Signed<Recovery> },
 }
 
@@ -170,11 +183,19 @@ pub struct Outstanding {
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub enum CompletionKind {
+    Applied,
+    Waiting,
+    Retired,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Completion {
     pub sequence: u64,
     pub key: String,
     pub evidence_digest: String,
-    pub retired: bool,
+    pub kind: CompletionKind,
 }
 
 /// Only Publish includes raw (schema-validated, non-secret) input data.
@@ -234,7 +255,7 @@ impl Inbox {
     }
 
     /// Make a transition with a supplied clock for deterministic replay.
-    /// Live callers use [Self::execute_live] to sample after lock acquisition.
+    /// Live callers use [`Self::execute_live`] to sample after lock acquisition.
     /// No response is
     /// returned before commit. Never dispatch again after an ambiguous failure.
     ///
@@ -249,7 +270,7 @@ impl Inbox {
     /// Expiry and clock observations persist even on a rejected command.
     ///
     /// # Errors
-    /// As [Self::execute], including unavailable or regressing system time.
+    /// As [`Self::execute`], including unavailable or regressing system time.
     pub fn execute_live(&mut self, command: Command) -> Result<Reply> {
         storage::execute(&mut self.connection, &self.policy, command, || {
             std::time::SystemTime::now()
@@ -291,6 +312,7 @@ impl Lane {
     fn apply(&mut self, policy: &Policy, command: Command, now: u64) -> Result<Option<Data>> {
         match command {
             Command::Accept { input } => self.accept(policy, input, now)?,
+            Command::Checkpoint { ack } => self.checkpoint(policy, &ack, now)?,
             Command::Resolve { receipt } => self.resolve(policy, &receipt, now)?,
             Command::Recover { order } => self.recover(policy, &order, now)?,
             Command::Dispatch { key, decision } => {
@@ -343,6 +365,24 @@ impl Lane {
         Ok(item)
     }
 
+    fn checkpoint(&mut self, policy: &Policy, ack: &Signed<Checkpoint>, now: u64) -> Result<()> {
+        let proof = ack.verify(CHECKPOINT_PURPOSE, &policy.receipt_key)?;
+        fresh(proof.observed_at, proof.expires_at, now)?;
+        let item = self.ready(now)?;
+        require(
+            policy.scope.scenario == Scenario::Workflow
+                && item.status.attempts == 0
+                && proof.key == item.status.key
+                && proof.input_digest == item.status.input_digest
+                && proof.observed_at >= item.accepted_at
+                && proof.decision.get("decision").is_some_and(|v| v == "wait")
+                && proof.decision == decisions::expected(&item.input.payload)?,
+            "no matching waiting checkpoint",
+        )?;
+        self.complete(policy, digest(ack)?, CompletionKind::Waiting);
+        Ok(())
+    }
+
     fn resolve(&mut self, policy: &Policy, receipt: &Signed<Settlement>, now: u64) -> Result<()> {
         let proof = receipt.verify(RECEIPT_PURPOSE, &policy.receipt_key)?;
         fresh(proof.observed_at, proof.expires_at, now)?;
@@ -354,7 +394,7 @@ impl Lane {
             "receipt does not match outstanding dispatch",
         )?;
         match proof.outcome {
-            Outcome::Applied => self.complete(policy, digest(receipt)?, false),
+            Outcome::Applied => self.complete(policy, digest(receipt)?, CompletionKind::Applied),
             Outcome::AbsentAndDrained => {
                 // Stable jitter per key and attempt avoids synchronizing lanes.
                 let delay = 1_u64 << (status.attempts - 1);
@@ -387,7 +427,7 @@ impl Lane {
             "recovery requires a matching dead letter",
         )?;
         match proof.resolution {
-            Resolution::Retire => self.complete(policy, digest(order)?, true),
+            Resolution::Retire => self.complete(policy, digest(order)?, CompletionKind::Retired),
             Resolution::Replay => {
                 // One extra operator-approved attempt. Never reset the attempt
                 // number or hand out a ticket after the original deadline.
@@ -404,14 +444,14 @@ impl Lane {
         Ok(())
     }
 
-    fn complete(&mut self, policy: &Policy, evidence_digest: String, retired: bool) {
+    fn complete(&mut self, policy: &Policy, evidence_digest: String, kind: CompletionKind) {
         if let Some(item) = self.pending.take() {
             self.cursor += 1;
             self.receipts.push(Completion {
                 sequence: self.cursor,
                 key: item.status.key,
                 evidence_digest,
-                retired,
+                kind,
             });
             if self.receipts.len() > usize::from(policy.receipt_limit) {
                 self.receipts.remove(0);

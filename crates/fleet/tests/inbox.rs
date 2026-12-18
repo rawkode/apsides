@@ -1,5 +1,6 @@
 #![cfg(feature = "coordinator")]
 
+use fleet::inbox::{CHECKPOINT_PURPOSE, Checkpoint, CompletionKind};
 use fleet::{
     inbox::{
         Command, Data, INPUT_PURPOSE, Inbox, Input, Outcome, Outstanding, Phase, Policy,
@@ -288,7 +289,12 @@ fn strict_ingress_rejects_scope_signature_replay_deadline_and_shape_changes() ->
         lane.order(&expired, Resolution::Retire, NOW + 290)?,
         NOW + 290,
     )?;
-    assert!(retired.receipts.first().is_some_and(|r| r.retired));
+    assert!(
+        retired
+            .receipts
+            .first()
+            .is_some_and(|r| r.kind == CompletionKind::Retired)
+    );
     Ok(())
 }
 
@@ -582,5 +588,70 @@ fn live_clock_is_sampled_after_waiting_for_writer_lock() -> Test {
     let dead = pending(lane.reopen()?.execute_live(Command::Status)?)?;
     assert_eq!(dead.phase, Phase::Dead);
     assert_eq!(dead.attempts, 0);
+    Ok(())
+}
+
+#[test]
+fn signed_wait_acknowledgement_allows_the_next_workflow_checkpoint_after_restart() -> Test {
+    let mut lane = Lane::new(Scenario::Workflow)?;
+    lane.fixture.input.insert("scan".into(), "running".into());
+    lane.fixture.result.insert("decision".into(), "wait".into());
+    lane.fixture
+        .result
+        .insert("reason".into(), "join-pending".into());
+    let mut db = lane.create()?;
+    let item = pending(db.execute(lane.accept()?, NOW)?)?;
+    assert!(db.execute(lane.dispatch(&item), NOW).is_err());
+    let proof = Checkpoint {
+        key: item.key,
+        input_digest: item.input_digest,
+        decision: lane.fixture.result.clone(),
+        observed_at: NOW,
+        expires_at: NOW + 60,
+    };
+    let mut invalid = proof.clone();
+    invalid
+        .decision
+        .insert("decision".into(), "complete".into());
+    for ack in [
+        lane.sink.sign(CHECKPOINT_PURPOSE, invalid)?,
+        lane.ingress.sign(CHECKPOINT_PURPOSE, proof.clone())?,
+    ] {
+        assert!(db.execute(Command::Checkpoint { ack }, NOW).is_err());
+    }
+    let ack = lane.sink.sign(CHECKPOINT_PURPOSE, proof)?;
+    let waiting = db.execute(Command::Checkpoint { ack: ack.clone() }, NOW)?;
+    assert_eq!(waiting.cursor, 45);
+    assert!(
+        waiting
+            .receipts
+            .last()
+            .is_some_and(|r| r.kind == CompletionKind::Waiting)
+    );
+    assert!(waiting.outstanding.is_none());
+    drop(db);
+    let mut db = lane.reopen()?;
+    for fields in [&mut lane.fixture.input, &mut lane.fixture.result] {
+        fields.insert("occurrenceId".into(), "workflow-46".into());
+        fields.insert("sequence".into(), "46".into());
+    }
+    lane.fixture.input.insert("scan".into(), "succeeded".into());
+    lane.fixture
+        .result
+        .insert("decision".into(), "complete".into());
+    lane.fixture
+        .result
+        .insert("reason".into(), "checks-passed".into());
+    let ready = pending(db.execute(lane.accept()?, NOW)?)?;
+    assert!(db.execute(Command::Checkpoint { ack }, NOW).is_err());
+    let issued = ticket(db.execute(lane.dispatch(&ready), NOW)?)?;
+    let complete = db.execute(lane.receipt(&issued, Outcome::Applied, NOW)?, NOW)?;
+    assert_eq!(complete.cursor, 46);
+    assert!(
+        complete
+            .receipts
+            .last()
+            .is_some_and(|r| r.kind == CompletionKind::Applied)
+    );
     Ok(())
 }
