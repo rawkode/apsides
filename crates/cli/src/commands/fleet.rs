@@ -1,5 +1,6 @@
 //! Separate trusted discovery from unprivileged source compilation.
 pub(crate) mod activation;
+mod admission;
 mod compile;
 mod discovery;
 mod exchange;
@@ -69,6 +70,9 @@ fn resolve(inputs: &Inputs) -> Result<Resolution> {
 /// Refuses invalid or stale discovery evidence and mismatched compiled targets.
 pub fn command(action: &Action) -> Result<()> {
     match action {
+        Action::Admission { config } => {
+            tokio::runtime::Runtime::new()?.block_on(admission::run(config))
+        }
         Action::Deploy { context } => {
             report::emit(&tokio::runtime::Runtime::new()?.block_on(activation::run(context))?)
         }

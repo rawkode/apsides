@@ -44,7 +44,12 @@ spec:
         request.userInfo.username == 'system:serviceaccount:apsides-system:profile-publisher') ||
       (request.operation == 'UPDATE' && !variables.projection &&
         request.userInfo.username == 'system:serviceaccount:apsides-system:profile-telemetry' &&
-        object.data['profile.json'] == oldObject.data['profile.json'])
+        object.data['profile.json'] == oldObject.data['profile.json']) ||
+      (request.operation == 'UPDATE' && !variables.projection &&
+        request.namespace == 'apsides-system' &&
+        request.userInfo.username == 'system:serviceaccount:apsides-system:profile-cutover' &&
+        'apsides.dev/epoch-enforced' in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels['apsides.dev/epoch-enforced'] == 'true')
     message: "Apsides reserves this object for enrollment, telemetry or signed projection refresh"
   - expression: >-
       object != null &&

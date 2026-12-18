@@ -4,6 +4,12 @@ use std::path::PathBuf;
 
 #[derive(Subcommand, Debug)]
 pub enum Action {
+    /// Serve the fail-closed profile admission endpoint on a protected network.
+    Admission {
+        /// Trusted mTLS, journal, reader and generation enrollment settings.
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Verify and execute a scoped, independently witnessed activation.
     Deploy {
         /// Protected descriptor naming all evidence, identity and trust roots.

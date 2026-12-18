@@ -91,9 +91,32 @@ class Api:
                        check=True, stdout=subprocess.DEVNULL, timeout=45)
 
 
+def webhook_client(folder, port):
+    """An exclusive client CA and a single API-server client certificate."""
+    openssl(folder, "req", "-x509", "-new", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", "/CN=admission-only", "-keyout", "client-ca.key", "-out", "client-ca.crt",
+            "-addext", "basicConstraints=critical,CA:TRUE")
+    openssl(folder, "req", "-newkey", "rsa:2048", "-nodes", "-keyout", "client.key",
+            "-out", "client.csr", "-subj", "/CN=lab-api-server")
+    (folder / "client.ext").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=clientAuth\n")
+    openssl(folder, "x509", "-req", "-in", "client.csr", "-CA", "client-ca.crt", "-CAkey", "client-ca.key",
+            "-CAcreateserial", "-days", "1", "-extfile", "client.ext", "-out", "client.crt")
+    key = folder / "webhook-client.json"
+    key.write_text(json.dumps({"apiVersion": "v1", "kind": "Config", "users": [
+        {"name": f"127.0.0.1:{port}", "user": {
+            "client-certificate": str(folder / "client.crt"), "client-key": str(folder / "client.key")}}
+    ]}))
+    config = folder / "admission.json"
+    config.write_text(json.dumps({"apiVersion": "apiserver.config.k8s.io/v1",
+        "kind": "AdmissionConfiguration", "plugins": [{"name": "ValidatingAdmissionWebhook",
+        "configuration": {"apiVersion": "apiserver.config.k8s.io/v1",
+                          "kind": "WebhookAdmissionConfiguration", "kubeConfigFile": str(key)}}]}))
+    return ["--admission-control-config-file=" + str(config)]
+
+
 @contextlib.contextmanager
-def control_plane(users=()):
-    """Local fixture only. No kubelets, scheduler, webhooks or workload dataplane."""
+def control_plane(users=(), *, webhook_port=None):
+    """Local fixture only. No kubelets, scheduler or workload dataplane."""
     with contextlib.ExitStack() as stack:
         folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="apsides-api-")))
         tls(folder)
@@ -126,7 +149,8 @@ def control_plane(users=()):
                "--service-account-key-file=sa.pub", "--service-account-signing-key-file=sa.key",
                "--service-cluster-ip-range=10.96.0.0/12", "--token-auth-file=tokens.csv",
                "--tls-cert-file=server.crt", "--tls-private-key-file=server.key",
-               "--profiling=false", "--anonymous-auth=false", "--v=0")
+               "--profiling=false", "--anonymous-auth=false", "--v=0",
+               *(webhook_client(folder, webhook_port) if webhook_port else []))
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and all(p.poll() is None for p in procs):
             try:
