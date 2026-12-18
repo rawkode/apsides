@@ -1,0 +1,105 @@
+# Reactive decisions on a Kubernetes API
+
+This test connects the [locked shop handlers](../program.tsx) to a disposable
+Kubernetes v1.34.3 API and etcd. It checks the production V8 bundles, actual
+admission, server-side apply, authorization and stored state. No Pods run.
+Health, route-controller status, incident evidence, clock and approvals are
+explicit test fixtures. No change reaches a real deployment environment.
+
+## Run
+
+Use Linux, the repository's compiler prerequisites, Python 3.10+, PyYAML 6,
+OpenSSL 3, kube-apiserver v1.34.3 and etcd v3.6.5. Allow IPv4 loopback sockets.
+Prepare the existing [compatibility cache](../../../compatibility/README.md)
+once. Only its SHA-256 pinned `envoy.yaml` is needed for this test. For a new
+cache the following preparation downloads the public fixtures.
+
+```sh
+export APSIDES_COMPAT_CACHE="$PWD/work/compatibility-cache"
+python3 compatibility/fetch.py --cache "$APSIDES_COMPAT_CACHE" --live
+```
+
+With an existing cache, set the variable and skip the fetch. From the repository
+root run
+
+```sh
+cargo test --locked -p cli --test reactive_api -- --ignored --nocapture
+```
+
+The [Rust integration test](../../../crates/cli/tests/reactive_api.rs) compiles
+the source, validates the IR and verifies each bundle against its digest. It
+executes the embedded JavaScript with the same V8 watchdog and declared limits
+used by the runtime. Handlers receive only the trigger and observed ConfigMap
+data. They have a single output grant and no network resolver. Their buffered
+result is returned only on success.
+
+The [API driver](lab.py) runs in a separate process with an empty temporary home.
+It selects only the HTTPRoute CRD from the pinned Envoy Gateway 1.8.1 manifest,
+which contains Gateway API 1.5.1. It installs neither Envoy nor an ingress
+controller. The test owner creates the initial objects before granting
+named privileges. It also injects faults and synthetic monitor updates. The
+private [control plane](../../fleet/lab/control_plane.py) uses disposable
+identities without consulting a kubeconfig.
+
+## Evidence and ownership
+
+- [The object adapter](objects.py) retains each enrolled UID and opaque
+  resourceVersion. The Rust platform helper builds strict, conditional
+  server-side apply payloads with force disabled. The writer submits a
+  server dry run, confirms the original is unchanged and checks the decision
+  again before applying. A separate reader compares admitted and stored data
+  and checks the field manager. Losing a reply requires independent read-back.
+  An unverified replacement, competing field manager or stale version stops
+  the operation.
+- All twelve [fixture decisions](../fixtures.json) are written to their
+  individual `<id>-result` ConfigMaps, compared with the expected data and
+  replayed without a second write. The output checkpoint binds the input
+  revision. Receivers also check the pinned input and output UIDs, complete
+  data, sequence, subject, policy and evidence window for advisory effects.
+- The configuration path uses `compiler_core::evaluate_rollout` on the live
+  `config-result` data and applies the resulting Pod-template annotation to
+  the compiled Deployment. A distinct normalized edit changes one generation.
+  Identical replay and an equivalent spelling leave the Deployment's
+  resourceVersion unchanged.
+- [Routing](effects.py) switches a Service selector to green and back to blue.
+  Withdrawing reader RBAC after preview blocks cutover. An unavailable blue
+  reference blocks rollback. A separate HTTPRoute exercises weighted backends,
+  refuses a stale generation acknowledgement and aborts to stable even if the
+  candidate becomes unhealthy. The status-subresource writer supplies test
+  acknowledgements. No traffic percentage, DNS behavior or TLS outcome follows
+  from a stored specification.
+- [Delivery](delivery.py) holds pre-production on revoked provenance, stale US
+  staging health or evidence expiring after dry run. Fresh inputs require a
+  new approval. Production waits for current pre-production status and an
+  independent grant. Neither delivery role can alter staging or peer evidence.
+  A high-burn observation and incident create a freeze. Only a separate
+  rollback grant permits returning to the reviewed stable image at a new
+  generation. A fixed-size test Deployment scales from two replicas to five.
+  A subsequently observed HPA blocks another change.
+- Preview, migration, regional failover and workflow results stay advisory.
+  See the [isolated preview lab](../../fleet/previews/README.md) for real
+  namespace lifecycle tests and the [adapter lab](../adapters/README.md) for
+  separate simulated services. This test sends no pages, changes no databases
+  and triggers no external jobs.
+
+## Local result and recovery
+
+The API run completed 47 watchdog invocations. All twelve initial results and
+their replays matched. It recorded three configuration checkpoints, one
+effective change after initialization, two selector changes and route weights
+of 5, 25, 50, 100 and 0 percent. The pre-production fixture changed once.
+Production moved to generation 2 and rollback to generation 3. One incident
+freeze persisted. The API refused stale resourceVersion, conflicting field
+ownership and a mismatched UID even with a fresh resourceVersion.
+
+For a failed check, hold its dependent action. Re-establish read access,
+verify the original bindings, re-read source and effect state and acquire
+fresh evidence and approval before retry. Treat ambiguous outcomes as pending
+until the actual owner confirms completion or absence and drain. Never force
+field ownership or adopt a new UID during recovery.
+
+This is an isolated integration harness. The test substitutes its own authority
+and output adapter for a running controller, activation journal and runtime
+proxy. Its fixture approvals, health samples and read-back checks cannot
+replace protected signed evidence, durable inbox settlement, exclusive writer
+fencing, Pod readiness or externally measured service identity and traffic.
