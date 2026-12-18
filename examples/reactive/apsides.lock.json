@@ -1,0 +1,66 @@
+{
+  "entry": "program.tsx",
+  "inputs": [
+    {
+      "path": "handlers/blue-green.ts",
+      "sha256": "4c5f25815bc932bf22a6ee940c30a6f65c40cc489d4f03abf6f3c3c74a171795"
+    },
+    {
+      "path": "handlers/canary.ts",
+      "sha256": "f503ce215439beee4a5c53f261e9545ef076382ae20b44d0aab5015aedc8daf4"
+    },
+    {
+      "path": "handlers/capacity.ts",
+      "sha256": "a82a149ee95a84022b4f5159f1567c69954ea17ca9624db5a4c34d666b0918af"
+    },
+    {
+      "path": "handlers/config.ts",
+      "sha256": "10f9b1ccca019b7f80f57a170cd8fc22fa5bcb251b349dc538ffc09801a025cf"
+    },
+    {
+      "path": "handlers/data.ts",
+      "sha256": "f246139f15ef252841e49243545357b44d7ecac86c12edbb7477a01e019a9095"
+    },
+    {
+      "path": "handlers/failover.ts",
+      "sha256": "5605e761f3ba8a88a24cc26d423fabe4d3da305b1dfe7796f788c43b40e47964"
+    },
+    {
+      "path": "handlers/incident.ts",
+      "sha256": "7d74ade0460e319fd17c99e52c0652fd6b88f22f29c47e7d73768286f0f27023"
+    },
+    {
+      "path": "handlers/migration.ts",
+      "sha256": "e3831a6dabe654c2c6361b23dca6929bebf4d9c84def5f0ebef2ba5164ac11aa"
+    },
+    {
+      "path": "handlers/preview.ts",
+      "sha256": "c747e7ef2a70f957a4f6789b5e84a392765accbd56cba051480e4f1545e019e5"
+    },
+    {
+      "path": "handlers/promotion.ts",
+      "sha256": "a77a36acc67378807782daabacf7e0063dcc2534bd0496da2af91c932295e0ec"
+    },
+    {
+      "path": "handlers/slo.ts",
+      "sha256": "cbc952abf90fd8b1579832efcaee3293d9a632565f65053ebab940318a0ebe91"
+    },
+    {
+      "path": "handlers/supply-chain.ts",
+      "sha256": "b36f94d3fa6bccebae4f95364f45aafb7650755c9dbde6eacce0c0ed3cc93dae"
+    },
+    {
+      "path": "handlers/traffic.ts",
+      "sha256": "487756004e62f8c70a55e30416b394c00d960c671eaba46a3a3131a9d0d03573"
+    },
+    {
+      "path": "handlers/workflow.ts",
+      "sha256": "fe435484eb80735b8f805376d9319d14d8de6b0957f5d9403fda45f472bc2d29"
+    },
+    {
+      "path": "program.tsx",
+      "sha256": "ddef7e7fc9bc97c48eaa682a0d92a02eb0bcfbb9e05ae6898e104c409aacf589"
+    }
+  ],
+  "schemaVersion": "apsides.dev/source-lock/v1"
+}
