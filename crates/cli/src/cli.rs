@@ -5,6 +5,8 @@
 //! options are expressed as clap relationships rather than as checks scattered
 //! through the command bodies.
 
+pub mod fleet;
+
 use crate::Result;
 use clap::{
     Args, CommandFactory as _, Parser, Subcommand, ValueEnum, builder::NonEmptyStringValueParser,
@@ -93,6 +95,11 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Discover and compile independently enrolled deployment targets.
+    Fleet {
+        #[command(subcommand)]
+        command: fleet::Action,
+    },
     /// Create a TypeScript authoring project.
     Init(Init),
     /// Refresh the source lock for an authoring program.

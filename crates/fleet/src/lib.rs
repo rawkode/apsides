@@ -8,6 +8,7 @@
 pub mod catalog;
 pub mod profile;
 pub mod signature;
+pub mod target;
 
 use serde::de::DeserializeOwned;
 

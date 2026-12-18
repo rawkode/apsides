@@ -1,0 +1,102 @@
+//! Separate trusted discovery from unprivileged source compilation.
+mod compile;
+mod discovery;
+
+use crate::{
+    Result,
+    cli::fleet::{Action, Inputs},
+    report,
+};
+use fleet::catalog::{Catalog, Platform, Resolution, Snapshots};
+use serde::{Serialize, de::DeserializeOwned};
+use std::{
+    fs,
+    io::Read as _,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn now() -> Result<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .try_into()?)
+}
+
+fn bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err("expected a regular file".into());
+    }
+    let mut buf = Vec::new();
+    fs::File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > limit {
+        return Err("input exceeds size limit".into());
+    }
+    Ok(buf)
+}
+
+fn document<T: DeserializeOwned + Serialize>(path: &Path, kind: &'static str) -> Result<T> {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    Ok(fleet::decode(
+        std::str::from_utf8(&bytes(path, LIMIT)?)?,
+        LIMIT,
+        kind,
+    )?)
+}
+
+fn resolve(inputs: &Inputs) -> Result<Resolution> {
+    let platform: Platform = document(&inputs.platform, "platform")?;
+    platform.validate(now()?)?;
+    let catalog: Catalog = document(&inputs.catalog, "catalog")?;
+    let mut snapshots = Snapshots::new();
+    for name in platform.clusters.keys() {
+        let path = inputs.snapshots.join(format!("{name}.json"));
+        snapshots.insert(
+            name.clone(),
+            document(&path, "signed cluster snapshot")
+                .map_err(|_| format!("missing or invalid signed snapshot for {name}"))?,
+        );
+    }
+    Ok(catalog.resolve(&platform, &snapshots, now()?)?)
+}
+
+/// # Errors
+/// Refuses invalid or stale discovery evidence and mismatched compiled targets.
+pub fn command(action: &Action) -> Result<()> {
+    match action {
+        Action::Inspect { object } => report::emit(&discovery::inspect(object)?),
+        Action::Capture {
+            reader,
+            signing_key,
+        } => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            report::emit(&runtime.block_on(discovery::capture(reader, signing_key))?)
+        }
+        Action::Resolve(inputs) => report::emit(&resolve(inputs)?),
+        Action::Triage { inputs, previous } => {
+            let previous: Resolution = document(previous, "previous plan")?;
+            let current = resolve(inputs)?;
+            let changes=current.targets.iter().filter(|(id,new)|previous.targets.get(*id)!=Some(*new))
+                .map(|(id,new)|serde_json::json!({"target":id,"before":previous.targets.get(id),"after":new}))
+                .collect::<Vec<_>>();
+            let retirement = previous
+                .targets
+                .keys()
+                .filter(|id| !current.targets.contains_key(*id))
+                .collect::<Vec<_>>();
+            report::emit(
+                &serde_json::json!({"planChanged":current!=previous, "changes":changes,
+                "retirementReviewRequired":retirement,"previousDigest":compiler_core::digest(&previous)?,
+                "currentDigest":compiler_core::digest(&current)?}),
+            )
+        }
+        Action::Compile {
+            plan,
+            target,
+            source,
+            output,
+        } => compile::command(plan, target, source, output),
+    }
+}

@@ -499,6 +499,7 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "packaging",
+ "pem 3.0.6",
  "platform",
  "release",
  "serde",
