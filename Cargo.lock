@@ -1256,6 +1256,7 @@ dependencies = [
  "base64 0.22.1",
  "compiler-core",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror",

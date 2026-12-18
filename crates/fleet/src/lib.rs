@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+#[cfg(feature = "coordinator")]
+pub mod inbox;
 pub mod profile;
 pub mod signature;
 pub mod target;

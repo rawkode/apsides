@@ -66,6 +66,26 @@ fn resolve(inputs: &Inputs) -> Result<Resolution> {
 /// Refuses invalid or stale discovery evidence and mismatched compiled targets.
 pub fn command(action: &Action) -> Result<()> {
     match action {
+        Action::Inbox {
+            policy,
+            database,
+            initialize,
+            command,
+        } => {
+            use fleet::inbox::{Command, Inbox, Policy};
+            let policy: Policy = document(policy, "occurrence policy")?;
+            let mut lane = if *initialize {
+                Inbox::create(database, policy)?
+            } else {
+                Inbox::open(database, policy)?
+            };
+            let operation: Command = command
+                .as_ref()
+                .map(|p| document(p, "occurrence command"))
+                .transpose()?
+                .unwrap_or(Command::Status);
+            report::emit(&lane.execute(operation, now()?.try_into()?)?)
+        }
         Action::Inspect { object } => report::emit(&discovery::inspect(object)?),
         Action::Capture {
             reader,

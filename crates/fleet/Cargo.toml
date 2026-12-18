@@ -6,7 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = ["coordinator"]
+coordinator = ["dep:rusqlite"]
+
 [dependencies]
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"], optional = true }
 base64 = "0.22"
 compiler-core = { path = "../compiler-core" }
 ring = "0.17"

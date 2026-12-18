@@ -4,6 +4,20 @@ use std::path::PathBuf;
 
 #[derive(Subcommand, Debug)]
 pub enum Action {
+    /// Use one protected durable occurrence lane. Commands carry signed receipts.
+    Inbox {
+        /// Protected policy for this lane.
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        database: PathBuf,
+        /// Create a new lane once. A missing database never implies a new lane.
+        #[arg(long, conflicts_with = "command", required_unless_present = "command")]
+        initialize: bool,
+        /// Strict JSON command for a previously initialized lane.
+        #[arg(long)]
+        command: Option<PathBuf>,
+    },
     /// Display an untrusted candidate profile pin for independent enrollment review.
     Inspect {
         /// A `ConfigMap` JSON document, e.g. from kubectl get ... -o json.
