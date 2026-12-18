@@ -45,7 +45,7 @@ impl State {
         }
     }
 
-    fn cluster(&self, policy: &Policy) -> Cluster {
+    pub(super) fn cluster(&self, policy: &Policy) -> Cluster {
         Cluster {
             epoch: self.epoch,
             profile_revision: self.profile_revision,

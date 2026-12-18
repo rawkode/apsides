@@ -429,6 +429,53 @@ impl Fence {
         })
     }
 
+    /// Check the actual source replacement at admission, with no signing key.
+    /// The prior stable profile must match the live epoch even if its sample
+    /// has expired. The new observation must be fresh and match the frozen digest.
+    ///
+    /// # Errors
+    /// Rejects a replaced source, a competing publication or incomplete drain.
+    pub fn check_source_update_live(
+        &mut self,
+        old: &crate::profile::Read<'_>,
+        next: &crate::profile::Read<'_>,
+    ) -> Result<()> {
+        store::read(self, |state, policy, now| {
+            let id = &state
+                .frozen
+                .as_ref()
+                .ok_or(Error::Invalid("profile not frozen"))?
+                .publication
+                .id;
+            let change = &state.publication_ready(id, now)?.publication;
+            require(
+                old.source_uid == policy.cluster.source_uid
+                    && old.kube_system_uid == policy.cluster.kube_system_uid
+                    && old.resource_version == next.resource_version
+                    && old.data.len() == 2
+                    && old.data.contains_key("observations.json"),
+                "source precondition changed",
+            )?;
+            let raw = old
+                .data
+                .get("profile.json")
+                .ok_or(Error::Invalid("missing prior profile"))?;
+            let prior: crate::profile::Profile = crate::decode(raw, 32 * 1024, "prior profile")?;
+            prior.validate(&policy.cluster_binding, &state.cluster(policy))?;
+            let pending = Cluster {
+                epoch: state
+                    .epoch
+                    .checked_add(1)
+                    .ok_or(Error::Invalid("profile epoch exhausted"))?,
+                profile_revision: change.next_revision,
+                profile_digest: change.next_digest.clone(),
+                ..state.cluster(policy)
+            };
+            Snapshot::observed(next, &policy.cluster_binding, &pending, now)?;
+            Ok(())
+        })
+    }
+
     /// Check the protected admission state for ordinary runtime mutations.
     /// The caller still has to verify the live source and projection identities.
     ///
@@ -447,7 +494,8 @@ impl Fence {
     }
 
     /// Check the exact identity of a reserved operation at its enforcement point.
-    /// This read does not consume the ticket. Enforce conditional writes at the sink.
+    /// Return the earliest expiry of the permit, predecessor drain, enrollment,
+    /// projection and observation. This read does not consume the ticket.
     ///
     /// # Errors
     /// Rejects mismatched, expired or unanchored permits and frozen targets.
@@ -459,7 +507,7 @@ impl Fence {
         plan_digest: &str,
         operation_digest: &str,
         kind: Kind,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         store::read(self, |state, policy, now| {
             let target = state.admit(policy, binding, now)?;
             let ticket = target
@@ -480,7 +528,18 @@ impl Fence {
                     && ticket.plan.plan_digest == plan_digest
                     && ticket.operation_digest == operation_digest,
                 "profile reservation mismatch or expiry",
-            )
+            )?;
+            Ok(ticket
+                .expires_at
+                .min(target.projection_until)
+                .min(state.sample_until)
+                .min(
+                    ticket
+                        .predecessor
+                        .as_ref()
+                        .map_or(i64::MAX, |p| p.expires_at),
+                )
+                .min(target.member.valid_until.unwrap_or(i64::MAX)))
         })
     }
 }

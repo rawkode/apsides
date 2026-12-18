@@ -392,16 +392,17 @@ pub(super) fn execute(
     })
 }
 
-pub(super) fn read(
+pub(super) fn read<T>(
     fence: &mut Fence,
-    check: impl FnOnce(&State, &Policy, i64) -> Result<()>,
-) -> Result<()> {
+    check: impl FnOnce(&State, &Policy, i64) -> Result<T>,
+) -> Result<T> {
     let policy = &fence.policy;
     let tx = fence.db.transaction().map_err(|_| STORAGE)?;
     let record = load(&tx, policy)?;
     let time = tick(&mut fence.clock, &record.head.policy_digest, now)?;
     require(time > 0 && time >= record.clock, "profile clock regressed")?;
     record.anchored(policy, time)?;
-    check(&record.state, policy, time)?;
-    tx.commit().map_err(|_| STORAGE)
+    let checked = check(&record.state, policy, time)?;
+    tx.commit().map_err(|_| STORAGE)?;
+    Ok(checked)
 }

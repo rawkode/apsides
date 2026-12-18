@@ -208,6 +208,15 @@ impl Snapshot {
             policy.publisher_key == signer.public_key(),
             "untrusted collector key",
         )?;
+        let snapshot = Self::observed(read, binding, policy, now)?;
+        signer.sign(SNAPSHOT_PURPOSE, snapshot)
+    }
+
+    /// Validate an observed or proposed `ConfigMap` without issuing a signature.
+    ///
+    /// # Errors
+    /// Rejects unexpected keys, wrong identity, stale observations and bad pins.
+    pub fn observed(read: &Read<'_>, binding: &str, policy: &Cluster, now: i64) -> Result<Self> {
         require(
             read.data.len() == 2,
             "expected only profile.json and observations.json",
@@ -227,7 +236,7 @@ impl Snapshot {
             )?,
         };
         snapshot.validate(binding, policy, now)?;
-        signer.sign(SNAPSHOT_PURPOSE, snapshot)
+        Ok(snapshot)
     }
 
     fn validate(&self, binding: &str, policy: &Cluster, now: i64) -> Result<()> {
