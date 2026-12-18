@@ -1,0 +1,216 @@
+"""Construct and verify a single Linux CLI distribution before isolated signing."""
+import argparse
+import base64
+import gzip
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+from pathlib import Path, PurePosixPath
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import package_cli
+
+ARCHIVE = "aps-linux-amd64.tar.gz"
+BOM = "aps.cdx.json"
+MANIFEST = "manifest.json"
+RECEIPT = "acceptance.json"
+REPO = "rawkode/apsides"
+WORKFLOW = REPO + "/.github/workflows/release.yml@refs/heads/main"
+SCENARIOS = {
+    "cnpg-upgrade", "ownership-collision", "uncertain-writer", "phase-interruption",
+    "cleanup-finalizer", "cleanup-replacement", "handler-output", "runtime-credentials",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def encoded(value):
+    return (json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+
+
+def sha(path):
+    require(stat.S_ISREG(path.lstat().st_mode), "expected regular file")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def trusted_context(env, checkout):
+    require(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REF"] == "refs/heads/main"
+            and env["GITHUB_REF_PROTECTED"] == "true" and env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+            and env["GITHUB_WORKFLOW_REF"] == WORKFLOW, "untrusted release workflow")
+    require(re.fullmatch("[0-9a-f]{40}", checkout)
+            and env["GITHUB_SHA"] == env["GITHUB_WORKFLOW_SHA"] == checkout, "wrong release commit")
+    require(all(re.fullmatch("[1-9][0-9]*", env[key]) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")),
+            "invalid workflow run")
+    return {"commit": checkout, "workflow": WORKFLOW, "run": env["GITHUB_RUN_ID"],
+            "attempt": env["GITHUB_RUN_ATTEMPT"]}
+
+
+def asset_manifest(prefix):
+    share = prefix / "share/apsides"
+    require(not any((prefix / path).is_symlink() for path in ("share", "share/apsides", "bin")),
+            "unexpected symlink root")
+    manifest = prefix / "asset-manifest.json"
+    raw = package_cli.manifest_bytes(package_cli.asset_entries(share))
+    require(raw == manifest.read_bytes(), "asset tree changed")
+    return sha(manifest)
+
+
+def package(prefix, destination):
+    """Normalize timestamps, modes, uid/gid and archive order. Never emit hard links."""
+    asset_manifest(prefix)
+    with destination.open("xb") as stream, gzip.GzipFile(
+        filename="", mode="wb", fileobj=stream, mtime=0, compresslevel=6
+    ) as gz, tarfile.open(fileobj=gz, mode="w|") as archive:
+        for path in sorted(prefix.rglob("*")):
+            rel = path.relative_to(prefix).as_posix()
+            info = tarfile.TarInfo("aps/" + rel)
+            mode = path.lstat().st_mode
+            if stat.S_ISREG(mode):
+                info.size = path.stat().st_size
+                info.mode = 0o755 if mode & 0o111 else 0o644
+                with path.open("rb") as src:
+                    archive.addfile(info, src)
+                continue
+            if stat.S_ISDIR(mode):
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+            else:
+                require(stat.S_ISLNK(mode) and rel.startswith("share/apsides/"), "unsafe CLI member")
+                info.type, info.linkname = tarfile.SYMTYPE, os.readlink(path)
+            archive.addfile(info)
+
+
+def unpack(archive_path, directory):
+    """Only consume the archive *after* independently verifying its digest."""
+    directory.mkdir(mode=0o700)
+    with tarfile.open(archive_path, mode="r:gz") as archive:
+        seen = set()
+        total = 0
+        for member in archive:
+            path = PurePosixPath(member.name)
+            require(path.parts[:1] == ("aps",) and ".." not in path.parts
+                    and member.name == str(path) and path not in seen, "invalid archive path")
+            require(member.isfile() or member.isdir() or member.issym(), "unsupported member")
+            require(not member.issym() or (path.parts[:3] == ("aps", "share", "apsides")
+                    and not os.path.isabs(member.linkname)), "unexpected symlink")
+            total += member.size
+            require(len(seen) < 21000 and 0 <= member.size <= 512 * 1024**2
+                    and total <= 1024**3, "oversized CLI")
+            require(not any((directory / p).is_symlink() for p in path.parents), "indirect archive path")
+            seen.add(path)
+            archive.extract(member, path=directory, filter="data")
+    prefix = directory / "aps"
+    for path, allowed in ((prefix, {"bin", "share", "asset-manifest.json"}),
+                          (prefix / "bin", {"aps"}), (prefix / "share", {"apsides"})):
+        require({p.name for p in path.iterdir()} == allowed, "unexpected CLI layout")
+    require(os.access(prefix / "bin/aps", os.X_OK), "non-executable CLI")
+    return prefix
+
+
+def sbom(prefix, commit):
+    """CycloneDX lock inventory. Covers build, optional and test dependencies too."""
+    share = prefix / "share/apsides"
+    cargo = tomllib.loads((share / "Cargo.lock").read_text())
+    deno = json.loads((share / "deno.lock").read_bytes())
+    require(cargo["version"] == 4 and deno["version"] == "5" and deno["npm"], "unsupported locks")
+    components = []
+    for crate in cargo["package"]:
+        component = {"type": "library", "group": "cargo", "name": crate["name"], "version": crate["version"]}
+        if "source" in crate:
+            require(re.fullmatch("[0-9a-f]{64}", crate["checksum"]), "missing Cargo checksum")
+            component["hashes"] = [{"alg": "SHA-256", "content": crate["checksum"]}]
+        components.append(component)
+    for key, dep in sorted(deno["npm"].items()):
+        name, version = key.split("_", 1)[0].rsplit("@", 1)
+        alg, integrity = dep["integrity"].split("-", 1)
+        raw = base64.b64decode(integrity, validate=True)
+        require(alg == "sha512" and len(raw) == 64, "unexpected npm digest")
+        components.append({"type": "library", "group": "npm", "name": name, "version": version,
+                           "hashes": [{"alg": "SHA-512", "content": raw.hex()}]})
+    return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+            "metadata": {"component": {"type": "application", "name": "aps", "version": commit,
+                                       "hashes": [{"alg": "SHA-256", "content": sha(prefix / "bin/aps")}]},
+                         "properties": [{"name": "apsides:scope", "value": "Cargo.lock and deno.lock"},
+                                        {"name": "apsides:assetManifest", "value": asset_manifest(prefix)}]},
+            "components": components}
+
+
+def manifest(dist, context):
+    return {**context, "schemaVersion": "apsides.dev/cli-stage/v1",
+            "sha256": {x: sha(dist / x) for x in (ARCHIVE, BOM)}}
+
+
+def stage(prefix, dist, context):
+    dist.mkdir(mode=0o700)
+    package(prefix, dist / ARCHIVE)
+    (dist / BOM).write_bytes(encoded(sbom(prefix, context["commit"])))
+    (dist / MANIFEST).write_bytes(encoded(manifest(dist, context)))
+    return sha(dist / MANIFEST)
+
+
+def verify(dist, expected, context, extract):
+    require({p.name for p in dist.iterdir()} == {ARCHIVE, BOM, MANIFEST}, "unexpected candidate files")
+    require(sha(dist / MANIFEST) == expected, "unapproved manifest")
+    require(encoded(manifest(dist, context)) == (dist / MANIFEST).read_bytes(), "stage context or bytes changed")
+    prefix = unpack(dist / ARCHIVE, extract)
+    require((dist / BOM).read_bytes() == encoded(sbom(prefix, context["commit"])), "unrelated SBOM")
+    return prefix
+
+
+def receipt(results, tested, staged_digest, context):
+    reports = {}
+    inputs = json.loads((results.parent / "inputs.json").read_bytes())
+    require(Path(inputs["aps"]) == tested / "bin/aps", "acceptance used a different CLI")
+    for scenario in sorted(SCENARIOS):
+        path = results / scenario / "report.json"
+        report = json.loads(path.read_bytes())
+        outcome = report["outcome"]
+        require(report["schemaVersion"] == "apsides.dev/acceptance-report/v1"
+                and outcome["scenario"] == scenario and outcome["passed"] is True
+                and outcome["error"] is None and outcome["clusterDisposition"] == "deleted"
+                and outcome["clusterAbsent"] is True and all(c["passed"] is True for c in report["checks"]),
+                "failed or incomplete acceptance: " + scenario)
+        reports[scenario] = sha(path)
+    return {**context, "schemaVersion": "apsides.dev/cli-acceptance/v1",
+            "stage": staged_digest, "binary": sha(tested / "bin/aps"), "reports": reports}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("stage", "verify", "accept"))
+    parser.add_argument("--dist", type=Path, required=True)
+    parser.add_argument("--prefix", type=Path, required=True)
+    args = parser.parse_args()
+    checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    ctx = trusted_context(os.environ, checkout)
+    dist, prefix = args.dist, args.prefix
+    if args.action == "stage":
+        print(stage(prefix, dist, ctx))
+        return
+    expected = os.environ["EXPECTED_STAGE"]
+    if args.action == "verify":
+        require(prefix.name == "aps", "invalid installation prefix")
+        verify(dist, expected, ctx, prefix.parent)
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        pristine = verify(dist, expected, ctx, Path(directory) / "check")
+        require(sha(pristine / "bin/aps") == sha(prefix / "bin/aps")
+                and asset_manifest(pristine) == asset_manifest(prefix), "tested CLI changed")
+    evidence = receipt(ROOT / "work/acceptance/results", prefix, expected, ctx)
+    (dist / RECEIPT).write_bytes(encoded(evidence))
+    print(sha(dist / RECEIPT))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,178 @@
+"""Offline release gate regressions. No credentials, signers or remote repository required."""
+import base64
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/release"))
+import gate
+
+COMMIT = "1" * 40
+ENV = {
+    "GITHUB_REPOSITORY": gate.REPO, "GITHUB_SHA": COMMIT, "GITHUB_WORKFLOW_SHA": COMMIT,
+    "GITHUB_WORKFLOW_REF": gate.WORKFLOW, "GITHUB_REF": "refs/heads/main",
+    "GITHUB_REF_PROTECTED": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+    "GITHUB_RUN_ID": "37", "GITHUB_RUN_ATTEMPT": "2",
+}
+WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text()
+
+
+def make_prefix(root):
+    share = root / "share/apsides"
+    share.mkdir(parents=True)
+    (root / "bin").mkdir()
+    executable = root / "bin/aps"
+    executable.write_bytes(b"synthetic test binary")
+    executable.chmod(0o755)
+    (share / "Cargo.lock").write_text(
+        'version=4\n[[package]]\nname="one"\nversion="2"\nsource="registry"\nchecksum="' + "a" * 64 + '"'
+    )
+    (share / "deno.lock").write_bytes(gate.encoded({"version": "5", "npm": {
+        "two@1.0.0": {"integrity": "sha512-" + base64.b64encode(b"a" * 64).decode()}
+    }}))
+    (share / "symlink").symlink_to("deno.lock")
+    (root / "asset-manifest.json").write_bytes(
+        gate.package_cli.manifest_bytes(gate.package_cli.asset_entries(share)))
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.prefix = self.root / "prefix"
+        self.dist = self.root / "dist"
+        make_prefix(self.prefix)
+        self.context = gate.trusted_context(ENV, COMMIT)
+        self.expected = gate.stage(self.prefix, self.dist, self.context)
+
+    def test_reject_forks_unprotected_refs_and_mismatched_workflows(self):
+        for key, value in (
+            ("GITHUB_REPOSITORY", "fork/apsides"), ("GITHUB_REF", "refs/heads/other"),
+            ("GITHUB_SHA", "b" * 40), ("GITHUB_WORKFLOW_SHA", "b" * 40),
+            ("GITHUB_EVENT_NAME", "pull_request_target"), ("GITHUB_REF_PROTECTED", "false"),
+            ("GITHUB_WORKFLOW_REF", "other.yml"), ("GITHUB_RUN_ID", ""),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                gate.trusted_context({**ENV, key: value}, COMMIT)
+
+    def test_relocation_and_normalized_archive(self):
+        restored = gate.verify(self.dist, self.expected, self.context, self.root / "extract")
+        self.assertTrue((restored / "bin/aps").stat().st_mode & 0o111)
+        self.assertTrue((restored / "share/apsides/symlink").is_symlink())
+        os.utime(restored / "bin/aps", (111, 111))
+        self.assertEqual(gate.stage(restored, self.root / "second", self.context), self.expected)
+        sbom = json.loads((self.dist / gate.BOM).read_bytes())
+        self.assertEqual(sbom["metadata"]["component"]["hashes"][0]["content"], gate.sha(restored / "bin/aps"))
+        self.assertEqual([c["group"] for c in sbom["components"]], ["cargo", "npm"])
+
+    def test_context_replay(self):
+        with self.assertRaisesRegex(ValueError, "context"):
+            gate.verify(self.dist, self.expected, {**self.context, "attempt": "3"}, self.root / "extract")
+
+    def test_tampered_or_extra_files(self):
+        for filename in (gate.ARCHIVE, gate.BOM, gate.MANIFEST):
+            path = self.dist / filename
+            original = path.read_bytes()
+            path.write_bytes(original + b" ")
+            with self.subTest(filename=filename), self.assertRaises(ValueError):
+                gate.verify(self.dist, self.expected, self.context, self.root / "extract")
+            path.write_bytes(original)
+        (self.dist / "extra").touch()
+        with self.assertRaises(ValueError):
+            gate.verify(self.dist, self.expected, self.context, self.root / "extract")
+
+    def test_rehashed_but_unrelated_sbom(self):
+        (self.dist / gate.BOM).write_text("{}")
+        stage = self.dist / gate.MANIFEST
+        stage.write_bytes(gate.encoded(gate.manifest(self.dist, self.context)))
+        with self.assertRaisesRegex(ValueError, "unrelated SBOM"):
+            gate.verify(self.dist, gate.sha(stage), self.context, self.root / "extract")
+
+    def test_changed_assets_before_staging(self):
+        (self.prefix / "share/apsides/Cargo.lock").write_bytes(b"new")
+        with self.assertRaisesRegex(ValueError, "asset tree changed"):
+            gate.stage(self.prefix, self.root / "wrong", self.context)
+
+    def test_reject_archive_traversal(self):
+        path = self.root / "escape.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            archive.addfile(tarfile.TarInfo("aps/../../write"), io.BytesIO())
+        with self.assertRaises(ValueError):
+            gate.unpack(path, self.root / "unsafe")
+        self.assertFalse((self.root / "write").exists())
+
+    def reports(self):
+        results = self.root / "results"
+        (self.root / "inputs.json").write_bytes(gate.encoded({"aps": str(self.prefix / "bin/aps")}))
+        for name in gate.SCENARIOS:
+            scenario = results / name
+            scenario.mkdir(parents=True)
+            report = {"schemaVersion": "apsides.dev/acceptance-report/v1", "checks": [{"passed": True}],
+                      "outcome": {"scenario": name, "passed": True, "error": None,
+                                  "clusterDisposition": "deleted", "clusterAbsent": True}}
+            (scenario / "report.json").write_bytes(gate.encoded(report))
+        return results
+
+    def test_failed_or_skipped_acceptance_and_wrong_cli(self):
+        results = self.reports()
+        with self.assertRaisesRegex(ValueError, "different CLI"):
+            gate.receipt(results, self.root, self.expected, self.context)
+        path = results / "handler-output/report.json"
+        report = json.loads(path.read_bytes())
+        report["outcome"]["clusterAbsent"] = False
+        path.write_bytes(gate.encoded(report))
+        with self.assertRaisesRegex(ValueError, "incomplete acceptance"):
+            gate.receipt(results, self.prefix, self.expected, self.context)
+        path.rename(self.root / "unused.json")
+        with self.assertRaises(FileNotFoundError):
+            gate.receipt(results, self.prefix, self.expected, self.context)
+
+    def test_actual_signing_gate_refuses_mismatched_inputs(self):
+        # Exercise the isolated signer's actual pre-credential handoff guard.
+        script = textwrap.dedent(WORKFLOW.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        evidence = gate.receipt(self.reports(), self.prefix, self.expected, self.context)
+        receipt = self.dist / gate.RECEIPT
+        receipt.write_bytes(gate.encoded(evidence))
+
+        def check(**changes):
+            env = {**ENV, "STAGE": self.expected, "RECEIPT": gate.sha(receipt), **changes}
+            return subprocess.run([sys.executable, "-I", "-c", script], capture_output=True,
+                                  cwd=self.dist, env=env, timeout=10).returncode
+
+        self.assertEqual(check(), 0)
+        self.assertNotEqual(check(GITHUB_SHA="a" * 40), 0)
+        self.assertNotEqual(check(RECEIPT="a" * 64), 0)
+        receipt.write_bytes(gate.encoded({**evidence, "stage": "0" * 64}))
+        self.assertNotEqual(check(), 0)
+        receipt.write_bytes(gate.encoded(evidence))
+        (self.dist / gate.ARCHIVE).write_bytes(b"other")
+        self.assertNotEqual(check(), 0)
+
+    def test_manual_isolated_signer_and_pinned_actions(self):
+        build, sign = WORKFLOW.split("\n  sign:\n")
+        self.assertIn("on:\n  workflow_dispatch:", build)
+        self.assertNotIn("id-token: write", build)
+        self.assertNotIn("contents: write", WORKFLOW)
+        self.assertNotIn("actions/checkout", sign)
+        self.assertNotIn("scripts/", sign)
+        for check in ("environment: cli-release", "needs: [stage, reproduce, acceptance]",
+                      "github.event.repository.fork == false", "github.ref_protected == true",
+                      "github.ref == 'refs/heads/main'", "github.workflow_sha == github.sha",
+                      "--deny-self-hosted-runners", "--source-digest", "--signer-digest"):
+            self.assertIn(check, sign)
+        for action in re.findall(r"uses: (\S+)", WORKFLOW):
+            self.assertRegex(action, r"^[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
+
+
+if __name__ == "__main__":
+    unittest.main()
