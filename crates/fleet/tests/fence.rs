@@ -3,22 +3,26 @@
 mod common;
 use common::{Fixture, Test, signer};
 use compiler_core::digest;
+use fleet::fence::{RECONCILIATION_PURPOSE, Reconciliation};
 use fleet::{
     catalog::Binding,
     fence::{
         CHECKPOINT_PURPOSE, COMMAND_PURPOSE, Checkpoint, Command, Drain, Fence, Head, Kind, Member,
         Operation, Plan, Policy, Publication, RETIREMENT_PURPOSE, Reply, Request, Retirement,
+        Witness,
     },
     profile::{SNAPSHOT_PURPOSE, Snapshot},
     projection::{PROJECTION_PURPOSE, Projection},
     signature::{Signed, Signer},
 };
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     fs,
     path::PathBuf,
     sync::{Arc, Barrier},
     thread,
+    time::Duration,
 };
 use time::OffsetDateTime;
 
@@ -28,6 +32,7 @@ struct Lab {
     fixture: Fixture,
     keys: BTreeMap<&'static str, Signer>,
     policy: Policy,
+    witness: RefCell<Witness>,
     dir: PathBuf,
     path: PathBuf,
 }
@@ -94,6 +99,7 @@ impl Lab {
         let lab = Self {
             fixture,
             keys,
+            witness: RefCell::new(Witness::genesis(&policy)?),
             policy,
             dir,
             path,
@@ -115,6 +121,7 @@ impl Lab {
     }
 
     fn anchor(&self, head: &Head) -> Test {
+        assert_eq!(self.witness.borrow().head(), head);
         let pin = self.key("witness")?.sign(
             CHECKPOINT_PURPOSE,
             Checkpoint {
@@ -173,7 +180,9 @@ impl Lab {
             Operation::Reserve {
                 kind: Kind::Write, ..
             } => "writer",
-            Operation::Finish { .. } | Operation::Drain { .. } => "drain",
+            Operation::Finish { .. } | Operation::Drain { .. } | Operation::Quiesce { .. } => {
+                "drain"
+            }
             Operation::Pause { .. } | Operation::Resume { .. } => "recovery",
         };
         let request = self.key(signer)?.sign(
@@ -193,11 +202,32 @@ impl Lab {
 
     fn submit(&self, db: &mut Fence, op: Operation) -> Test<Reply> {
         let head = db.execute_live(Command::Status)?.head;
-        let reply = db.execute_live(self.command(&head, op)?)?;
-        assert_eq!(reply.head.sequence, head.sequence + 1);
-        assert!(!reply.anchored);
-        self.anchor(&reply.head)?;
+        let command = self.command(&head, op)?;
+        self.accept(db, &command)
+    }
+
+    fn accept(&self, db: &mut Fence, command: &Command) -> Test<Reply> {
+        let reply = db.execute_live(command.clone())?;
+        self.confirm(command, &reply)?;
         Ok(reply)
+    }
+
+    fn confirm(&self, command: &Command, reply: &Reply) -> Test {
+        let Command::Apply { request } = command else {
+            return Err("missing signed proposal".into());
+        };
+        assert_eq!(reply.head.sequence, request.payload.expected.sequence + 1);
+        assert!(!reply.anchored);
+        let next = self.witness.borrow().confirm(
+            &self.policy,
+            request,
+            &reply.head,
+            reply.accepted_at,
+            now(),
+        )?;
+        self.witness.replace(next);
+        self.anchor(&reply.head)?;
+        Ok(())
     }
 
     fn proof(&self, state: &Reply, id: &str) -> Test<Drain> {
@@ -357,7 +387,24 @@ impl Lab {
             },
             _ => return Err("unknown profile trace action".into()),
         };
-        self.submit(db, op)
+        let next = self.submit(db, op)?;
+        if verb == "activate" && item()?.active.is_some() {
+            return self.submit(db, self.quiesce(&next, id)?);
+        }
+        Ok(next)
+    }
+
+    fn quiesce(&self, state: &Reply, id: &str) -> Test<Operation> {
+        let permit = state
+            .targets
+            .get(id)
+            .and_then(|t| t.pending.as_ref())
+            .ok_or("no reservation")?;
+        Ok(Operation::Quiesce {
+            target: id.into(),
+            permit_id: permit.id.clone(),
+            proof: self.proof(state, id)?,
+        })
     }
 }
 
@@ -563,13 +610,20 @@ fn restored_consistent_old_database_fails_against_independent_checkpoint() -> Te
     let live = db.execute_live(Command::Status)?;
     let (binding, plan) = deployed(&lab, &live, "142")?;
     let backup = lab.dir.join("restored.db");
-    rusqlite::Connection::open(&lab.path)?.execute(
-        "VACUUM INTO ?1",
-        [backup.to_str().ok_or("invalid backup path")?],
-    )?;
-    let restore = rusqlite::Connection::open(&backup)?;
-    restore.execute_batch("PRAGMA journal_mode=WAL")?;
-    drop(restore);
+    for (original, copy) in [
+        (lab.path.clone(), backup.clone()),
+        (
+            lab.path.with_added_extension("clock"),
+            backup.with_added_extension("clock"),
+        ),
+    ] {
+        rusqlite::Connection::open(original)?.execute(
+            "VACUUM INTO ?1",
+            [copy.to_str().ok_or("invalid backup path")?],
+        )?;
+        let restore = rusqlite::Connection::open(copy)?;
+        restore.execute_batch("PRAGMA journal_mode=WAL")?;
+    }
     let signed = lab.command(&live.head, Operation::Suspend)?;
     let frozen = lab.run(&mut db, "freeze first")?;
     let mut stale = Fence::open(&backup, lab.policy.clone())?;
@@ -615,9 +669,10 @@ fn simultaneous_enrollment_and_freeze_commit_only_one_witnessed_parent() -> Test
     )?;
     let barrier = Arc::new(Barrier::new(2));
     let gate = Arc::clone(&barrier);
+    let race = freeze.clone();
     let worker = thread::spawn(move || {
         gate.wait();
-        concurrent.execute_live(freeze).is_ok()
+        concurrent.execute_live(race).is_ok()
     });
     barrier.wait();
     let enrolled = db.execute_live(enroll.clone()).is_ok();
@@ -633,7 +688,7 @@ fn simultaneous_enrollment_and_freeze_commit_only_one_witnessed_parent() -> Test
         db.check_writer_live(&binding, 1, &plan.plan_digest)
             .is_err()
     );
-    lab.anchor(&committed.head)?;
+    lab.confirm(if enrolled { &enroll } else { &freeze }, &committed)?;
     assert!(db.execute_live(enroll).is_err());
     if enrolled {
         db.check_writer_live(&binding, 1, &plan.plan_digest)?;
@@ -644,5 +699,318 @@ fn simultaneous_enrollment_and_freeze_commit_only_one_witnessed_parent() -> Test
                 .is_some_and(|f| f.cohort.contains("144"))
         );
     }
+    Ok(())
+}
+
+fn brief(lab: &Lab, state: &Reply, role: &str, operation: Operation) -> Test<Command> {
+    let t = now();
+    let request = lab.key(role)?.sign(
+        COMMAND_PURPOSE,
+        Request {
+            expected: state.head.clone(),
+            issued_at: t,
+            expires_at: t + 3,
+            operation,
+        },
+    )?;
+    Ok(Command::Apply {
+        request: Box::new(request),
+    })
+}
+
+#[test]
+fn deadline_expires_permission_without_proving_a_stopped_writer() -> Test {
+    let (lab, mut db) = Lab::new()?;
+    lab.setup(&mut db)?;
+    let state = db.execute_live(Command::Status)?;
+    let (binding, plan) = deployed(&lab, &state, "142")?;
+    let op = digest(&"conditional-update")?;
+    let command = brief(
+        &lab,
+        &state,
+        "writer",
+        Operation::Reserve {
+            target: "142".into(),
+            kind: Kind::Write,
+            plan: plan.clone(),
+            operation_digest: op.clone(),
+        },
+    )?;
+    let acknowledged = lab.accept(&mut db, &command)?;
+    let ticket = acknowledged
+        .targets
+        .get("142")
+        .and_then(|m| m.pending.as_ref())
+        .ok_or("ticket missing")?;
+    let allowed = |db: &mut Fence| {
+        db.check_permit_live(&binding, &ticket.id, 1, &plan.plan_digest, &op, Kind::Write)
+    };
+    allowed(&mut db)?;
+    assert!(
+        db.check_writer_live(&binding, 1, &plan.plan_digest)
+            .is_err()
+    );
+    drop(db);
+    thread::sleep(Duration::from_secs(3));
+    let mut reader = Fence::open_read_only(&lab.path, lab.policy.clone())?;
+    assert!(allowed(&mut reader).is_err());
+    drop(reader);
+    let persisted: i64 = rusqlite::Connection::open(lab.path.with_added_extension("clock"))?
+        .query_one("SELECT watermark FROM clock_v1", [], |r| r.get(0))?;
+    assert!(persisted >= ticket.expires_at);
+    let mut db = Fence::open(&lab.path, lab.policy.clone())?;
+    assert!(allowed(&mut db).is_err());
+    assert!(lab.run(&mut db, "approve 142").is_err());
+    assert!(lab.run(&mut db, "retire 142 1").is_err());
+    let frozen = lab.run(&mut db, "freeze first")?;
+    assert!(
+        lab.submit(&mut db, lab.drain(&frozen, "142", "first")?)
+            .is_err()
+    );
+    assert!(lab.run(&mut db, "publish first").is_err());
+    lab.run(&mut db, "finish 142")?;
+    lab.run(&mut db, "publish first")?;
+    Ok(())
+}
+
+#[test]
+fn journal_rechecks_and_renews_each_external_drain_at_cutover() -> Test {
+    let (lab, mut db) = Lab::new()?;
+    lab.setup(&mut db)?;
+    let publication = lab.publication("first")?;
+    let state = lab.run(&mut db, "freeze first")?;
+    let command = brief(&lab, &state, "drain", lab.drain(&state, "142", "first")?)?;
+    let next = lab.accept(&mut db, &command)?;
+    let both = lab.submit(&mut db, lab.drain(&next, "143", "first")?)?;
+    db.check_publication_live(&publication)?;
+    thread::sleep(Duration::from_secs(3));
+    assert!(db.check_publication_live(&publication).is_err());
+    let early = Operation::Publish {
+        publication_id: "first".into(),
+        snapshot: lab.snapshot(2)?,
+    };
+    assert!(lab.submit(&mut db, early).is_err());
+    lab.submit(&mut db, lab.drain(&both, "142", "first")?)?;
+    db.check_publication_live(&publication)?;
+    lab.run(&mut db, "publish first")?;
+    Ok(())
+}
+
+#[test]
+fn only_the_correct_authority_and_witness_can_advance_a_live_head() -> Test {
+    let (lab, mut db) = Lab::new()?;
+    let prior = db.execute_live(Command::Status)?;
+    let mut policy = lab.policy.clone();
+    policy.drain_key.clone_from(&policy.observer_key);
+    assert!(Witness::genesis(&policy).is_err());
+    let unauthorized = brief(&lab, &prior, "member", Operation::Suspend)?;
+    assert!(db.execute_live(unauthorized).is_err());
+    let command = lab.command(&prior.head, Operation::Suspend)?;
+    let Command::Apply { request } = &command else {
+        return Err("proposal missing".into());
+    };
+    let mut stale = request.payload.clone();
+    stale.issued_at -= 2;
+    stale.expires_at = stale.issued_at + 1;
+    let expired = lab.key("observer")?.sign(COMMAND_PURPOSE, stale)?;
+    assert!(
+        db.execute_live(Command::Apply {
+            request: Box::new(expired)
+        })
+        .is_err()
+    );
+    let candidate = db.execute_live(command.clone())?;
+    assert!(!candidate.anchored);
+    drop(db);
+    let mut db = Fence::open(&lab.path, lab.policy.clone())?;
+    let pending = db.execute_live(Command::Status)?;
+    assert_eq!(pending.head, candidate.head);
+    assert!(!pending.anchored);
+    assert!(lab.run(&mut db, "refresh").is_err());
+    let independent: Witness = fleet::decode(
+        &serde_json::to_string(&*lab.witness.borrow())?,
+        1_048_576,
+        "witness",
+    )?;
+    let mut forged = pending.head.clone();
+    forged.digest = digest(&"alternate history")?;
+    assert!(
+        independent
+            .confirm(&lab.policy, request, &forged, pending.accepted_at, now())
+            .is_err()
+    );
+    assert!(
+        independent
+            .confirm(
+                &lab.policy,
+                request,
+                &pending.head,
+                pending.accepted_at - 1,
+                now()
+            )
+            .is_err()
+    );
+    lab.confirm(&command, &pending)?;
+    assert!(db.execute_live(command).is_err());
+    let fake = lab.key("drain")?.sign(
+        CHECKPOINT_PURPOSE,
+        Checkpoint {
+            head: pending.head.clone(),
+            issued_at: now(),
+            expires_at: now() + 60,
+        },
+    )?;
+    fs::write(&lab.policy.checkpoint_path, serde_json::to_vec(&fake)?)?;
+    assert!(!db.execute_live(Command::Status)?.anchored);
+    assert!(lab.run(&mut db, "refresh").is_err());
+    lab.anchor(&pending.head)?;
+    lab.run(&mut db, "refresh")?;
+    Ok(())
+}
+
+#[test]
+fn successor_needs_an_independent_predecessor_drain_before_activation() -> Test {
+    let (lab, mut db) = Lab::new()?;
+    lab.setup(&mut db)?;
+    let prior = lab.run(&mut db, "approve 142")?;
+    let plan = prior
+        .targets
+        .get("142")
+        .and_then(|m| m.approved.clone())
+        .ok_or("plan")?;
+    let binding = prior.binding(&lab.policy, "142")?;
+    let operation_digest = digest(&"activate-successor")?;
+    let held = lab.submit(
+        &mut db,
+        Operation::Reserve {
+            target: "142".into(),
+            kind: Kind::Activation,
+            plan: plan.clone(),
+            operation_digest: operation_digest.clone(),
+        },
+    )?;
+    let ticket = held
+        .targets
+        .get("142")
+        .and_then(|m| m.pending.as_ref())
+        .ok_or("permit")?;
+    let check = |db: &mut Fence| {
+        db.check_permit_live(
+            &binding,
+            &ticket.id,
+            plan.generation,
+            &plan.plan_digest,
+            &operation_digest,
+            Kind::Activation,
+        )
+    };
+    assert!(check(&mut db).is_err());
+    assert!(lab.run(&mut db, "finish 142").is_err());
+    let untrusted = brief(&lab, &held, "activation", lab.quiesce(&held, "142")?)?;
+    assert!(db.execute_live(untrusted).is_err());
+    let quiesce = lab.quiesce(&held, "142")?;
+    lab.submit(&mut db, quiesce.clone())?;
+    check(&mut db)?;
+    assert!(lab.submit(&mut db, quiesce).is_err());
+    lab.run(&mut db, "crash")?;
+    drop(db);
+    let mut db = Fence::open(&lab.path, lab.policy.clone())?;
+    let resumed = lab.run(&mut db, "recover")?;
+    assert!(check(&mut db).is_err());
+    lab.submit(&mut db, lab.quiesce(&resumed, "142")?)?;
+    check(&mut db)?;
+    lab.run(&mut db, "finish 142")?;
+    assert!(check(&mut db).is_err());
+    db.check_writer_live(&binding, plan.generation, &plan.plan_digest)?;
+    Ok(())
+}
+
+#[test]
+fn expired_unwitnessed_commit_needs_independent_signed_recovery() -> Test {
+    let (lab, mut db) = Lab::new()?;
+    let prior = db.execute_live(Command::Status)?;
+    let command = brief(&lab, &prior, "observer", Operation::Suspend)?;
+    let Command::Apply { request } = &command else {
+        return Err("proposal missing".into());
+    };
+    let committed = db.execute_live(command.clone())?;
+    assert!(!committed.anchored);
+    drop(db);
+    thread::sleep(Duration::from_secs(3));
+    let mut db = Fence::open(&lab.path, lab.policy.clone())?;
+    let after = db.execute_live(Command::Status)?;
+    assert_eq!(after.head, committed.head);
+    assert!(lab.run(&mut db, "refresh").is_err());
+    let witness = lab.witness.borrow().clone();
+    assert!(
+        witness
+            .confirm(&lab.policy, request, &after.head, after.accepted_at, now())
+            .is_err()
+    );
+    let statement = Reconciliation {
+        candidate: after.head.clone(),
+        accepted_at: after.accepted_at,
+        evidence_digest: digest(&"retained audit and read-back")?,
+        issued_at: now(),
+        expires_at: now() + 60,
+    };
+    let wrong = lab
+        .key("observer")?
+        .sign(RECONCILIATION_PURPOSE, statement.clone())?;
+    assert!(
+        witness
+            .reconcile(&lab.policy, request, &wrong, now())
+            .is_err()
+    );
+    let mut changed = statement.clone();
+    changed.candidate.digest = digest(&"invented successor")?;
+    let wrong = lab.key("recovery")?.sign(RECONCILIATION_PURPOSE, changed)?;
+    assert!(
+        witness
+            .reconcile(&lab.policy, request, &wrong, now())
+            .is_err()
+    );
+    let signed = lab
+        .key("recovery")?
+        .sign(RECONCILIATION_PURPOSE, statement)?;
+    let recovered = witness.reconcile(&lab.policy, request, &signed, now())?;
+    assert!(
+        recovered
+            .reconcile(&lab.policy, request, &signed, now())
+            .is_err()
+    );
+    lab.witness.replace(recovered);
+    lab.anchor(&committed.head)?;
+    lab.run(&mut db, "refresh")?;
+    Ok(())
+}
+
+#[test]
+fn admission_checks_reject_clock_regression_and_cannot_recreate_a_missing_clock() -> Test {
+    let (lab, mut db) = Lab::new()?;
+    lab.setup(&mut db)?;
+    let state = db.execute_live(Command::Status)?;
+    let (binding, plan) = deployed(&lab, &state, "142")?;
+    db.check_writer_live(&binding, 1, &plan.plan_digest)?;
+    drop(db);
+    let clock = lab.path.with_added_extension("clock");
+    let future = now() + 15;
+    let changed = rusqlite::Connection::open(&clock)?
+        .execute("UPDATE clock_v1 SET watermark=?1 WHERE id=1", [future])?;
+    assert_eq!(changed, 1);
+    let mut reader = Fence::open_read_only(&lab.path, lab.policy.clone())?;
+    assert!(
+        reader
+            .check_writer_live(&binding, 1, &plan.plan_digest)
+            .is_err()
+    );
+    drop(reader);
+    let mut db = Fence::open(&lab.path, lab.policy.clone())?;
+    assert!(db.execute_live(Command::Status).is_err());
+    drop(db);
+    fs::remove_file(&clock)?;
+    assert!(Fence::open_read_only(&lab.path, lab.policy.clone()).is_err());
+    assert!(Fence::open(&lab.path, lab.policy.clone()).is_err());
+    assert!(!clock.exists());
     Ok(())
 }

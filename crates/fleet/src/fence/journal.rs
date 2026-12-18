@@ -378,7 +378,73 @@ impl State {
             .ok_or(Error::Invalid("no reservation to finish"))?;
         require(*permit_id == pending.id, "wrong profile reservation")?;
         if applied && pending.kind == Kind::Activation {
+            require(
+                entry.active.is_none() || pending.predecessor.is_some(),
+                "missing predecessor quiescence",
+            )?;
             entry.active = Some(pending.plan);
+        }
+        Ok(())
+    }
+
+    fn quiesce(
+        &mut self,
+        policy: &Policy,
+        target: &str,
+        permit_id: &str,
+        proof: &Drain,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<()> {
+        self.check_drain(policy, target, proof)?;
+        self.admit(policy, &self.binding(policy, target)?, now)?;
+        let entry = self.entry(target)?;
+        let permit = entry
+            .pending
+            .as_mut()
+            .ok_or(Error::Invalid("missing activation"))?;
+        require(
+            entry.active.is_some()
+                && permit.kind == Kind::Activation
+                && permit.id == permit_id
+                && permit.expires_at > now
+                && permit
+                    .predecessor
+                    .as_ref()
+                    .is_none_or(|p| p.expires_at <= now),
+            "unexpected predecessor drain",
+        )?;
+        permit.predecessor = Some(DrainReceipt {
+            evidence_digest: proof.evidence_digest.clone(),
+            expires_at,
+        });
+        Ok(())
+    }
+
+    fn replace(&mut self, target: &str, lifecycle: u64) -> Result<()> {
+        let entry = self.entry(target)?;
+        require(
+            lifecycle == entry.member.lifecycle,
+            "stale projection replacement",
+        )?;
+        entry.replaced = true;
+        entry.projection_until = 0;
+        if let Some(frozen) = self.frozen.as_mut() {
+            frozen.drains.remove(target);
+        }
+        Ok(())
+    }
+
+    fn pause(&mut self, incident: &str) -> Result<()> {
+        require(uid(incident), "invalid recovery identifier")?;
+        self.incident = Some(incident.into());
+        if let Some(frozen) = self.frozen.as_mut() {
+            frozen.drains.clear();
+        }
+        for entry in self.targets.values_mut() {
+            if let Some(drain) = entry.pending.as_mut().and_then(|p| p.predecessor.as_mut()) {
+                drain.expires_at = 0;
+            }
         }
         Ok(())
     }
@@ -455,15 +521,7 @@ impl State {
                 object_uid,
                 projection,
             } => self.project(policy, target, namespace_uid, object_uid, projection, now)?,
-            Operation::Replace { target, lifecycle } => {
-                let entry = self.entry(target)?;
-                require(
-                    *lifecycle == entry.member.lifecycle,
-                    "stale projection replacement",
-                )?;
-                entry.replaced = true;
-                entry.projection_until = 0;
-            }
+            Operation::Replace { target, lifecycle } => self.replace(target, *lifecycle)?,
             Operation::Approve { target, plan } => self.approve(policy, target, plan, now)?,
             Operation::Reserve {
                 target,
@@ -480,9 +538,17 @@ impl State {
                         plan: plan.clone(),
                         operation_digest: operation_digest.clone(),
                         expires_at: request.expires_at,
+                        predecessor: None,
                     },
                     now,
                 )?;
+            }
+            Operation::Quiesce {
+                target,
+                permit_id,
+                proof,
+            } => {
+                self.quiesce(policy, target, permit_id, proof, now, request.expires_at)?;
             }
             Operation::Finish {
                 target,
@@ -507,10 +573,7 @@ impl State {
                 publication_id,
                 snapshot,
             } => self.publish(policy, publication_id, snapshot, now)?,
-            Operation::Pause { incident } => {
-                require(uid(incident), "invalid recovery identifier")?;
-                self.incident = Some(incident.clone());
-            }
+            Operation::Pause { incident } => self.pause(incident)?,
             Operation::Resume {
                 incident,
                 evidence_digest,

@@ -29,6 +29,7 @@ use std::{
 pub const COMMAND_PURPOSE: &str = "apsides.dev/profile-command/v1";
 pub const CHECKPOINT_PURPOSE: &str = "apsides.dev/profile-checkpoint/v1";
 pub const RETIREMENT_PURPOSE: &str = "apsides.dev/profile-retirement/v1";
+pub const RECONCILIATION_PURPOSE: &str = "apsides.dev/profile-reconciliation/v1";
 
 /// Protected initial pins. The current profile revision advances in the journal.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -53,7 +54,8 @@ pub struct Policy {
 impl Policy {
     fn validate(&self, path: &Path) -> Result<()> {
         require(
-            self.checkpoint_path != path,
+            self.checkpoint_path != path
+                && self.checkpoint_path != path.with_added_extension("clock"),
             "checkpoint must be independent",
         )?;
         self.validate_pins()
@@ -104,7 +106,9 @@ impl Policy {
             Operation::Reserve {
                 kind: Kind::Write, ..
             } => &self.writer_key,
-            Operation::Finish { .. } | Operation::Drain { .. } => &self.drain_key,
+            Operation::Finish { .. } | Operation::Drain { .. } | Operation::Quiesce { .. } => {
+                &self.drain_key
+            }
             Operation::Freeze { .. } | Operation::Publish { .. } => &self.publisher_key,
             Operation::Pause { .. } | Operation::Resume { .. } => &self.recovery_key,
         }
@@ -123,6 +127,18 @@ pub struct Head {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Checkpoint {
     pub head: Head,
+    pub issued_at: i64,
+    pub expires_at: i64,
+}
+
+/// Independent recovery authority attests a committed request missed the
+/// ordinary witness window. This can recover only the replayed exact successor.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Reconciliation {
+    pub candidate: Head,
+    pub accepted_at: i64,
+    pub evidence_digest: String,
     pub issued_at: i64,
     pub expires_at: i64,
 }
@@ -183,6 +199,11 @@ pub enum Operation {
         kind: Kind,
         plan: Plan,
         operation_digest: String,
+    },
+    Quiesce {
+        target: String,
+        permit_id: String,
+        proof: Drain,
     },
     Finish {
         target: String,
@@ -246,6 +267,7 @@ pub struct Permit {
     pub plan: Plan,
     pub operation_digest: String,
     pub expires_at: i64,
+    pub predecessor: Option<DrainReceipt>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -340,6 +362,7 @@ impl std::ops::Deref for Reply {
 
 pub struct Fence {
     db: Connection,
+    clock: Connection,
     policy: Policy,
 }
 
@@ -351,7 +374,8 @@ impl Fence {
     pub fn create(path: &Path, policy: Policy) -> Result<Self> {
         policy.validate(path)?;
         let db = store::create(path, &policy)?;
-        Ok(Self { db, policy })
+        let clock = store::clock(path, &policy, true)?;
+        Ok(Self { db, clock, policy })
     }
 
     /// Reopen the journal, preserving reservations even after their deadline.
@@ -361,18 +385,21 @@ impl Fence {
     pub fn open(path: &Path, policy: Policy) -> Result<Self> {
         policy.validate(path)?;
         let db = store::open(path, &policy)?;
-        Ok(Self { db, policy })
+        let clock = store::clock(path, &policy, false)?;
+        Ok(Self { db, clock, policy })
     }
 
     /// Open a query-only connection for admission checks.
-    /// This handle cannot execute operator commands.
+    /// This handle cannot execute operator commands. It must be able to
+    /// advance the dedicated clock database even when rejecting an admission.
     ///
     /// # Errors
     /// Rejects absent, damaged, changed-policy and incompatible journals.
     pub fn open_read_only(path: &Path, policy: Policy) -> Result<Self> {
         policy.validate(path)?;
         let db = store::open_read_only(path, &policy)?;
-        Ok(Self { db, policy })
+        let clock = store::clock(path, &policy, false)?;
+        Ok(Self { db, clock, policy })
     }
 
     /// Apply an authenticated transition or inspect state after acquiring the lock.
@@ -441,6 +468,12 @@ impl Fence {
                 ticket.kind == kind
                     && ticket.id == permit_id
                     && ticket.expires_at > now
+                    && (ticket.kind != Kind::Activation
+                        || target.active.is_none()
+                        || ticket
+                            .predecessor
+                            .as_ref()
+                            .is_some_and(|proof| proof.expires_at > now))
                     && ticket.plan.generation == generation
                     && ticket.plan.plan_digest == plan_digest
                     && ticket.operation_digest == operation_digest,

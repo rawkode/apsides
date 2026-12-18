@@ -5,7 +5,7 @@ use super::{
     CHECKPOINT_PURPOSE, Checkpoint, Command, Error, Fence, Head, Policy, Reply, Request, Result,
     Signed, State, journal::timely, require,
 };
-use crate::decode;
+use crate::{decode, sha256};
 use compiler_core::digest;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,11 @@ const UNWITNESSED: Error = Error::Invalid("profile checkpoint unavailable, stale
 const SCHEMA: &str = "CREATE TABLE profile_v1 (
   id INTEGER PRIMARY KEY CHECK(id=1),
   state TEXT NOT NULL CHECK(length(CAST(state AS BLOB)) BETWEEN 1 AND 1048576)
+) STRICT";
+const CLOCK_SCHEMA: &str = "CREATE TABLE clock_v1 (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  policy TEXT NOT NULL,
+  watermark INTEGER NOT NULL CHECK(watermark>=0)
 ) STRICT";
 
 pub(super) fn now() -> i64 {
@@ -148,6 +153,42 @@ impl Witness {
         accepted_at: i64,
         now: i64,
     ) -> Result<Self> {
+        timely(request.payload.issued_at, request.payload.expires_at, now)?;
+        self.replay(policy, request, candidate, accepted_at, now)
+    }
+
+    /// Recover a physically committed but still unwitnessed successor after
+    /// the original signing window. No external work is authorized here.
+    ///
+    /// # Errors
+    /// Requires an independent, current recovery attestation for this exact
+    /// committed head and a valid original command at its recorded acceptance.
+    pub fn reconcile(
+        &self,
+        policy: &Policy,
+        request: &Signed<Request>,
+        certificate: &Signed<super::Reconciliation>,
+        now: i64,
+    ) -> Result<Self> {
+        let proof = certificate.verify(super::RECONCILIATION_PURPOSE, &policy.recovery_key)?;
+        timely(proof.issued_at, proof.expires_at, now)?;
+        require(
+            request.payload.expires_at <= proof.issued_at
+                && proof.accepted_at <= proof.issued_at
+                && sha256(&proof.evidence_digest),
+            "invalid delayed witness reconciliation",
+        )?;
+        self.replay(policy, request, &proof.candidate, proof.accepted_at, now)
+    }
+
+    fn replay(
+        &self,
+        policy: &Policy,
+        request: &Signed<Request>,
+        candidate: &Head,
+        accepted_at: i64,
+        now: i64,
+    ) -> Result<Self> {
         let mut next = self.0.clone();
         require(
             next.head.policy_digest == digest(policy)?
@@ -156,7 +197,6 @@ impl Witness {
                 && accepted_at <= now,
             "invalid witness state or transaction time",
         )?;
-        timely(request.payload.issued_at, request.payload.expires_at, now)?;
         next.advance(policy, request, accepted_at)?;
         require(
             next.head == *candidate,
@@ -203,6 +243,53 @@ fn connect(path: &Path, create: bool) -> Result<Connection> {
         "profile journal durability unavailable",
     )?;
     Ok(db)
+}
+
+pub(super) fn clock(path: &Path, policy: &Policy, create: bool) -> Result<Connection> {
+    let mut db = connect(&path.with_added_extension("clock"), create)?;
+    if create {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| STORAGE)?;
+        tx.execute_batch(CLOCK_SCHEMA).map_err(|_| STORAGE)?;
+        tx.execute("INSERT INTO clock_v1 VALUES (1,?1,0)", [digest(policy)?])
+            .map_err(|_| STORAGE)?;
+        tx.commit().map_err(|_| STORAGE)?;
+    }
+    watermark(&db, &digest(policy)?)?;
+    Ok(db)
+}
+
+fn watermark(db: &Connection, policy_digest: &str) -> Result<i64> {
+    let schema: String = db
+        .query_one("SELECT sql FROM sqlite_schema", [], |r| r.get(0))
+        .map_err(|_| STORAGE)?;
+    require(schema == CLOCK_SCHEMA, "unsupported profile clock schema")?;
+    db.query_one(
+        "SELECT watermark FROM clock_v1 WHERE id=1 AND policy=?1",
+        [policy_digest],
+        |r| r.get(0),
+    )
+    .map_err(|_| STORAGE)
+}
+
+// Complete the clock update independently of any rejected authorization.
+// The admission process does not need mutation rights to the profile journal.
+fn tick(db: &mut Connection, policy_digest: &str, clock: impl FnOnce() -> i64) -> Result<i64> {
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| STORAGE)?;
+    let floor = watermark(&tx, policy_digest)?;
+    let time = clock();
+    require(time > 0 && time >= floor, "profile clock regressed")?;
+    if time > floor {
+        let count = tx
+            .execute("UPDATE clock_v1 SET watermark=?1 WHERE id=1", [time])
+            .map_err(|_| STORAGE)?;
+        require(count == 1, "missing profile clock")?;
+    }
+    tx.commit().map_err(|_| STORAGE)?;
+    Ok(time)
 }
 
 pub(super) fn create(path: &Path, policy: &Policy) -> Result<Connection> {
@@ -279,7 +366,7 @@ pub(super) fn execute(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| STORAGE)?;
     let mut record = load(&tx, policy)?;
-    let time = clock();
+    let time = tick(&mut fence.clock, &record.head.policy_digest, clock)?;
     require(time > 0 && time >= record.clock, "profile clock regressed")?;
     let changed = record.apply(policy, command, time);
     if changed.is_err() {
@@ -312,7 +399,7 @@ pub(super) fn read(
     let policy = &fence.policy;
     let tx = fence.db.transaction().map_err(|_| STORAGE)?;
     let record = load(&tx, policy)?;
-    let time = now();
+    let time = tick(&mut fence.clock, &record.head.policy_digest, now)?;
     require(time > 0 && time >= record.clock, "profile clock regressed")?;
     record.anchored(policy, time)?;
     check(&record.state, policy, time)?;
