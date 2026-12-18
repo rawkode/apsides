@@ -26,6 +26,10 @@ class Record:
     data: dict
     result: dict
 
+    @property
+    def pin(self):
+        return self.key, self.source, self.output
+
 
 class Lab:
     def __init__(self, api, ir):
@@ -68,6 +72,8 @@ class Lab:
         data = {**CASES[key]["input"], **overrides}
         if "sequence" in data and self.now > START:
             data.update(observedAt=str(self.now - 10), asOf=str(self.now), expiresAt=str(self.now + 290))
+            if key == "canary":
+                data["observedAt"] = str(self.now)
         if "sequence" in data and "data" in item.desired:
             data["sequence"] = str(int(item.desired["data"]["sequence"]) + 1)
             if "occurrenceId" in data:
@@ -154,8 +160,8 @@ def main(ir_path, manifest):
         owners.initialize()
         lab.fixtures()
         report = {"version": api.request("/version")["gitVersion"], "fixtures": len(CASES),
-                  "config": lab.configure(), "blueGreen": owners.blue_green(), "canary": owners.canary()}
-        report.update(capacity=capacity(owners), release=release(owners))
+                  "config": lab.configure(), "blueGreen": owners.blue_green(), "capacity": capacity(owners),
+                  "canary": owners.canary(), "release": release(owners)}
         report["conflicts"] = races(lab.outputs["workflow"])
         report["invocations"] = lab.calls
     print(json.dumps(report), file=sys.stderr)

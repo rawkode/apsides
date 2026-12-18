@@ -63,15 +63,28 @@ identities without consulting a kubeconfig.
   resourceVersion unchanged.
 - [Routing](effects.py) switches a Service selector to green and back to blue.
   Withdrawing reader RBAC after preview blocks cutover. An unavailable blue
-  reference blocks rollback. A separate HTTPRoute exercises weighted backends,
-  refuses a stale generation acknowledgement and aborts to stable even if the
-  candidate becomes unhealthy. The status-subresource writer supplies test
-  acknowledgements. No traffic percentage, DNS behavior or TLS outcome follows
-  from a stored specification.
+  reference blocks rollback and recovery requires a fresh smoke test.
+- The canary monitor records the HTTPRoute UID, generation, acknowledged
+  resourceVersion, Service and Deployment revisions alongside each input and
+  output pair. The synthetic clock starts each dwell on confirmed
+  `Accepted` and `ResolvedRefs` status. An advance proposed before the
+  25 percent acknowledgement stays invalid after acknowledgement. At every
+  weight the test denies a 299-second sample and a false 300-second claim,
+  even if retried later. Only a new 300-second observation allows progression
+  or completion. At 5, 25, 50 and 100 percent a latency regression allows
+  immediate abort to verified blue. If blue is unavailable the route stays
+  unchanged and recovery requires fresh analysis. Separate named HTTPRoutes
+  exercise the intermediate abort branches. The monitor, clock and traffic
+  samples are fixtures. No traffic, DNS or TLS behavior is measured.
 - [Delivery](delivery.py) holds pre-production on revoked provenance, stale US
-  staging health or evidence expiring after dry run. Fresh inputs require a
-  new approval. Production waits for current pre-production status and an
-  independent grant. Neither delivery role can alter staging or peer evidence.
+  staging health or evidence expiring after dry run. The fixture approver
+  verifies each predecessor's readiness, UID, generation and resourceVersion
+  before issuing a grant on a later clock tick. The grant binds the exact
+  input and output versions for the request, metrics and provenance.
+  Changing pre-production status during dry run, refreshing metrics or
+  revoking and restoring provenance independently invalidates production
+  approval, even with an unchanged request. Neither delivery role can alter
+  staging or peer evidence.
   A high-burn observation and incident create a freeze. Only a separate
   rollback grant permits returning to the reviewed stable image at a new
   generation. A fixed-size test Deployment scales from two replicas to five.
@@ -84,7 +97,7 @@ identities without consulting a kubeconfig.
 
 ## Local result and recovery
 
-The API run completed 47 watchdog invocations. All twelve initial results and
+The API run completed 68 watchdog invocations. All twelve initial results and
 their replays matched. It recorded three configuration checkpoints, one
 effective change after initialization, two selector changes and route weights
 of 5, 25, 50, 100 and 0 percent. The pre-production fixture changed once.
