@@ -511,8 +511,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tempfile",
  "test-cluster",
+ "test-sigstore",
  "tokio",
  "tokio-rustls",
  "url",
@@ -2680,6 +2682,8 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "inventory 0.1.0",
  "k8s-openapi",
  "kube",
@@ -2693,6 +2697,7 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tokio-rustls",
  "tower",
 ]
 

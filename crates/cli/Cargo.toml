@@ -38,6 +38,8 @@ sha2 = "0.10"
 clap = { version = "4.6.6", features = ["derive"] }
 
 [dev-dependencies]
+test-sigstore = { path = "../test-sigstore" }
+tar = "0.4"
 ring = "0.17"
 base64 = "0.22"
 rcgen = "=0.14.8"
