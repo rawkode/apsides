@@ -255,7 +255,18 @@ impl Authority {
             expires_at: grant.expires_at,
         };
         result.recheck().await?;
+        result.check_access().await?;
         Ok(result)
+    }
+
+    async fn check_access(&self) -> Result<()> {
+        timeout_at(
+            self.deadline,
+            super::access::preflight(&self.bootstrap, None),
+        )
+        .await
+        .map_err(|_| "expired during fleet permission review")??;
+        self.recheck().await
     }
 
     pub(crate) fn verify_candidate(
@@ -333,7 +344,7 @@ impl Authority {
             registry,
             &digest(&platform.load_policy(domain).await?.value)?,
         )?;
-        self.recheck().await
+        self.check_access().await
     }
 
     /// Every iteration of the protected transition must still be authorized.

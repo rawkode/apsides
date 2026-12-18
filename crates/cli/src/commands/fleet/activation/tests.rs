@@ -223,6 +223,20 @@ async fn authorized() -> Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires the over-granted identity in examples/fleet/drill/activation.py"]
+async fn overgrant() -> Result<()> {
+    let lab = Lab::read()?;
+    let provider = Provider::deployment(lab.credential.clone(), "1").await?;
+    let reservation = Reservation::load(lab.context(&provider)?)?;
+    refused(
+        Authority::authenticate(reservation).await,
+        "unexpected additive fleet permission",
+    )?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires the changed local source in examples/fleet/drill/activation.py"]
 async fn changed_source() -> Result<()> {
     let lab = Lab::read()?;

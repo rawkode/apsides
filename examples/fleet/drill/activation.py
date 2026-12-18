@@ -14,6 +14,7 @@ from demo import ROOT
 
 sys.path.insert(0, str(ROOT / "examples" / "fleet" / "exchange"))
 from test_live import control_plane, executable
+from access_probe import overgrant
 
 PROFILE = "apsides-environment"
 CLUSTER = "qa-01"
@@ -159,6 +160,9 @@ def exercise(binary, aps, api, output):
         pending = drill.approve_signed(predecessor, load(compiled / "pins.json"))
         invocation = prepare_descriptor(api, drill, pending)
         data = {"descriptor": invocation, "predecessor": predecessor}
+        api.identities["probe"] = token(api)
+        with overgrant(api, "probe", "kube-system", "list", "secrets", subject=SUBJECT):
+            probe(binary, "overgrant", {**data, "credential": token(api)})
         probe(binary, "authorized", {**data, "credential": token(api)})
         # Keep the still-valid projection but change the canonical observation.
         source = api.request(SOURCE)
@@ -170,7 +174,7 @@ def exercise(binary, aps, api, output):
         drill.freeze("qa")
         probe(binary, "frozen", {**data, "credential": ""})
         return {"kubernetes": api.request("/version")["gitVersion"],
-                "target": "qa", "bootstrap": "verified", "projectionWrite": 403,
+                "target": "qa", "bootstrap": "verified", "overgrant": "denied", "projectionWrite": 403,
                 "release": "test-signed", "issuer": "synthetic", "provider": "loopback TLS",
                 "registry": "simulated predecessor", "sourceDrift": "denied", "freeze": "denied",
                 "workloadDeployed": False, "deliveryAudit": drill.waves.audit()["replayed"]}

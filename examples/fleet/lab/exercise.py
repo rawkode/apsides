@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 
+from access_probe import overgrant
 from control_plane import control_plane
 
 HERE = Path(__file__).resolve().parents[1]
@@ -110,7 +111,7 @@ def checks(aps, server, peer, folder, registry, target):
     reader, publisher, telemetry, verifier = USERS
     source = cm_url(CONTROL)
     projection = cm_url(ns)
-    # Additive RBAC cannot grant the reader a fleet-wide discovery path.
+    # The baseline role grants no fleet-wide discovery path.
     for path in [NS.rstrip("/"), "/api/v1/nodes", NS + CONTROL + "/configmaps",
                  NS + CONTROL + "/secrets", projection]:
         server.request(path, user=reader, expect=(403,))
@@ -141,6 +142,12 @@ def checks(aps, server, peer, folder, registry, target):
     write(folder / "substituted.json", wrong)
     cli(aps, server, folder, target, "capture", "reader", "identity", platform=folder / "substituted.json")
     cli(aps, server, folder, target, "verify", "verifier", "uninitialized")
+    for grant in ((CONTROL, "get", "secrets", "apsides-probe"),
+                  (CONTROL, "create", "rolebindings"),
+                  (CONTROL, "create", "serviceaccounts/token", "profile-publisher"),
+                  ("kube-system", "create", "pods")):
+        with overgrant(server, reader, *grant):
+            cli(aps, server, folder, target, "capture", "reader", "unexpected additive fleet permission")
     capture = cli(aps, server, folder, target, "capture", "reader")
     write(folder / "snapshots" / (target + ".json"), capture)
     first = cli(aps, server, folder, target, "project", "publisher")
@@ -176,7 +183,7 @@ def checks(aps, server, peer, folder, registry, target):
     write(folder / "snapshots" / (target + ".json"), cli(aps, server, folder, target, "capture", "reader"))
     return {"cluster": target, "version": server.request("/version")["gitVersion"],
             "profileDigest": after["profileDigest"], "observation": 3,
-            "wrongCredential": "rejected", "spoof": "rejected", "staleVersion": "conflict",
+            "overgrantsRejected": 4, "wrongCredential": "rejected", "spoof": "rejected", "staleVersion": "conflict",
             "projectionLag": "held", "replacement": "rejected"}
 
 

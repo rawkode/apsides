@@ -1,4 +1,5 @@
 //! Separate trusted discovery from unprivileged source compilation.
+mod access;
 pub(crate) mod activation;
 mod admission;
 mod compile;

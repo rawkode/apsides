@@ -68,6 +68,14 @@ Use one of `capture`, `verify`, `deploy`, `retire` or `publish`. Assign and inde
 ["apsides.dev/provider-exchange/v1", actor, scope, audience, nonce, issuedAt, expiresAt]
 ```
 
+## Effective permission checks
+
+`aps fleet capture` and the protected deployment path use Kubernetes `SelfSubjectAccessReview` after authenticating and pinning the responding cluster. The bearer needs permission to create these non-persistent reviews, normally provided by `system:basic-user`. A positive grant on a forbidden probe, an unavailable API, malformed answer, evaluation error or timeout holds the operation. Capture rereads the profile before signing. Deployment repeats its checks at the registry precondition and enforces the credential deadline.
+
+The [probe list](../cli/src/commands/fleet/access.rs) covers selected privilege escalation, impersonation, token, pod and secret permissions in `kube-system`. The capture identity also faces node and profile namespace checks. A deployment identity has distinct namespaced responsibilities. Run the [API lab](../../examples/fleet/lab/exercise.py) and [bootstrap drill](../../examples/fleet/drill/activation.py) to inject and revoke individual grants on disposable servers.
+
+The probes sample named resources, verbs and namespaces at one instant. They cannot enumerate every possible grant, catch arbitrary name-specific rules or prevent a later binding change. Review effective groups, inherited roles, aggregation and all tenant bindings at onboarding and on change. Independently enforce platform admission and short-lived narrowly scoped credentials. Probes never attempt the prohibited actions.
+
 ## Evidence boundary
 
 Run `cargo test --offline -p fleet --test identity` with OpenSSL 3 on PATH. The tests generate ephemeral RSA keys in memory, sign and verify real RS256 tokens and exercise a synthetic in-process provider. They cover wrong claims under the same subject, invalid keys or algorithms, token substitution, expiry, nonce replay, altered scope, duplicate fields and redacted diagnostics. No production issuer, TLS, permission or cluster claim follows from these tests. Live qualification must also test rotation, replay after provider restart, bad CA and hostname, redirects, cross-environment denial, actual short-lived RBAC and expiry before use.
