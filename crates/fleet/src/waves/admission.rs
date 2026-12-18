@@ -1,0 +1,319 @@
+//! One pure transition function is shared by the live journal and trace tests.
+use super::{
+    Approval, Book, Command, DRAIN, Drain, Error, HEALTH, Health, PRODUCTION, Policy, Progress,
+    RECEIPT, REVIEW, Receipt, Resolved, Result, Review, Signed, Stage, Ticket, digest, label,
+    require, sha256, timely,
+};
+
+impl Book {
+    pub(super) fn current(&self, now: i64) -> Result<&Review> {
+        let r = &self
+            .review
+            .as_ref()
+            .ok_or(Error::Invalid("missing approved review"))?
+            .payload;
+        require(r.issued_at <= now && now < r.expires_at, "review expired")?;
+        Ok(r)
+    }
+
+    fn apply_review(&mut self, policy: &Policy, signed: &Signed<Review>, now: i64) -> Result<()> {
+        let r = signed.verify(REVIEW, &policy.review_key)?;
+        let prior = self.review.as_ref().map_or(0, |s| s.payload.revision);
+        require(
+            r.revision == prior.saturating_add(1)
+                && timely(r.issued_at, now, 3600)
+                && now < r.expires_at
+                && r.expires_at <= r.issued_at.saturating_add(86_400)
+                && r.retain_until >= r.expires_at.saturating_add(policy.rollback_window_seconds),
+            "stale, skipped or expired review or insufficient rollback retention",
+        )?;
+        r.verify_graph(policy)?;
+        // Membership changes require explicit retirement in the independent
+        // namespace lifecycle journal. Never discard outstanding reservations.
+        if let Some(old) = &self.review {
+            let a = &old.payload;
+            require(
+                a.releases.keys().eq(r.releases.keys()),
+                "membership change needs new enrollment",
+            )?;
+            for (id, previous) in &a.releases {
+                let item = r
+                    .releases
+                    .get(id)
+                    .ok_or(Error::Invalid("missing release"))?;
+                let last = self
+                    .progress
+                    .get(id)
+                    .ok_or(Error::Invalid("missing target progress"))?;
+                let current = last
+                    .committed
+                    .as_ref()
+                    .map(|c| &c.generation)
+                    .or(previous.expected_generation.as_ref());
+                require(
+                    item.registry_uid == previous.registry_uid
+                        && item.expected_generation.as_ref() == current
+                        && item.sequence >= previous.sequence
+                        && (last.committed.is_none() && last.pending.is_none()
+                            || item.sequence > previous.sequence),
+                    "registry, prior generation or new activation sequence mismatch",
+                )?;
+            }
+        }
+        for id in r.releases.keys() {
+            let status = self.progress.entry(id.clone()).or_default();
+            status.committed = None;
+            status.approval = None;
+            status.health = None;
+        }
+        self.review = Some(signed.clone());
+        Ok(())
+    }
+
+    fn predecessors(&self, entry: &Resolved, policy: &Policy, now: i64) -> Result<()> {
+        for id in &entry.requires {
+            let peer = self
+                .progress
+                .get(id)
+                .ok_or(Error::Invalid("missing predecessor"))?;
+            let h = peer
+                .health
+                .as_ref()
+                .ok_or(Error::Invalid("no predecessor health"))?;
+            let current = self.current(now)?.resolution.checked_target(id)?;
+            let active = peer
+                .committed
+                .as_ref()
+                .ok_or(Error::Invalid("predecessor not committed"))?;
+            require(
+                h.healthy
+                    && h.subject == active.ticket.subject
+                    && h.observed_at >= active.observed_at
+                    && timely(h.observed_at, now, policy.health_ttl_seconds)
+                    && h.expires_at > now
+                    && h.tls_valid_until > now
+                    && h.hostname == current.route.hostname
+                    && h.observed_generation == active.generation
+                    && h.observed_candidate == entry.candidate_digest
+                    && h.observed_input == current.input_digest
+                    && h.observed_profile == current.input.profile.profile_digest,
+                "predecessor evidence stale, unhealthy or for another target configuration",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn approve(&mut self, policy: &Policy, signed: &Signed<Approval>, now: i64) -> Result<()> {
+        let a = signed.verify(PRODUCTION, &policy.production_key)?;
+        let review = self.current(now)?;
+        let target = &a.subject.target;
+        let entry = review.resolution.checked_target(target)?;
+        require(
+            entry.stage == Stage::Production
+                && a.subject == review.subject(target)?
+                && a.issued_at >= review.issued_at
+                && timely(a.issued_at, now, 300)
+                && a.expires_at > now
+                && a.expires_at <= a.issued_at.saturating_add(3600)
+                && a.expires_at <= review.expires_at,
+            "invalid production authorization",
+        )?;
+        self.predecessors(entry, policy, now)?;
+        require(
+            entry.requires.iter().all(|id| {
+                self.progress
+                    .get(id)
+                    .and_then(|p| p.health.as_ref())
+                    .is_some_and(|h| h.observed_at <= a.issued_at)
+            }),
+            "production approval predates verification",
+        )?;
+        let status = self.status_mut(target)?;
+        require(
+            status.committed.is_none()
+                && status
+                    .approval
+                    .as_ref()
+                    .is_none_or(|old| old.issued_at < a.issued_at),
+            "duplicate or stale production approval",
+        )?;
+        status.approval = Some(a.clone());
+        Ok(())
+    }
+
+    pub(super) fn gate(&self, policy: &Policy, target: &str, now: i64) -> Result<&Progress> {
+        let review = self.current(now)?;
+        let entry = review.resolution.checked_target(target)?;
+        let status = self
+            .progress
+            .get(target)
+            .ok_or(Error::Invalid("unknown target"))?;
+        require(
+            entry.preview.as_ref().is_none_or(|pr| pr.expires_at > now),
+            "preview expired",
+        )?;
+        require(status.committed.is_none(), "target already committed")?;
+        require(
+            self.progress
+                .values()
+                .filter_map(|p| p.pending.as_ref())
+                .all(|p| p.subject.revision == review.revision),
+            "superseded executor needs independent drain",
+        )?;
+        self.predecessors(entry, policy, now)?;
+        if entry.stage == Stage::Production {
+            require(
+                status.approval.as_ref().is_some_and(|a| {
+                    a.expires_at > now
+                        && a.subject.revision == review.revision
+                        && a.subject.target == target
+                }),
+                "production approval required",
+            )?;
+        }
+        Ok(status)
+    }
+
+    fn status_mut(&mut self, target: &str) -> Result<&mut Progress> {
+        self.progress
+            .get_mut(target)
+            .ok_or(Error::Invalid("target not in reviewed graph"))
+    }
+
+    pub(super) fn available(&self, policy: &Policy) -> bool {
+        self.progress
+            .values()
+            .filter(|p| p.pending.is_some())
+            .count()
+            < policy.max_parallel as usize
+    }
+
+    fn start(
+        &mut self,
+        policy: &Policy,
+        target: &str,
+        executor: &str,
+        now: i64,
+        head: &str,
+    ) -> Result<()> {
+        let status = self.gate(policy, target, now)?;
+        require(
+            status.pending.is_none() && self.available(policy) && label(executor),
+            "already started, invalid actor or parallel budget reached",
+        )?;
+        let ticket = Ticket {
+            subject: self.current(now)?.subject(target)?,
+            executor: executor.into(),
+            issued_at: now,
+            nonce: digest(&(head, target, executor, now))?,
+        };
+        self.status_mut(target)?.pending = Some(ticket);
+        Ok(())
+    }
+
+    fn complete(&mut self, policy: &Policy, signed: &Signed<Receipt>, now: i64) -> Result<()> {
+        let receipt = signed.verify(RECEIPT, &policy.observer_key)?;
+        let key = &receipt.ticket.subject.target;
+        let status = self.gate(policy, key, now)?;
+        require(
+            status.pending.as_ref() == Some(&receipt.ticket)
+                && receipt.observed_at >= receipt.ticket.issued_at
+                && timely(receipt.observed_at, now, policy.health_ttl_seconds)
+                && receipt.generation == receipt.ticket.subject.release.generation
+                && receipt.artifact_digest == receipt.ticket.subject.release.release_digest
+                && sha256(&receipt.evidence_digest)
+                && !receipt.registry_revision.is_empty()
+                && receipt.registry_revision.len() <= 256,
+            "completion differs from reserved transition",
+        )?;
+        let state = self.status_mut(key)?;
+        state.pending = None;
+        state.committed = Some(receipt.clone());
+        Ok(())
+    }
+
+    fn observe(&mut self, policy: &Policy, signed: &Signed<Health>, now: i64) -> Result<()> {
+        let sample = signed.verify(HEALTH, &policy.observer_key)?;
+        let state = self.status_mut(&sample.subject.target)?;
+        let done = state
+            .committed
+            .as_ref()
+            .ok_or(Error::Invalid("health before activation"))?;
+        require(
+            sample.subject == done.ticket.subject
+                && sample.sequence > 0
+                && sample.observed_at >= done.observed_at
+                && timely(sample.observed_at, now, policy.health_ttl_seconds)
+                && sample.expires_at > now
+                && sample.expires_at
+                    <= sample.observed_at.saturating_add(policy.health_ttl_seconds)
+                && sha256(&sample.evidence_digest)
+                && super::uid(&sample.service_uid)
+                && state.health.as_ref().is_none_or(|h| {
+                    sample.sequence > h.sequence && sample.observed_at >= h.observed_at
+                }),
+            "stale, repeated or unrelated observation",
+        )?;
+        // Even a failed probe is a newer observation. It must displace
+        // previous green evidence instead of leaving a stale gate open.
+        state.health = Some(sample.clone());
+        Ok(())
+    }
+
+    fn abandon(&mut self, policy: &Policy, signed: &Signed<Drain>, now: i64) -> Result<()> {
+        let drain = signed.verify(DRAIN, &policy.recovery_key)?;
+        let state = self.status_mut(&drain.ticket.subject.target)?;
+        require(
+            state.pending.as_ref() == Some(&drain.ticket)
+                && drain.stopped
+                && drain.no_pending_writes
+                && drain.observed_at >= drain.ticket.issued_at
+                && timely(drain.observed_at, now, 60)
+                && sha256(&drain.evidence_digest)
+                && drain.observed_generation == drain.ticket.subject.release.expected_generation,
+            "need independent writer drain and unchanged registry generation",
+        )?;
+        state.pending = None;
+        Ok(())
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        policy: &Policy,
+        command: &Command,
+        now: i64,
+        head: &str,
+    ) -> Result<()> {
+        require(now >= self.clock, "delivery clock regressed")?;
+        match command {
+            Command::Status | Command::Preview { .. } => return Ok(()),
+            Command::Review { review } => self.apply_review(policy, review, now)?,
+            Command::Approve { approval } => self.approve(policy, approval, now)?,
+            Command::Start {
+                target,
+                executor,
+                revision,
+            } => {
+                require(
+                    self.current(now)?.revision == *revision,
+                    "superseded delivery start",
+                )?;
+                self.start(policy, target, executor, now, head)?;
+            }
+            Command::Complete { receipt } => self.complete(policy, receipt, now)?,
+            Command::Observe { health } => self.observe(policy, health, now)?,
+            Command::Abandon { drain } => self.abandon(policy, drain, now)?,
+        }
+        self.clock = now;
+        Ok(())
+    }
+
+    pub(super) fn authorized(&self, policy: &Policy, ticket: &Ticket, now: i64) -> Result<&Review> {
+        let status = self.gate(policy, &ticket.subject.target, now)?;
+        require(
+            now >= self.clock && status.pending.as_ref() == Some(ticket),
+            "missing or superseded reservation",
+        )?;
+        self.current(now)
+    }
+}

@@ -8,9 +8,10 @@ publish = false
 
 [features]
 default = ["coordinator"]
-coordinator = ["dep:rusqlite"]
+coordinator = ["dep:rusqlite", "dep:deploy"]
 
 [dependencies]
+deploy = { path = "../deploy", optional = true }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled"], optional = true }
 base64 = "0.22"
 compiler-core = { path = "../compiler-core" }

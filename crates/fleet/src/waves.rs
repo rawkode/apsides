@@ -1,0 +1,351 @@
+//! Same-candidate promotion and recovery for an authenticated release graph.
+//!
+//! All four decisions (review, production, read-back and recovery) have
+//! independent trust roots. A controller commit does not establish health.
+mod admission;
+mod storage;
+
+use crate::{
+    Error, Result,
+    catalog::{Resolution, Resolved, Stage},
+    label, require, sha256,
+    signature::{Signed, public_key},
+    uid,
+};
+use compiler_core::digest;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+pub use storage::Journal;
+
+pub const REVIEW: &str = "apsides.dev/delivery-review/v1";
+pub const PRODUCTION: &str = "apsides.dev/production-approval/v1";
+pub const HEALTH: &str = "apsides.dev/target-health/v1";
+pub const RECEIPT: &str = "apsides.dev/activation-receipt/v1";
+pub const DRAIN: &str = "apsides.dev/delivery-drain/v1";
+pub const CHECKPOINT: &str = "apsides.dev/delivery-checkpoint/v1";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Policy {
+    pub fleet_id: String,
+    pub repository: String,
+    pub application: String,
+    pub review_key: String,
+    pub production_key: String,
+    pub observer_key: String,
+    pub recovery_key: String,
+    pub checkpoint_key: String,
+    pub checkpoint_path: PathBuf,
+    pub max_parallel: u32,
+    pub health_ttl_seconds: i64,
+    pub rollback_window_seconds: i64,
+}
+
+impl Policy {
+    fn validate(&self) -> Result<()> {
+        let mut unique = BTreeSet::new();
+        for key in [
+            &self.review_key,
+            &self.production_key,
+            &self.observer_key,
+            &self.recovery_key,
+            &self.checkpoint_key,
+        ] {
+            require(
+                unique.insert(public_key(key)?),
+                "delivery authorities must be independent",
+            )?;
+        }
+        require(
+            label(&self.fleet_id)
+                && label(&self.application)
+                && self
+                    .repository
+                    .split_once('/')
+                    .is_some_and(|(o, n)| label(o) && !n.is_empty() && !n.contains('/'))
+                && self.checkpoint_path.is_absolute()
+                && (1..=32).contains(&self.max_parallel)
+                && (1..=300).contains(&self.health_ttl_seconds)
+                && (3600..=31_536_000).contains(&self.rollback_window_seconds),
+            "invalid delivery policy",
+        )
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Release {
+    pub release_digest: String,
+    pub ir_digest: String,
+    pub surface_digest: String,
+    pub policy_digest: String,
+    pub trust_policy_digest: String,
+    pub registry_uid: String,
+    pub sequence: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_generation: Option<String>,
+    pub generation: String,
+    pub transition: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Review {
+    pub fleet_id: String,
+    pub revision: u64,
+    pub issued_at: i64,
+    pub expires_at: i64,
+    pub retain_until: i64,
+    pub resolution: Resolution,
+    pub releases: BTreeMap<String, Release>,
+}
+
+/// Commitments include target membership, every source, approval generation,
+/// cluster identity, exact IR, permission surface and release manifest.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Subject {
+    pub revision: u64,
+    pub review_digest: String,
+    pub target: String,
+    pub candidate_digest: String,
+    pub input_digest: String,
+    pub release: Release,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Approval {
+    pub subject: Subject,
+    pub issued_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Ticket {
+    pub subject: Subject,
+    pub executor: String,
+    pub issued_at: i64,
+    pub nonce: String,
+}
+
+/// Independent read-back required. Neither a lost response nor a success
+/// exit code substitutes for observing the actual registry and artifact.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Receipt {
+    pub ticket: Ticket,
+    pub observed_at: i64,
+    pub generation: String,
+    pub artifact_digest: String,
+    pub registry_revision: String,
+    pub evidence_digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Health {
+    pub subject: Subject,
+    pub sequence: u64,
+    pub observed_at: i64,
+    pub expires_at: i64,
+    pub hostname: String,
+    pub service_uid: String,
+    pub tls_valid_until: i64,
+    pub observed_candidate: String,
+    pub observed_input: String,
+    pub observed_generation: String,
+    pub observed_profile: String,
+    pub healthy: bool,
+    pub evidence_digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Drain {
+    pub ticket: Ticket,
+    pub observed_at: i64,
+    pub stopped: bool,
+    pub no_pending_writes: bool,
+    pub evidence_digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Head {
+    pub fleet_id: String,
+    pub sequence: u64,
+    pub checksum: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Checkpoint {
+    pub head: Head,
+    pub issued_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "command", rename_all = "kebab-case")]
+pub enum Command {
+    Status,
+    Review {
+        review: Box<Signed<Review>>,
+    },
+    Preview {
+        target: String,
+    },
+    Approve {
+        approval: Box<Signed<Approval>>,
+    },
+    Start {
+        target: String,
+        executor: String,
+        revision: u64,
+    },
+    Complete {
+        receipt: Box<Signed<Receipt>>,
+    },
+    Observe {
+        health: Box<Signed<Health>>,
+    },
+    Abandon {
+        drain: Box<Signed<Drain>>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Progress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Ticket>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed: Option<Receipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<Health>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reply {
+    pub head: Head,
+    pub anchored: bool,
+    pub revision: u64,
+    pub progress: BTreeMap<String, Progress>,
+    pub eligible: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_subject: Option<Subject>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Book {
+    clock: i64,
+    review: Option<Signed<Review>>,
+    progress: BTreeMap<String, Progress>,
+}
+
+const fn timely(observed: i64, now: i64, ttl: i64) -> bool {
+    observed > 0 && observed <= now && now.saturating_sub(observed) < ttl
+}
+
+impl Review {
+    /// Construct the exact payload for an external approval service.
+    ///
+    /// # Errors
+    /// Fails on missing targets or inconsistent reviewed inputs.
+    pub fn subject(&self, target: &str) -> Result<Subject> {
+        let entry = self.resolution.checked_target(target)?;
+        let release = self
+            .releases
+            .get(target)
+            .ok_or(Error::Invalid("missing target release"))?;
+        Ok(Subject {
+            revision: self.revision,
+            review_digest: digest(self)?,
+            target: target.into(),
+            candidate_digest: entry.candidate_digest.clone(),
+            input_digest: entry.input_digest.clone(),
+            release: release.clone(),
+        })
+    }
+
+    fn verify_graph(&self, policy: &Policy) -> Result<()> {
+        let graph = &self.resolution;
+        require(
+            self.fleet_id == policy.fleet_id
+                && self.revision > 0
+                && graph
+                    .sources
+                    .get("application")
+                    .is_some_and(|s| s.repository == policy.repository)
+                && sha256(&graph.catalog_digest)
+                && sha256(&graph.platform_digest)
+                && sha256(&graph.candidate_digest)
+                && (1..=1024).contains(&graph.targets.len())
+                && graph.targets.keys().eq(self.releases.keys()),
+            "review differs from protected fleet",
+        )?;
+        let mut stages = BTreeSet::new();
+        let mut domains = BTreeSet::new();
+        for (id, release) in &self.releases {
+            let entry = graph.checked_target(id)?;
+            if entry.stage != Stage::Preview {
+                stages.insert(entry.stage);
+            }
+            let predecessors = graph
+                .targets
+                .iter()
+                .filter(|(_, r)| Some(r.stage) == entry.stage.predecessor())
+                .map(|(k, _)| k);
+            require(
+                entry.requires.iter().eq(predecessors)
+                    && entry.input.application == policy.application
+                    && domains.insert((&entry.input.cluster_binding, &entry.input.domain))
+                    && entry.input.profile.namespace == entry.input.namespace
+                    && entry.input.profile.domain == entry.input.domain
+                    && entry.input.profile.cluster_binding == entry.input.cluster_binding,
+                "reviewed graph skips a required target or overlaps domains",
+            )?;
+            release.validate()?;
+        }
+        require(
+            stages.is_empty() || stages.len() == 4,
+            "incomplete promotion path",
+        )
+    }
+}
+
+impl Release {
+    fn validate(&self) -> Result<()> {
+        let names = deploy::allocation_names(&self.registry_uid, self.sequence)
+            .map_err(|_| Error::Invalid("invalid generation reservation"))?;
+        require(
+            [
+                &self.release_digest,
+                &self.ir_digest,
+                &self.surface_digest,
+                &self.policy_digest,
+                &self.trust_policy_digest,
+            ]
+            .iter()
+            .all(|v| sha256(v))
+                && self.generation == names.generation_id
+                && self.transition == names.transition_id
+                && self
+                    .expected_generation
+                    .as_ref()
+                    .is_none_or(|g| label(g) && g != &self.generation),
+            "invalid release, policy, surface or generation identity",
+        )
+    }
+}

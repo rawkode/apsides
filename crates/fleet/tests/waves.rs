@@ -1,0 +1,390 @@
+#![cfg(feature = "coordinator")]
+mod common;
+#[path = "common/matrix.rs"]
+mod matrix;
+
+use common::{NOW, Test, signer};
+use compiler_core::digest;
+use fleet::{
+    signature::Signer,
+    waves::{
+        Approval, CHECKPOINT, Checkpoint, Command, DRAIN, Drain, HEALTH, Head, Health, Journal,
+        PRODUCTION, Policy, RECEIPT, REVIEW, Receipt, Release, Reply, Review, Ticket,
+    },
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn now() -> Test<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .try_into()?)
+}
+
+fn target(n: &str) -> Test<&'static str> {
+    Ok(match n {
+        "1" => "qa",
+        "2" => "stg-eu",
+        "3" => "stg-us",
+        "4" => "pre",
+        "5" => "prod",
+        _ => return Err("unknown target".into()),
+    })
+}
+
+struct Lab {
+    root: PathBuf,
+    db: PathBuf,
+    policy: Policy,
+    review: Review,
+    journal: Option<Journal>,
+    owner: Signer,
+    operator: Signer,
+    probe: Signer,
+    witness: Signer,
+    recovery: Signer,
+    sequence: u64,
+    state: Reply,
+}
+impl Drop for Lab {
+    fn drop(&mut self) {
+        self.journal.take();
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Lab {
+    fn new() -> Test<Self> {
+        let owner = signer()?;
+        let operator = signer()?;
+        let probe = signer()?;
+        let witness = signer()?;
+        let recovery = signer()?;
+        let root = std::env::temp_dir().join(format!(
+            "wave-{}",
+            digest(&witness.public_key())?.replace(':', "-")
+        ));
+        fs::create_dir(&root)?;
+        let db = root.join("journal");
+        let policy = Policy {
+            fleet_id: "primary".into(),
+            repository: "example/shop".into(),
+            application: "shop".into(),
+            review_key: owner.public_key(),
+            production_key: operator.public_key(),
+            observer_key: probe.public_key(),
+            recovery_key: recovery.public_key(),
+            checkpoint_key: witness.public_key(),
+            checkpoint_path: root.join("witness"),
+            max_parallel: 2,
+            health_ttl_seconds: 120,
+            rollback_window_seconds: 3600,
+        };
+        let (mut c, mut p, mut s) = matrix::matrix()?;
+        for id in ["142", "143"] {
+            c.targets.remove(id);
+            p.targets.remove(id);
+        }
+        p.clusters.remove("preview");
+        s.remove("preview");
+        let resolution = c.resolve(&p, &s, NOW)?;
+        let mut releases = BTreeMap::new();
+        for (n, id) in resolution.targets.keys().enumerate() {
+            let registry = format!("00000000-0000-0000-0000-{n:012}");
+            let names = deploy::allocation_names(&registry, 1)?;
+            releases.insert(
+                id.clone(),
+                Release {
+                    release_digest: digest(&("artifact", id))?,
+                    ir_digest: digest(&("ir", id))?,
+                    surface_digest: digest(&("surface", id))?,
+                    policy_digest: digest(&"policy")?,
+                    trust_policy_digest: digest(&"trust")?,
+                    registry_uid: registry,
+                    sequence: 1,
+                    expected_generation: None,
+                    generation: names.generation_id,
+                    transition: names.transition_id,
+                },
+            );
+        }
+        let now = now()?;
+        let review = Review {
+            fleet_id: policy.fleet_id.clone(),
+            revision: 1,
+            issued_at: now,
+            expires_at: now + 3600,
+            retain_until: now + 7200,
+            resolution,
+            releases,
+        };
+        let mut journal = Journal::create(&db, policy.clone())?;
+        let state = journal.execute_live(Command::Status)?;
+        let mut lab = Self {
+            root,
+            db,
+            policy,
+            journal: Some(journal),
+            review,
+            owner,
+            operator,
+            probe,
+            witness,
+            recovery,
+            sequence: 0,
+            state,
+        };
+        lab.anchor(&lab.state.head)?;
+        lab.submit()?;
+        Ok(lab)
+    }
+
+    fn anchor(&self, head: &Head) -> Test {
+        let now = now()?;
+        let record = self.witness.sign(
+            CHECKPOINT,
+            Checkpoint {
+                head: head.clone(),
+                issued_at: now,
+                expires_at: now + 60,
+            },
+        )?;
+        fs::write(&self.policy.checkpoint_path, serde_json::to_vec(&record)?)?;
+        Ok(())
+    }
+
+    fn send(&mut self, cmd: Command) -> Test {
+        self.state = self
+            .journal
+            .as_mut()
+            .ok_or("process offline")?
+            .execute_live(cmd)?;
+        assert!(!self.state.anchored);
+        self.anchor(&self.state.head)
+    }
+
+    fn submit(&mut self) -> Test {
+        self.send(Command::Review {
+            review: Box::new(self.owner.sign(REVIEW, self.review.clone())?),
+        })
+    }
+
+    fn replace(&mut self) -> Test {
+        let r = &mut self.review;
+        r.revision += 1;
+        let image = format!("example.com/shop@sha256:{}", "d".repeat(64));
+        r.resolution.candidate_digest = digest(&(&image, &r.resolution.sources))?;
+        for (id, t) in &mut r.resolution.targets {
+            t.input.image.clone_from(&image);
+            t.input_digest = digest(&t.input)?;
+            t.candidate_digest
+                .clone_from(&r.resolution.candidate_digest);
+            let release = r.releases.get_mut(id).ok_or("release")?;
+            let names = deploy::allocation_names(&release.registry_uid, 2)?;
+            release.expected_generation = self.state.progress[id]
+                .committed
+                .as_ref()
+                .map(|c| c.generation.clone());
+            release.sequence = 2;
+            release.generation = names.generation_id;
+            release.transition = names.transition_id;
+            release.release_digest = digest(&("new artifact", id))?;
+            release.ir_digest = digest(&("new IR", id))?;
+        }
+        self.submit()
+    }
+
+    fn ticket(&self, id: &str) -> Test<Ticket> {
+        Ok(self.state.progress[id]
+            .pending
+            .clone()
+            .ok_or("missing pending ticket")?)
+    }
+
+    fn health(&mut self, id: &str, revision: u64, exact: bool, fresh: bool) -> Test {
+        self.sequence += 1;
+        let subject = self.review.subject(id)?;
+        let target = self.review.resolution.checked_target(id)?;
+        let sample = Health {
+            observed_at: now()?,
+            sequence: self.sequence,
+            expires_at: now()? + 90,
+            hostname: target.route.hostname.clone(),
+            service_uid: format!("service-{id}"),
+            tls_valid_until: if fresh { now()? + 300 } else { now()? },
+            observed_candidate: if revision == subject.revision {
+                subject.candidate_digest.clone()
+            } else {
+                digest(&"old")?
+            },
+            observed_input: if exact {
+                target.input_digest.clone()
+            } else {
+                digest(&"wrong")?
+            },
+            observed_generation: subject.release.generation.clone(),
+            observed_profile: target.input.profile.profile_digest.clone(),
+            healthy: true,
+            evidence_digest: digest(&self.sequence)?,
+            subject,
+        };
+        self.send(Command::Observe {
+            health: Box::new(self.probe.sign(HEALTH, sample)?),
+        })
+    }
+
+    fn step(&mut self, cmd: &str) -> Test {
+        let args: Vec<_> = cmd.split_whitespace().collect();
+        match args.as_slice() {
+            ["start", t, c] => self.send(Command::Start {
+                target: target(t)?.into(),
+                executor: "github-201-1".into(),
+                revision: c.parse()?,
+            }),
+            ["finish", t, c] => {
+                let ticket = self.ticket(target(t)?)?;
+                assert_eq!(ticket.subject.revision, c.parse::<u64>()?);
+                let receipt = Receipt {
+                    observed_at: now()?,
+                    generation: ticket.subject.release.generation.clone(),
+                    artifact_digest: ticket.subject.release.release_digest.clone(),
+                    registry_revision: "rv-1".into(),
+                    evidence_digest: digest(&ticket)?,
+                    ticket,
+                };
+                self.send(Command::Complete {
+                    receipt: Box::new(self.probe.sign(RECEIPT, receipt)?),
+                })
+            }
+            ["health" | "wrongConfig", t, c] => {
+                self.health(target(t)?, c.parse()?, args[0] == "health", true)
+            }
+            ["expire", t] => self.health(target(t)?, self.review.revision, true, false),
+            ["approve", c] => {
+                assert_eq!(self.review.revision, c.parse::<u64>()?);
+                let a = Approval {
+                    subject: self.review.subject("prod")?,
+                    issued_at: now()?,
+                    expires_at: now()? + 120,
+                };
+                self.send(Command::Approve {
+                    approval: Box::new(self.operator.sign(PRODUCTION, a)?),
+                })
+            }
+            ["abandon", t] => {
+                let ticket = self.ticket(target(t)?)?;
+                let proof = Drain {
+                    observed_at: now()?,
+                    stopped: true,
+                    no_pending_writes: true,
+                    observed_generation: ticket.subject.release.expected_generation.clone(),
+                    evidence_digest: digest(&"drain")?,
+                    ticket,
+                };
+                self.send(Command::Abandon {
+                    drain: Box::new(self.recovery.sign(DRAIN, proof)?),
+                })
+            }
+            ["supersede"] => self.replace(),
+            ["crash"] => {
+                self.journal.take();
+                Ok(())
+            }
+            ["recover"] => {
+                let journal = Journal::open(&self.db, self.policy.clone())?;
+                assert_eq!(journal.audit()?, self.state.head);
+                self.journal = Some(journal);
+                Ok(())
+            }
+            _ => Err("unknown vector command".into()),
+        }
+    }
+}
+
+#[test]
+fn replay_quint_waves_against_the_persistent_journal() -> Test {
+    let traces: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(include_str!("../../../verification/traces/waves.json"))?;
+    assert_eq!(traces.len(), 3);
+    for (name, trace) in traces {
+        let mut lab = Lab::new()?;
+        for op in trace {
+            let before = lab.state.head.clone();
+            if let Some(command) = op.strip_prefix('!') {
+                assert!(lab.step(command).is_err(), "{name} accepted {command}");
+                let journal = Journal::open(&lab.db, lab.policy.clone())?;
+                assert_eq!(
+                    journal.audit()?,
+                    before,
+                    "{name} mutated on denial {command}"
+                );
+            } else {
+                lab.step(&op)
+                    .map_err(|e| format!("{name} rejected {op}: {e}"))?;
+            }
+        }
+        assert_eq!(
+            lab.journal.as_ref().ok_or("offline")?.audit()?,
+            lab.state.head
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn approval_integrity_anchor_and_negative_evidence() -> Test {
+    let mut lab = Lab::new()?;
+    let old = lab.state.head.clone();
+    lab.step("start 1 1")?;
+    let ticket = lab.ticket("qa")?;
+    lab.anchor(&old)?;
+    let journal = lab.journal.as_mut().ok_or("journal")?;
+    assert!(journal.authorize_live(&ticket).is_err());
+    assert!(!journal.execute_live(Command::Status)?.anchored);
+    assert!(lab.step("finish 1 1").is_err());
+    lab.anchor(&lab.state.head)?;
+    let journal = lab.journal.as_mut().ok_or("journal")?;
+    let current = journal.authorize_live(&ticket)?;
+    assert_eq!(current, lab.review);
+    let mut bad = ticket.clone();
+    bad.subject.release.ir_digest = digest(&"bad")?;
+    assert!(journal.authorize_live(&bad).is_err());
+    lab.step("finish 1 1")?;
+    lab.step("health 1 1")?;
+    lab.step("start 2 1")?;
+    lab.step("wrongConfig 1 1")?;
+    assert!(lab.step("finish 2 1").is_err());
+    assert!(lab.step("start 3 1").is_err());
+    lab.step("health 1 1")?;
+    lab.step("finish 2 1")?;
+    assert!(lab.step("start 2 1").is_err());
+    Ok(())
+}
+
+#[test]
+fn malformed_graph_or_in_place_rollback_cannot_be_approved() -> Test {
+    let mut lab = Lab::new()?;
+    lab.step("start 1 1")?;
+    lab.step("finish 1 1")?;
+    let original = lab.review.clone();
+    lab.review.revision += 1;
+    assert!(lab.submit().is_err());
+    lab.review
+        .resolution
+        .targets
+        .get_mut("pre")
+        .ok_or("pre")?
+        .requires
+        .pop();
+    assert!(lab.submit().is_err());
+    lab.review = original;
+    lab.replace()?;
+    assert!(lab.step("start 1 1").is_err());
+    lab.step("start 1 2")?;
+    Ok(())
+}

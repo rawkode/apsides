@@ -14,6 +14,8 @@ pub mod profile;
 pub mod projection;
 pub mod signature;
 pub mod target;
+#[cfg(feature = "coordinator")]
+pub mod waves;
 
 use serde::de::DeserializeOwned;
 
