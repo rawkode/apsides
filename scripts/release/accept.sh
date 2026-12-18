@@ -5,6 +5,8 @@ prefix="$RUNNER_TEMP/relocated/aps"
 python3 scripts/release/gate.py verify --dist dist --prefix "$prefix"
 
 rustup toolchain install
+# Includes non-host targets required by offline cargo vendor.
+cargo fetch --locked
 cargo install --locked --version 0.5.9 cargo-cyclonedx
 export PATH="$RUNNER_TEMP:$PATH"
 curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64 -o "$RUNNER_TEMP/kind"

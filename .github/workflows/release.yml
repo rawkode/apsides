@@ -147,7 +147,7 @@ jobs:
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
           python3 -I - <<'PY'
-          import hashlib, json, os, pathlib
+          import hashlib, json, os, pathlib, re
           def require(ok):
               if not ok:
                   raise SystemExit("CLI signing gate rejected candidate")
@@ -166,7 +166,17 @@ jobs:
           require(stage["schemaVersion"] == "apsides.dev/cli-stage/v1")
           require(receipt["schemaVersion"] == "apsides.dev/cli-acceptance/v1")
           require(stage["sha256"] == {s: digest(s) for s in subjects})
-          require(receipt["stage"] == env["STAGE"] and receipt["reports"])
+          require(receipt["stage"] == env["STAGE"])
+          scenarios = {"cnpg-upgrade", "ownership-collision", "uncertain-writer", "phase-interruption",
+                       "cleanup-finalizer", "cleanup-replacement", "handler-output", "runtime-credentials"}
+          require(isinstance(receipt["reports"], dict) and set(receipt["reports"]) == scenarios)
+          require(all(re.fullmatch("[0-9a-f]{64}", value)
+                      for value in [receipt["binary"], *receipt["reports"].values()]))
+          bom = json.loads(pathlib.Path("aps.cdx.json").read_bytes())
+          component = bom["metadata"]["component"]
+          require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.6")
+          require(component["name"] == "aps" and component["version"] == stage["commit"])
+          require(component["hashes"] == [{"alg": "SHA-256", "content": receipt["binary"]}])
           for key, var in [("run","GITHUB_RUN_ID"), ("attempt","GITHUB_RUN_ATTEMPT"),
                            ("workflow","GITHUB_WORKFLOW_REF"), ("commit","GITHUB_SHA")]:
               require(stage[key] == receipt[key] == env[var])

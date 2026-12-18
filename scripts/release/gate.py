@@ -24,9 +24,50 @@ MANIFEST = "manifest.json"
 RECEIPT = "acceptance.json"
 REPO = "rawkode/apsides"
 WORKFLOW = REPO + "/.github/workflows/release.yml@refs/heads/main"
+# Keep these exact IDs in sync with Recorder::check in crates/acceptance/tests/kind.
+# Every scenario also records a successful operator installation in Scenario::prepare.
 SCENARIOS = {
-    "cnpg-upgrade", "ownership-collision", "uncertain-writer", "phase-interruption",
-    "cleanup-finalizer", "cleanup-replacement", "handler-output", "runtime-credentials",
+    "cnpg-upgrade": {
+        "a-initial-commits-under-restricted-ceiling",
+        "b-successor-rejected-before-successor-objects",
+        "c-successor-commits-after-ceiling-widened",
+        "d-old-generation-identity-retired", "e-row-and-volumes-preserved",
+        "f-input-reactions", "g-secret-and-rollout-key-canary-scan",
+    },
+    "ownership-collision": {
+        "owner-preview-mutates-nothing-and-is-reported",
+        "claim-collision-refused-without-state-change",
+    },
+    "uncertain-writer": {"lost-writer-evidence-blocks-activation"},
+    "phase-interruption": {
+        f"interrupted-after-{phase}-resumes-to-commit"
+        for phase in ("planned", "staged", "quiesced", "activated", "cleaning")
+    },
+    "cleanup-finalizer": {
+        "predecessor-committed-with-claimed-backup",
+        "finalizer-pending-then-last-type-cleanup",
+        "unclaimed-backup-preserved-and-no-backup-access",
+    },
+    "cleanup-replacement": {
+        "predecessor-committed-with-claimed-backup",
+        "replacement-uid-refused-with-original-claim-retained",
+        "unclaimed-backup-preserved-and-no-backup-access",
+    },
+    "handler-output": {
+        "1-first-invocation-writes-exactly-its-keys",
+        "1-chained-handler-summarizes-the-committed-output",
+        "2-changed-input-drops-the-key-it-no-longer-writes",
+        "2-chained-handler-follows-the-changed-output",
+        "3-foreign-key-survives-and-is-never-co-owned",
+        "3-chained-handler-reads-the-whole-output",
+        "4-restart-seeds-and-rewrites-nothing",
+    },
+    "runtime-credentials": {
+        "a-writers-carry-policy-image-pull-secrets", "b-projected-token-bound-to-the-proxy-pod",
+        "c-declared-capabilities-gaps-and-denials", "d-subject-access-reviews-match",
+        "e-sensitive-revision-change-observed-and-removed", "f-runtime-binding-unchanged",
+        "g-token-secret-and-rollout-key-canary-scan",
+    },
 }
 
 
@@ -176,10 +217,17 @@ def receipt(results, tested, staged_digest, context):
         path = results / scenario / "report.json"
         report = json.loads(path.read_bytes())
         outcome = report["outcome"]
+        checks = report.get("checks")
+        expected = SCENARIOS[scenario] | {"cnpg-operator-installed"}
         require(report["schemaVersion"] == "apsides.dev/acceptance-report/v1"
                 and outcome["scenario"] == scenario and outcome["passed"] is True
                 and outcome["error"] is None and outcome["clusterDisposition"] == "deleted"
-                and outcome["clusterAbsent"] is True and all(c["passed"] is True for c in report["checks"]),
+                and outcome["clusterAbsent"] is True
+                and isinstance(checks, list) and len(checks) == len(expected)
+                and all(isinstance(c, dict) and isinstance(c.get("check"), str)
+                        and c.get("passed") is True and isinstance(c.get("evidence"), dict)
+                        and c["evidence"] for c in checks)
+                and {c["check"] for c in checks} == expected,
                 "failed or incomplete acceptance: " + scenario)
         reports[scenario] = sha(path)
     return {**context, "schemaVersion": "apsides.dev/cli-acceptance/v1",

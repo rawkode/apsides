@@ -117,11 +117,28 @@ class ReleaseTests(unittest.TestCase):
         for name in gate.SCENARIOS:
             scenario = results / name
             scenario.mkdir(parents=True)
-            report = {"schemaVersion": "apsides.dev/acceptance-report/v1", "checks": [{"passed": True}],
+            checks = [{"check": key, "passed": True, "evidence": {"result": "fixture"}}
+                      for key in sorted(gate.SCENARIOS[name] | {"cnpg-operator-installed"})]
+            report = {"schemaVersion": "apsides.dev/acceptance-report/v1", "checks": checks,
                       "outcome": {"scenario": name, "passed": True, "error": None,
                                   "clusterDisposition": "deleted", "clusterAbsent": True}}
             (scenario / "report.json").write_bytes(gate.encoded(report))
         return results
+
+    def test_scenario_requires_all_named_checks_and_evidence(self):
+        results = self.reports()
+        for name in gate.SCENARIOS:
+            path = results / name / "report.json"
+            report = json.loads(path.read_bytes())
+            checks = report["checks"]
+            for bad in (None, [], checks[:-1], checks[1:] + checks[1:2],
+                        [{**checks[0], "check": "different"}, *checks[1:]],
+                        [{**checks[0], "passed": False}, *checks[1:]],
+                        [{**checks[0], "evidence": {}}, *checks[1:]]):
+                path.write_bytes(gate.encoded({**report, "checks": bad}))
+                with self.subTest(scenario=name, bad=bad), self.assertRaisesRegex(ValueError, "incomplete"):
+                    gate.receipt(results, self.prefix, self.expected, self.context)
+            path.write_bytes(gate.encoded(report))
 
     def test_failed_or_skipped_acceptance_and_wrong_cli(self):
         results = self.reports()
@@ -152,8 +169,14 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(check(), 0)
         self.assertNotEqual(check(GITHUB_SHA="a" * 40), 0)
         self.assertNotEqual(check(RECEIPT="a" * 64), 0)
-        receipt.write_bytes(gate.encoded({**evidence, "stage": "0" * 64}))
-        self.assertNotEqual(check(), 0)
+        reports = evidence["reports"]
+        for bad in ({"stage": "0" * 64}, {"binary": "0" * 64},
+                    {"reports": {"handler-output": "0" * 64}},
+                    {"reports": {**reports, "other": "0" * 64}},
+                    {"reports": {**reports, "handler-output": "z" * 64}}):
+            receipt.write_bytes(gate.encoded({**evidence, **bad}))
+            with self.subTest(bad=bad):
+                self.assertNotEqual(check(), 0)
         receipt.write_bytes(gate.encoded(evidence))
         (self.dist / gate.ARCHIVE).write_bytes(b"other")
         self.assertNotEqual(check(), 0)
