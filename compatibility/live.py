@@ -142,7 +142,7 @@ def probe(c, app, values, replicas):
     if app == "helm-guestbook":
         with c.forward(app, "svc/" + app, 80) as local:
             require(b"guestbook" in request(local, "guestbook.test", "/").lower(), "wrong guestbook response")
-        return {"serviceHTTP": True, "applicationConfig": "untested"}
+        return {"podHTTPViaPortForward": True, "serviceDataplane": "untested", "applicationConfig": "untested"}
     c.rollout(app, "deploy/podinfo-redis")
     until(lambda: route_ready(c.get(app, "httproute/podinfo")), "HTTPRoute parent stale")
     services = json.loads(c.k("-n", GATEWAY, "get", "svc", "-l",
