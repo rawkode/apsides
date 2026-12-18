@@ -21,7 +21,7 @@ use tokio_rustls::{
 use url::{Position, Url};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const RESPONSE_LIMIT: usize = 16 * 1024;
 const DEADLINE: Duration = Duration::from_secs(10);

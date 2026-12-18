@@ -40,3 +40,17 @@ with Fixture(Path("target/debug/aps"), Path("work/admission")) as drill:
 ## Evidence boundary
 
 Compiler and CLI processes, strict signatures, SQLite persistence, witness commitments and delivery replay are exercised directly. Registry effects, probes, credentials, approvals, external drains and checkpoint custody are isolated test stand-ins. The fixture never pulls images or runs deployed controllers. Its release digest commits to the compiled review for the synthetic registry. Do not use these artifacts as deployment authority. The production witness must maintain independently protected state and revalidate each transition.
+
+## Local protected activation test
+
+With `kube-apiserver` and `etcd` on PATH and loopback sockets enabled, run the following from the checkout after building the CLI. The script compiles the Rust test executable offline before issuing any credentials.
+
+```sh
+python3 examples/fleet/drill/activation.py
+```
+
+This exercise starts a private API server and etcd, establishes separate platform and QA namespace identities, and installs the signed local projection against the actual source resourceVersion. A synthetic GitHub-shaped issuer signs an RS256 token. A pinned loopback TLS provider returns a short-lived TokenRequest credential for the bootstrap reads. The test verifies a real API denial of a dry-run projection update.
+
+The protected activation path validates the independent review, wave reservation and activation permit, then exchanges the scoped identity and checks the live source and projection. The test invokes the release verifier and registry checks on the resulting authority. It covers a mismatched run attempt, wrong ticket, changed source revision, bad permit, payload tampering, a differently signed release with the same IR, a changed trust policy, registry replacement, incorrect allocation, missing predecessor, telemetry drift and profile freeze.
+
+The compiled QA plan is real. The local test signs two releases under a temporary Sigstore trust root. An empty base layer, a non-runnable architecture header and the release crate's test compiler closure exercise image and provenance verification. The previous registry allocation is simulated and hydrated through the platform model. No registry push, workload deployment, production issuer or external token exchange occurs. The test runs only against loopback and discards the temporary keys and cluster on exit.

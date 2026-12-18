@@ -40,7 +40,7 @@ pub(super) enum Reply {
     Stall,
 }
 
-pub(super) struct Provider {
+pub(in crate::commands::fleet) struct Provider {
     pub policy: Policy,
     pub ca: NamedTempFile,
     pub jwt: NamedTempFile,
@@ -78,11 +78,26 @@ fn tls() -> Result<(TlsAcceptor, NamedTempFile, String)> {
 }
 
 impl Provider {
-    pub async fn start(mode: Reply, bearer: String) -> Result<Self> {
+    pub(super) async fn start(mode: Reply, bearer: String) -> Result<Self> {
+        Self::serve(mode, bearer, None).await
+    }
+
+    pub(in crate::commands::fleet) async fn deployment(
+        bearer: String,
+        attempt: &str,
+    ) -> Result<Self> {
+        Self::serve(Reply::Grant, bearer, Some(attempt)).await
+    }
+
+    async fn serve(mode: Reply, bearer: String, deploy_attempt: Option<&str>) -> Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let authority = format!("issuer.exchange.invalid:{}", listener.local_addr()?.port());
         let (acceptor, ca, pin) = tls()?;
-        let (policy, jwt) = issuer::issue(&format!("https://{authority}/v1/exchange"), &pin)?;
+        let (policy, jwt) = issuer::issue(
+            &format!("https://{authority}/v1/exchange"),
+            &pin,
+            deploy_attempt,
+        )?;
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
         let protected = policy.clone();

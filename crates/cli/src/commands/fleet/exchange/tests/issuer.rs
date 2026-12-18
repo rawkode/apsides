@@ -11,7 +11,11 @@ use serde_json::json;
 use std::{io::Write as _, process::Command};
 use tempfile::NamedTempFile;
 
-pub(super) fn issue(endpoint: &str, pin: &str) -> Result<(Policy, NamedTempFile)> {
+pub(super) fn issue(
+    endpoint: &str,
+    pin: &str,
+    deploy_attempt: Option<&str>,
+) -> Result<(Policy, NamedTempFile)> {
     let key = Command::new("openssl")
         .args([
             "genpkey",
@@ -51,6 +55,17 @@ pub(super) fn issue(endpoint: &str, pin: &str) -> Result<(Policy, NamedTempFile)
         "clusterBinding":"stg-eu", "namespace":"shop-staging", "domain":"shop",
         "purpose":"verify", "audience":""
     }))?;
+    if deploy_attempt.is_some() {
+        policy.subject = "repo:example/shop:environment:qa".into();
+        policy.environment = "qa".into();
+        policy.purpose = "deploy".into();
+        policy.target = "qa".into();
+        policy.cluster_binding = "qa-01".into();
+        policy.namespace = "shop-qa".into();
+        policy.domain = "shop-qa".into();
+        policy.sha = "1".repeat(40);
+        policy.workflow_sha.clone_from(&policy.sha);
+    }
     policy.audience = policy.expected_audience();
     let claims = json!({
         "iss":policy.issuer, "aud":policy.audience, "sub":policy.subject, "jti":"single-use-lab-id",
@@ -60,7 +75,7 @@ pub(super) fn issue(endpoint: &str, pin: &str) -> Result<(Policy, NamedTempFile)
         "event_name":policy.event_name, "sha":policy.sha, "workflow_ref":policy.workflow_ref,
         "workflow_sha":policy.workflow_sha, "job_workflow_ref":policy.job_workflow_ref,
         "job_workflow_sha":policy.job_workflow_sha, "actor":policy.actor, "actor_id":policy.actor_id,
-        "runner_environment":policy.runner_environment, "run_id":"812", "run_attempt":"1"
+        "runner_environment":policy.runner_environment, "run_id":"812", "run_attempt":deploy_attempt.unwrap_or("1")
     });
     let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT","kid":"local"}"#);
     let signed = format!(

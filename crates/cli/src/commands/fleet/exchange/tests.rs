@@ -1,6 +1,7 @@
 use super::{grant, now};
 use crate::Result;
-use provider::{Provider, Reply};
+pub(in crate::commands::fleet) use provider::Provider;
+use provider::Reply;
 use std::{io::Write as _, sync::atomic::Ordering};
 
 mod issuer;

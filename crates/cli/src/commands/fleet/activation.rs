@@ -376,3 +376,6 @@ pub(super) async fn run(path: &Path) -> Result<Value> {
         "actor":authority.actor,"outcome":outcome,"requiresIndependentReceipt":true}),
     )
 }
+
+#[cfg(test)]
+mod tests;
