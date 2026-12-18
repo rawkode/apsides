@@ -12,6 +12,8 @@ mod cleanup;
 mod collision;
 mod credentials;
 mod handlers;
+#[path = "../../../../compatibility/partners.rs"]
+mod partners;
 mod phases;
 mod support;
 mod uncertain;

@@ -1,0 +1,154 @@
+"""Fast policy and fixture regressions. No cluster or downloads."""
+import base64
+import copy
+import io
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from cluster import fast_import
+from contracts import argo_synced, compare_review, flux_synced, reviewed_values, sources, substitute
+from fetch import verify
+from lab import Hold, documents, run
+from live import approved, route_ready
+from native import compile_native, normalize, source
+from pins import ARGO
+
+CM = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "sample"}, "data": {"a": "b"}}
+
+
+class ImportTests(unittest.TestCase):
+    def test_whole_release_or_nothing(self):
+        for invalid in (
+            {**CM, "metadata": {"name": "other", "namespace": "foo"}},
+            {**CM, "kind": "Namespace"},
+            {**CM, "metadata": {"name": "other", "annotations": {"helm.sh/hook": "pre-install"}}},
+            {**CM, "binaryData": {}},
+            CM,
+        ):
+            with self.assertRaises(Hold):
+                normalize([CM, invalid], "compat")
+
+    def test_duplicate_keys(self):
+        with self.assertRaises(Hold):
+            documents("kind: Secret\nkind: ConfigMap")
+
+    def test_c5_rejected_secret_and_tool_diagnostics(self):
+        marker = "synthetic-redaction-marker-42"
+        encoded = base64.b64encode(marker.encode()).decode()
+        out = io.StringIO()
+        secret = {"kind": "Secret", "metadata": {"name": "invalid"},
+                  "stringData": {"marker": marker, "invalid": 42}, "data": {"canary": encoded}}
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(out), redirect_stderr(out):
+            path = Path(directory) / "candidate"
+            with self.assertRaisesRegex(Hold, "document 2/kind") as rejected:
+                compile_native("unused", [CM, secret], "compat", path)
+            self.assertFalse(path.exists())
+            with self.assertRaises(Hold) as failed:
+                run([sys.executable, "-c", "import sys; print(sys.stdin.read()); sys.exit(1)"],
+                    (marker + encoded).encode())
+        for sensitive in (marker, encoded):
+            self.assertNotIn(sensitive, out.getvalue() + str(rejected.exception) + str(failed.exception))
+
+    def test_b4_reject_changed_chart_with_fixed_git(self):
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            verify(b"same Git, different chart", "podinfo.tgz")
+
+    def test_b5_delegated_field_absent(self):
+        obj = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "scaled"},
+               "spec": {"template": {"spec": {"containers": [
+                   {"image": "registry.test/x@sha256:" + "0" * 64, "name": "one"}]}}}}
+        self.assertNotIn("replicas", source([obj], "compat"))
+
+
+class PolicyTests(unittest.TestCase):
+    def test_a1_old_commit_and_cached_ready_block(self):
+        stale = {"status": {"sync": {"revision": ARGO, "status": "Synced"},
+                            "health": {"status": "Healthy"}, "operationState": {
+                                "phase": "Succeeded", "syncResult": {"revision": ARGO}}}}
+        self.assertTrue(argo_synced(stale, ARGO))
+        self.assertFalse(argo_synced(stale, "new-commit"))
+        fresh = {"metadata": {"generation": 2}, "status": {"observedGeneration": 2,
+                 "conditions": [{"type": "Ready", "status": "True"}]}}
+        rev = "main@sha1:" + ARGO
+        git = {**fresh, "status": {**fresh["status"], "artifact": {"revision": rev}}}
+        applied = {**fresh, "status": {**fresh["status"], "lastAppliedRevision": rev}}
+        release = {**fresh, "spec": {"values": {"hello": "world"}}}
+        self.assertTrue(flux_synced(git, applied, release, ARGO, {"hello": "world"}))
+        self.assertFalse(flux_synced(git, applied, release, ARGO, {"hello": "other"}))
+        git["status"]["observedGeneration"] = 1
+        self.assertFalse(flux_synced(git, applied, release, ARGO, {"hello": "world"}))
+
+    def test_a2_shared_repo_distinct_ids(self):
+        entry = {"id": "a", "repo": "repo", "path": "apps", "revision": ARGO}
+        chart = {**entry, "id": "b", "path": "helm-guestbook"}
+        self.assertNotEqual(sources([entry, chart]), sources([entry, {**chart, "revision": "1" * 40}]))
+        with self.assertRaises(Hold):
+            sources([entry, {**chart, "id": "a"}])
+        with self.assertRaises(Hold):
+            sources([entry, {**chart, "revision": ""}])
+
+    def test_a3_git_refuses_non_fast_forward_or_empty_tree(self):
+        with tempfile.TemporaryDirectory() as repo:
+            def git(*args, data=None):
+                return subprocess.run(["git", "-C", repo, *args], capture_output=True, input=data, check=True)
+            git("init", "--bare", "-b", "main")
+            git("fast-import", "--quiet", data=fast_import({"a": b"0"}, ""))
+            parent = git("rev-parse", "HEAD").stdout.decode().strip()
+            git("fast-import", "--quiet", data=fast_import({"a": b"1"}, parent))
+            with self.assertRaises(subprocess.CalledProcessError):
+                git("fast-import", "--quiet", data=fast_import({"a": b"2"}, parent))
+            self.assertEqual(git("show", "HEAD:a").stdout, b"1")
+            with self.assertRaises(Hold):
+                fast_import({}, parent)
+
+    def test_b2_required_zone_and_literal(self):
+        value = "shop.${ZONE} $${LITERAL} $SHELL"
+        with self.assertRaises(Hold):
+            substitute(value, [])
+        settings = [("profile", {"ZONE": "example.test"})]
+        with self.assertRaises(Hold):
+            substitute(value, settings + settings)
+        rendered, history = substitute(value, settings)
+        self.assertEqual(rendered, "shop.example.test ${LITERAL} $SHELL")
+        self.assertEqual(history["ZONE"]["origin"], "profile")
+
+    def test_b3_reference_precedence(self):
+        ref = {"kind": "ConfigMap", "name": "zone", "optional": True, "targetPath": "replicaCount"}
+        inline = {"replicaCount": 2}
+        self.assertEqual(reviewed_values([ref], {}, inline, {})[0], inline)
+        with self.assertRaisesRegex(Hold, "missing valuesKey"):
+            reviewed_values([ref], {"zone": {}}, inline, {})
+        with self.assertRaisesRegex(Hold, "unreviewed"):
+            reviewed_values([ref], {"zone": {"values.yaml": 3}}, inline, {})
+        values, history = reviewed_values([ref], {"zone": {"values.yaml": 3}}, inline,
+                                          {"replicaCount": ["inline", "zone"]})
+        self.assertEqual(values["replicaCount"], 3)
+        self.assertEqual(history["replicaCount"][0]["value"], 2)
+
+    def test_b6_sidecar_and_metric_order(self):
+        sidecar = {"name": "reviewed", "image": "fixed"}
+        app = {"kind": "Deployment", "spec": {"template": {"spec": {"containers": [{"image": "good"}]}}}}
+        observed = copy.deepcopy(app)
+        containers = observed["spec"]["template"]["spec"]["containers"]
+        containers.append(sidecar)
+        self.assertTrue(compare_review(app, observed, sidecar))
+        containers[0]["image"] = "bad"
+        self.assertFalse(compare_review(app, observed, sidecar))
+        metrics = [{"type": "Pods"}, {"type": "Resource"}]
+        hpa = {"kind": "HorizontalPodAutoscaler", "spec": {"metrics": metrics}}
+        self.assertTrue(compare_review(hpa, {**hpa, "spec": {"metrics": metrics[::-1]}}))
+
+    def test_unapproved_replicas_and_stale_route(self):
+        self.assertFalse(approved("stg-eu", {"count": 99}))
+        self.assertTrue(approved("stg-eu", {"count": 2}))
+        route = {"metadata": {"generation": 1}, "status": {"parents": [{
+            "parentRef": {"name": "envoy", "namespace": "envoy-gateway-system"},
+            "conditions": [{"type": k, "status": "True", "observedGeneration": 1}
+                           for k in ("Accepted", "ResolvedRefs")]}]}}
+        self.assertTrue(route_ready(route))
+        route["metadata"]["generation"] += 1
+        self.assertFalse(route_ready(route))

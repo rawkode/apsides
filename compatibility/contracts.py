@@ -1,0 +1,123 @@
+"""Narrow review policies used by the partner fixtures. No unbounded Helm or shell evaluator."""
+import copy
+import re
+
+from lab import canonical, digest, require
+
+
+def sources(vector):
+    """Identify sources by declared ID. Two paths in the same repo are distinct."""
+    resolved = {}
+    for row in vector:
+        require(set(row) == {"id", "repo", "path", "revision"} and all(row.values()), "incomplete source")
+        require(row["id"] not in resolved, "ambiguous source")
+        require(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", row["revision"]), "mutable revision")
+        resolved[row["id"]] = row
+    require(resolved, "empty sources")
+    return digest(resolved)
+
+
+def substitute(template, layers):
+    """Only ${NAME} and escaped dollar references. A collision requires separate resolution."""
+    values = {}
+    for origin, settings in layers:
+        for key, value in settings.items():
+            require(key not in values, "unspecified substitution precedence")
+            values[key] = {"origin": origin, "value": value}
+
+    def replace(match):
+        if match[0] == "$$":
+            return "$"
+        key = match[1]
+        require(key in values and values[key]["value"], "missing required substitution")
+        return values[key]["value"]
+
+    return re.sub(r"\$\$|\$\{([A-Za-z_][A-Za-z_0-9]*)\}", replace, template), values
+
+
+def reviewed_values(refs, inputs, inline, permits):
+    """Public ConfigMap values only. Reject any override missing an exact origin sequence."""
+    history = {}
+    targeted = []
+
+    def add(origin, values, prefix=""):
+        require(isinstance(values, dict), "values must be a mapping")
+        for name, value in values.items():
+            require(re.fullmatch("[a-zA-Z_][a-zA-Z_0-9-]*", name), "unsupported path")
+            path = f"{prefix}{name}"
+            if isinstance(value, dict):
+                require(value, "empty object")
+                add(origin, value, path + ".")
+            else:
+                require(value is not None, "null deletion unsupported")
+                history.setdefault(path, []).append({"origin": origin, "value": value})
+
+    for ref in refs:
+        require(ref.get("kind") == "ConfigMap", "managed secrets unsupported")
+        name = ref["name"]
+        if name not in inputs:
+            require(ref.get("optional") is True, "missing reference")
+            continue
+        key = ref.get("valuesKey", "values.yaml")
+        require(key in inputs[name], "missing valuesKey in existing reference")
+        if "targetPath" in ref:
+            # The only supported path is a literal scalar field. No --set parsing.
+            value = inputs[name][key]
+            require(isinstance(value, (str, int, bool)), "non-scalar target")
+            targeted.append((name, {ref["targetPath"]: value}))
+        else:
+            add(name, inputs[name][key])
+    add("inline", inline)
+    for origin, replacement in targeted:
+        add(origin, replacement)
+
+    result = {}
+    for path, steps in history.items():
+        if len(steps) > 1:
+            require(permits.get(path) == [step["origin"] for step in steps], "unreviewed values override")
+        *parts, field = path.split(".")
+        cursor = result
+        for part in parts:
+            cursor = cursor.setdefault(part, {})
+            require(isinstance(cursor, dict), "ambiguous path")
+        require(field not in cursor, "ambiguous path")
+        cursor[field] = steps[-1]["value"]
+    return result, history
+
+
+def ready(obj, condition="Ready"):
+    generation = obj["metadata"].get("generation")
+    return any(c.get("type") == condition and c.get("status") == "True" and
+               c.get("observedGeneration", obj["status"].get("observedGeneration")) == generation
+               and generation is not None for c in obj.get("status", {}).get("conditions", []))
+
+
+def argo_synced(app, commit):
+    status = app.get("status", {})
+    sync = status.get("sync", {})
+    operation = status.get("operationState", {})
+    return (sync.get("revision") == commit and sync.get("status") == "Synced"
+            and status.get("health", {}).get("status") == "Healthy"
+            and operation.get("phase") == "Succeeded"
+            and operation.get("syncResult", {}).get("revision") == commit)
+
+
+def flux_synced(source, sync, release, commit, values):
+    revision = source.get("status", {}).get("artifact", {}).get("revision", "")
+    return (all(ready(obj) for obj in (source, sync, release))
+            and revision == f"main@sha1:{commit}" and sync["status"].get("lastAppliedRevision") == revision
+            and canonical(release["spec"]["values"]) == canonical(values))
+
+
+def compare_review(expected, observed, sidecar=None):
+    """Closed drift exercise. Normalization is scoped to one reviewed injection and HPA metric order."""
+    result = copy.deepcopy(observed)
+    if sidecar is not None and result["kind"] == "Deployment":
+        containers = result["spec"]["template"]["spec"]["containers"]
+        if containers and containers[-1] == sidecar:
+            containers.pop()
+    a, b = copy.deepcopy(expected), result
+    if a["kind"] == b["kind"] == "HorizontalPodAutoscaler":
+        for obj in (a, b):
+            obj["spec"]["metrics"].sort(key=canonical)
+    return canonical(a) == canonical(b)
