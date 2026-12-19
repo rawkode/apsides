@@ -70,6 +70,7 @@ jobs:
           cuenv task containerTest
           cuenv task packagingTest
           cuenv task testClusterTest
+          cuenv task acceptanceUnitTest
       - name: Run Rust lints
         run: |
           cuenv task registryCheck

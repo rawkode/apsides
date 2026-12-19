@@ -191,6 +191,7 @@ tasks: {
 		command: "cargo"
 		args: ["run", "--locked", "-p", "acceptance", "--bin", "acceptance-reproduce", "--", "--output", "work/engine-parity", "--engines", "docker,podman"]
 	}
+	acceptanceUnitTest: {command: "cargo", args: ["test", "--locked", "-p", "acceptance"]}
 	acceptanceCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "acceptance", "--all-targets", "--", "-D", "warnings"]}
 	runtimeTest: {command: "cargo", args: ["test", "--locked", "-p", "runtime"]}
 	runtimeCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "runtime", "--all-targets", "--", "-D", "warnings"]}

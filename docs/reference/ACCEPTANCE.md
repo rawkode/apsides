@@ -95,6 +95,24 @@ RoleBindings, CNPG Clusters and Events; never Secrets or kubeconfigs). Every
 Secret value, rollout key and token the scenario knows is redacted from these
 files before they are written. CI uploads only this directory.
 
+### Diagnosing a cleanup stop
+
+Both cleanup scenarios require the successor's transition to reach Cleaning
+with a single Releasing claim for the original Backup UID. The unclaimed
+control must keep its own UID. If either stop fails, inspect the scenario's
+`report.json` and the corresponding redacted log.
+
+- In `cleanup-finalizer`, an early exit ends polling immediately. Check
+  `aps-deploy-successor-pending.stderr.log` for the last CLI diagnostic.
+  The test only releases its own finalizer on the original deleting Backup.
+- In `cleanup-replacement`, check `aps-deploy-successor-held.stderr.log`.
+  The report distinguishes the CLI exit result, the expected admission
+  message, the stored phase and the UID pin. A failure before the DELETE
+  hold leaves the replacement check untested.
+
+The Rust checks run `cuenv task acceptanceUnitTest` for these observer
+regressions and the other acceptance tests that need no cluster.
+
 ## Scenarios and §28 rows
 
 | Scenario (`tests/kind/`) | Check | §28 row |
@@ -134,7 +152,10 @@ because its old object is still at the previous phase. Every later registry
 write of that run is denied, so the run cannot persist anything past P. The
 scenario polls the registry every 200 ms and sends SIGKILL to `aps` as soon as P
 is stored. If the next registry write comes first, the denial makes `aps` exit
-with the hold's message, and the scenario records which of the two happened.
+with the hold's message. The transition may reach P and the CLI may exit
+between polls. In that case the scenario requires a failed exit with the
+specific denial and confirms P by reading the registry after exit. A
+timeout kill before the scenario observes P fails the check.
 Either way, the stop falls somewhere between the write into P and `aps`'s next
 registry write. It covers Kubernetes objects `aps` may have created or changed
 in between, and any claim rows it published before its denied write. It is not
