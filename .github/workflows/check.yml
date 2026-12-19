@@ -156,8 +156,9 @@ jobs:
           cuenv task fleetTest
       - name: Exercise signed activation, admission, previews and API effects
         run: cuenv task fleetApiTest
-      - name: Check staged traffic, hostname isolation and restart with the pinned Podinfo image
+      - name: Check staged traffic, cutover and rollback with pinned application images
         run: |
+          docker pull --quiet docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83
           docker pull --quiet ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0
           cuenv task fleetTrafficTest
       - name: Verify upstream renders, imports, ownership and both operator profiles

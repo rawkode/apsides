@@ -101,10 +101,7 @@ def api(work):
         raise RuntimeError("missing bootstrap permission checks")
     run(PY, "examples/fleet/lab/admission.py")
     run(PY, "-m", "unittest", "discover", "-s", "examples/fleet/previews", "-v")
-    run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive_api", "--", "--ignored",
-        "--nocapture", env={**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE),
-                             "APSIDES_REACTIVE_REPORT": str(work / "reactive-api.json")})
-    reactive = json.loads((work / "reactive-api.json").read_bytes())
+    reactive = reactive_test(work / "reactive-api.json", "locked_bundles_reach_the_kubernetes_api")
     if (reactive["fixtures"] != 12 or reactive["invocations"] < 70
             or reactive["gitPromotion"]["excluded"] != "Helm test hooks"
             or any(reactive["gitPromotion"][key] != "held"
@@ -113,9 +110,37 @@ def api(work):
     run(PY, "examples/fleet/capacity/run.py", "--aps", APS, report=work / "capacity.json")
 
 
+def reactive_test(report, name):
+    run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive_api", name,
+        "--", "--ignored", "--exact", "--nocapture",
+        env={**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE), "APSIDES_REACTIVE_REPORT": str(report)})
+    return json.loads(report.read_bytes())
+
+
 def traffic(work):
     summary = run(PY, "-B", "examples/fleet/traffic/run.py", report=work / "traffic.json")
     check_traffic(summary)
+    check_routing(reactive_test(work / "routing.json", "routing_with_local_application_traffic"))
+
+
+def check_routing(report):
+    blue, canary = report["blueGreen"], report["canary"]
+    if (report["productionTouched"] is not False or report["routing"] != "client-side loopback"
+            or blue["switches"] != ["blue", "green", "blue"] or len(blue["inFlightProbes"]) != 2
+            or any(min(p["blue"], p["green"]) <= 0 for p in blue["inFlightProbes"])
+            or [r["candidate"]["errors"] for r in blue["mirrored"]] != [0, 20]
+            or canary["weights"] != [5, 25, 50, 100, 0] or canary["dwell"] != "simulated"
+            or canary["recovery"]["liveStableRequests"] != 1000 or canary["recovery"]["candidate"]
+            or canary["recovery"]["stable"]["errors"] != 0 or canary["abort"] != "regression"
+            or [(m["weight"], m["decision"], m["candidate"]["errors"])
+                for m in canary["measurements"]] != [(5, "advance", 0), (25, "advance", 0),
+                   (50, "advance", 0), (100, "complete", 0), (100, "abort", 20)]):
+        raise RuntimeError("incomplete routing evidence")
+    for row in canary["measurements"]:
+        count = row["candidate"]["requests"]
+        if (count < 1000 or row["stable"]["requests"] < 1000 or row["stable"]["errors"] != 0
+                or count * 100 != row["weight"] * (count + row["liveStableRequests"])):
+            raise RuntimeError("inconsistent measured request counts")
 
 
 def check_traffic(summary):

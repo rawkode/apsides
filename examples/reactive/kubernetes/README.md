@@ -24,7 +24,7 @@ With an existing cache, set the variable and skip the fetch. From the repository
 root run
 
 ```sh
-cargo test --locked -p cli --test reactive_api -- --ignored --nocapture
+cargo test --locked -p cli --test reactive_api locked_bundles_reach_the_kubernetes_api -- --ignored --exact --nocapture
 ```
 
 The [Rust integration test](../../../crates/cli/tests/reactive_api.rs) compiles
@@ -131,6 +131,35 @@ The test controls all keys and the exact approval commitment. Production
 needs an independent approver, protected refs, retained owner evidence and
 access controls. A Git receipt confirms the change to desired state. A
 separate partner observation is required for Flux reconciliation and health.
+
+## Blue-green and canary probes with real application responses
+
+Use the [traffic prerequisites and pinned images](../../fleet/traffic/README.md)
+and run `cuenv task fleetTrafficTest`. The API-only command above never starts
+a container. The separate [routing exercise](routed.py) binds one non-root
+Podinfo and one unprivileged Nginx instance to random loopback ports. The
+[HTTP client](requests_lab.py) verifies the selected response on every
+request. It checks Podinfo's version, message and replica identity, or the
+Nginx welcome page and specific 404 body. It limits each response and
+window and reports p95 latency in microseconds. The TypeScript policy gets
+upper bounds from a 10 ms histogram.
+
+A reader samples the stored Service selector throughout each conditional
+cutover and confirms both backends answer. The test mirrors 1,000 requests
+per backend before each switch. On a deliberate regression, 20 of the 1,000
+candidate requests return HTTP 404 and the handler recommends blue again.
+The canary client reads acknowledged HTTPRoute weights and sends 20,000
+requests at 5% and 4,000 at 25%, then 2,000 at 50%. At 100% it takes a
+separate 1,000-request stable reference. Healthy full traffic completes the
+rollout. A subsequent failing window drives a return to 0% candidate traffic.
+The final 1,000 requests must reach blue with no errors.
+
+These are real loopback requests routed by the lab client. The status writer,
+300-second clock advances and Gateway acknowledgement are simulated.
+This exercise measures neither production performance nor Kubernetes
+networking. Gateway implementation, DNS, certificates and real dwell time
+require a separate cluster run. The [staging drill](../../fleet/traffic/README.md)
+exercises TLS with a local test CA.
 
 ## Local result and recovery
 

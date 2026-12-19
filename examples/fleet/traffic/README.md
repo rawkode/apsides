@@ -3,9 +3,12 @@
 The drill uses two independent Kubernetes API servers and etcd stores, two staging hostnames under a private test CA, and the pinned Podinfo application from the Flux fixture. It needs Linux x86-64, the [API tools](../previews/README.md), OpenSSL 3, Python 3.12, and a local Docker daemon on `/var/run/docker.sock`. It never reads a kubeconfig or connects to the example DNS names. Docker publishes random ports on IPv4 loopback. Run on a trusted, isolated worker with no production credentials.
 
 ```sh
+docker pull docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83
 docker pull ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0
 cuenv task fleetTrafficTest
 ```
+
+The task also runs [the canary and blue-green traffic tests](../../reactive/kubernetes/README.md#blue-green-and-canary-probes-with-real-application-responses). It requires the [verified compatibility cache](../../../compatibility/README.md) and PyYAML. Its `routing.json` records the exact weights, response counts, induced failures and rollback decisions. The Docker clients use a fixed local socket, no pulls, read-only container filesystems, dropped capabilities and isolated test labels. Nginx needs a small temporary writable mount at `/tmp`.
 
 Inspect `traffic.json` in the new `work/fleet-evidence/traffic-*` directory. Only a successful run writes `passed`. The application containers are removed on exit. An abrupt runner termination can leave a container behind. On a disposable runner, discard the worker. Else inspect containers carrying the `dev.apsides.traffic` label and verify the individual run and full ID before cleanup.
 

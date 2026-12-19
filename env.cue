@@ -24,7 +24,7 @@ tasks: {
 		args: ["scripts/fleet_check.py", "api"]
 	}
 	fleetTrafficTest: {
-		dependsOn: [build, install]
+		dependsOn: [build, install, fleetFixtures]
 		command: "python3"
 		args: ["scripts/fleet_check.py", "traffic"]
 	}
