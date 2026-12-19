@@ -108,6 +108,7 @@ def api(work):
             "taintsAndQueue": "held", "quota": "held", "topology": "held",
             "exchangeOnHold": 0, "scheduler": "unmeasured"}:
         raise RuntimeError("missing placement preflight checks")
+    run(PY, "-B", "-m", "unittest", "discover", "-s", "examples/fleet/scheduling", "-v")
     check_scheduling(run(PY, "-B", "examples/fleet/scheduling/run.py", report=work / "scheduling.json"))
     run(PY, "examples/fleet/lab/admission.py")
     inputs = {**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE)}

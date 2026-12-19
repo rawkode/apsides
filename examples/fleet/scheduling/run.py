@@ -113,7 +113,7 @@ def attest(drill, sample):
 def placement(api, drill, pending, invocation, held, previous=None):
     ticket = pending["ticket"]
     entries, versions = inventory(api, previous)
-    sample = report(ticket, drill.snapshots[CLUSTER]["payload"])
+    sample = report(ticket, drill.snapshots[CLUSTER])
     sample["nodes"] = entries
     evidence = attest(drill, sample)
     write(drill.output / "placement.json", evidence)
@@ -134,16 +134,47 @@ def scheduled(pod):
     return next((c for c in pod["status"].get("conditions", []) if c["type"] == "PodScheduled"), {})
 
 
-def negative_control(api, spec):
+def footprint(spec):
+    require(len(spec["containers"]) == 1 and not spec.get("initContainers")
+            and not spec.get("overhead") and not spec.get("resources"), "unsupported pod shape")
+    container, = spec["containers"]
+    return digest([container["name"], container["image"], container["resources"]])
+
+
+def verify_workload(obj, approved):
+    spec = obj["spec"]
+    if obj["kind"] in ("Deployment", "ReplicaSet"):
+        require(spec["replicas"] == 1, "unapproved replica count")
+        spec = spec["template"]["spec"]
+    else:
+        require(obj["kind"] == "Pod", "unexpected workload kind")
+    require(footprint(spec) == approved, "unreviewed image or resources")
+
+
+def submit(api, path, pin, deadline, approved):
+    start = now()
+    plan = load(path)
+    require(digest(plan) == pin, "stale plan")
+    workload, = [r["desired"] for r in plan["resources"] if r["kind"] == "Deployment"]
+    verify_workload(workload, approved)
+    require(start <= now() < deadline, "expired before scheduling probe")
+    deployed = api.request(DEPLOYMENTS, "POST", workload)
+    verify_workload(deployed, approved)
+    return deployed
+
+
+def negative_control(api, spec, approved):
     # An independent Pod probe with no owner or workload labels, never a deployment.
     probe_pod = api.request(PODS, "POST", {"apiVersion": "v1", "kind": "Pod",
                             "metadata": {"name": "fragmented-probe"}, "spec": deepcopy(spec)})
+    verify_workload(probe_pod, approved)
     path = PODS + "/fragmented-probe"
 
     def unschedulable():
         live = api.request(path)
         require(live["metadata"]["uid"] == probe_pod["metadata"]["uid"]
                 and not live["spec"].get("nodeName"), "fragmented Pod bound or replaced")
+        verify_workload(live, approved)
         condition = scheduled(live)
         if condition.get("status") == "False" and condition.get("reason") == "Unschedulable":
             reason = condition["message"]
@@ -165,7 +196,7 @@ def owned(obj, parent):
     return len(refs) == 1 and refs[0]["uid"] == parent["metadata"]["uid"]
 
 
-def rollout(api, deployed, node_ids):
+def rollout(api, deployed, node_ids, approved):
     def bound():
         replicas, pods = (api.request(path)["items"] for path in (APPS + "/replicasets", PODS))
         if not replicas or not pods:
@@ -180,11 +211,11 @@ def rollout(api, deployed, node_ids):
         meta = chosen["metadata"]
         require(node_ids.get(meta["uid"]) == meta["resourceVersion"]
                 and not chosen["spec"].get("unschedulable"), "unapproved node binding")
-        expected, = deployed["spec"]["template"]["spec"]["containers"]
-        actual, = pod["spec"]["containers"]
-        require(actual["resources"] == expected["resources"] and actual["image"] == expected["image"],
-                "unreviewed scheduled workload")
+        # Typed collection items omit TypeMeta on Kubernetes JSON responses.
+        verify_workload({"kind": "ReplicaSet", **replicas[0]}, approved)
+        verify_workload({"kind": "Pod", **pod}, approved)
         state = api.request(DEPLOYMENTS + "/shop")
+        verify_workload(state, approved)
         if state["status"].get("observedGeneration") != deployed["metadata"]["generation"]:
             return False
         require(state["metadata"]["uid"] == deployed["metadata"]["uid"]
@@ -208,12 +239,12 @@ def exercise(api, drill, binary):
     api.request(NS + "/serviceaccounts", "POST", {"kind": "ServiceAccount", "apiVersion": "v1",
                 "metadata": {"name": "default"}, "automountServiceAccountToken": False})
     before, _ = placement(api, drill, pending, invocation, True)
-    negative_control(api, workload["spec"]["template"]["spec"])
+    approved = footprint(workload["spec"]["template"]["spec"])
+    negative_control(api, workload["spec"]["template"]["spec"], approved)
     set_nodes(api, False)
     versions, deadline = placement(api, drill, pending, invocation, False, before)
-    require(now() < deadline and digest(load(folder / "artifact/ir.json")) == pin, "stale plan")
-    deployed = api.request(DEPLOYMENTS, "POST", workload)
-    rollout(api, deployed, versions)
+    deployed = submit(api, folder / "artifact/ir.json", pin, deadline, approved)
+    rollout(api, deployed, versions, approved)
     wave = drill.waves.read()
     require(wave["progress"]["qa"]["pending"] == pending["ticket"] and not wave["verified"]
             and not set(wave["eligible"]) & {"stg-eu", "stg-us", "preprod", "prod"},
