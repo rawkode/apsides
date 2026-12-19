@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from fleet_drills import check_argo, check_edge, check_flux, check_handoff, check_restore, check_scheduling, check_signals
+from fleet_drills import check_argo, check_claim, check_edge, check_flux, check_handoff, check_restore, check_scheduling, check_signals
 
 ROOT = Path(__file__).resolve().parents[1]
 APS = ROOT / "target/debug/aps"
@@ -101,6 +101,7 @@ def api(work):
             "stg-us": 4, "stg-eu": 4}:
         raise RuntimeError("missing capture permission checks")
     run(PY, "examples/fleet/exchange/test_live.py", report=work / "exchange.json")
+    check_claim(run(PY, "-B", "examples/fleet/drill/registry.py", report=work / "recovery-registry.json"))
     boot = run(PY, "examples/fleet/drill/activation.py", report=work / "bootstrap.json")
     if (boot["overgrant"] != "denied" or boot["bootstrap"] != "verified"
             or boot["issuedOvergrant"] != "denied" or boot["executor"] != "bound"

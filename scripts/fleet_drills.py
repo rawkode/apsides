@@ -1,5 +1,8 @@
 """Acceptance checks for the rollback, ownership and routing evidence."""
+import base64
+from hashlib import sha256
 import json
+from uuid import UUID
 from pathlib import Path
 import re
 import sys
@@ -15,6 +18,31 @@ ARGO_COMMITS = [
     "d4c22d6b41d67f143b438a7cfc781e0e0951acd0",
     "afd878bd16bca73a8509f816099646474360035d",
 ]
+
+
+def check_claim(report):
+    before, after = report["before"], report["after"]
+    uid = report["registryUid"]
+    name = base64.b32encode(UUID(uid).bytes).decode().lower().rstrip("=") + "-1"
+    raw = json.dumps(["recovery", before], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    ticket = "sha256:" + sha256(raw.encode()).hexdigest()
+    if (report["successfulClaims"] != 1 or type(report["successfulClaims"]) is not int
+            or report["loser"] != 409 or report["replay"] != "held"
+            or before["phase"] != "Staged" or before["logicalExecutor"] != "executor-a"
+            or before["registryUid"] != uid or before["transition"] != "t" + name
+            or before["generation"] != "g" + name or before["revision"] != 1
+            or type(before["revision"]) is not int or before["upgrade"] is not False
+            or before["drainStarted"] is not False
+            or not re.fullmatch("sha256:[a-f0-9]{64}", before["storedDigest"])
+            or report["observedDigest"] != before["storedDigest"]
+            or any(not re.fullmatch("[1-9][0-9]*", p["resourceVersion"]) for p in (before, after))
+            or before["resourceVersion"] == after["resourceVersion"]
+            or {**before, "resourceVersion": after["resourceVersion"]} != after
+            or report["authorityWrite"] != 403 or report["registryList"] != 403
+            or report["ticket"] != ticket or report["observedTicket"] != ticket
+            or report["kubernetes"] != "v1.34.3"
+            or report["blobs"] != "memory" or report["workloadDeployed"] is not False):
+        raise RuntimeError("incomplete or inconsistent registry recovery evidence")
 
 
 def check_signals(report):

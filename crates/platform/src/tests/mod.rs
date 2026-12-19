@@ -413,7 +413,7 @@ pub(crate) fn fixture_executor_binding(
     Ok(ExecutorBinding {
         schema_version: EXECUTOR_BINDING_SCHEMA.into(),
         scope: coordination::ClaimScope {
-            registry_uid: REGISTRY_UID.into(),
+            registry_uid: allocation.registry_uid.clone(),
             cluster_binding: "cluster-a".into(),
             control_namespace: "control".into(),
             workload_namespace: "workload".into(),
@@ -470,10 +470,28 @@ fn hydrated_registry(
     active_writer_checkpoints: BTreeMap<String, WriterCheckpoint>,
     transitions: BTreeMap<String, StoredTransition>,
 ) -> std::result::Result<NamespaceRegistry, Box<dyn std::error::Error + Send + Sync>> {
+    hydrated_registry_in(
+        REGISTRY_UID,
+        next_sequence,
+        claims,
+        histories,
+        active_writer_checkpoints,
+        transitions,
+    )
+}
+
+fn hydrated_registry_in(
+    registry_uid: &str,
+    next_sequence: u64,
+    claims: Vec<ProtectedClaim>,
+    histories: BTreeMap<String, deploy::GenerationHistory>,
+    active_writer_checkpoints: BTreeMap<String, WriterCheckpoint>,
+    transitions: BTreeMap<String, StoredTransition>,
+) -> std::result::Result<NamespaceRegistry, Box<dyn std::error::Error + Send + Sync>> {
     let snapshot = ClaimSnapshotV1 {
         schema_version: coordination::CLAIM_SNAPSHOT_SCHEMA.to_owned(),
         scope: coordination::ClaimScope {
-            registry_uid: REGISTRY_UID.to_owned(),
+            registry_uid: registry_uid.to_owned(),
             cluster_binding: "cluster-a".to_owned(),
             control_namespace: "control".to_owned(),
             workload_namespace: "workload".to_owned(),
@@ -483,7 +501,7 @@ fn hydrated_registry(
     let reference = fixture_claim_store().seed(snapshot.clone())?;
     Ok(NamespaceRegistryState {
         audit_heads: BTreeMap::new(),
-        registry_uid: REGISTRY_UID.to_owned(),
+        registry_uid: registry_uid.to_owned(),
         next_sequence,
         schema_version: REGISTRY_SCHEMA_VERSION.to_owned(),
         cluster_binding: "cluster-a".to_owned(),
@@ -1189,15 +1207,32 @@ type StagedInitialFixture = (
 #[cfg(feature = "deployer")]
 fn staged_initial_fixture()
 -> std::result::Result<StagedInitialFixture, Box<dyn std::error::Error + Send + Sync>> {
+    staged_initial_in(REGISTRY_UID)
+}
+
+#[cfg(feature = "deployer")]
+fn staged_initial_in(registry_uid: &str) -> TestResult<StagedInitialFixture> {
     use deploy::{
         DeploymentRequest, Event, GenerationHistory, GenerationPlan, RegistrySnapshot, advance,
         begin, plan_transition,
     };
+    let names = deploy::allocation_names(registry_uid, 1)?;
+    let transition = names.transition_id;
+    let generation = names.generation_id;
     let compiled = plan()?;
     let policy = policy(&compiled);
     let trust = json!({"platform":"approved"});
     let mut activation = activation(&compiled, &policy)?;
     activation.status = ActivationStatus::Inactive;
+    activation.binding.generation_id.clone_from(&generation);
+    activation.approved_claims[0]
+        .claim
+        .generation_id
+        .clone_from(&generation);
+    activation.approved_claims[0]
+        .claim
+        .transition_id
+        .clone_from(&transition);
     let history = GenerationHistory {
         domain_id: "example".into(),
         cluster_binding: "cluster-a".into(),
@@ -1205,17 +1240,17 @@ fn staged_initial_fixture()
         active_allocation: None,
     };
     let request = DeploymentRequest {
-        transition_id: TRANSITION_A.into(),
+        transition_id: transition.clone(),
         previous: None,
         next: GenerationPlan {
-            generation_id: GENERATION_A.into(),
+            generation_id: generation.clone(),
             artifact_digest: activation.binding.build_digest.clone(),
             compiled,
         },
         runtime_ceiling: policy.runtime_ceiling.clone(),
         cleanup_ceiling: policy.cleanup_ceiling.clone(),
         registry: RegistrySnapshot {
-            registry_uid: REGISTRY_UID.into(),
+            registry_uid: registry_uid.into(),
             next_sequence: 1,
             revision: "42".into(),
             claims: vec![],
@@ -1237,7 +1272,7 @@ fn staged_initial_fixture()
         "executor-a",
         Event::Staged {
             event_id: "stage-0".into(),
-            generation_id: GENERATION_A.into(),
+            generation_id: generation.clone(),
             service_account_name: plan.generation_reservation.service_account_name.clone(),
             registry_cas_receipt_digest: digest(&"real fixture stage")?,
             verification_epoch: 0,
@@ -1245,19 +1280,20 @@ fn staged_initial_fixture()
     )?;
     let deployment = json!({"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":activation.binding.service_account_name,"namespace":"control","uid":"controller-uid","resourceVersion":"50"},"spec":{"replicas":0}});
     let inputs = transition_inputs(&plan, &policy)?;
-    let plans = BTreeMap::from([(TRANSITION_A.into(), plan.clone())]);
+    let plans = BTreeMap::from([(transition.clone(), plan.clone())]);
     let entry = staged_initial_transition(inputs, record, &activation, &trust, &plan)?;
     let mut claim = activation.approved_claims[0].claim.clone();
     claim.state = ClaimState::Reserved;
-    let registry = hydrated_registry(
+    let registry = hydrated_registry_in(
+        registry_uid,
         2,
         vec![claim],
         [("example".into(), history)].into(),
         BTreeMap::new(),
-        [(TRANSITION_A.into(), entry)].into(),
+        [(transition.clone(), entry)].into(),
     )?;
     let mut registry = LifecycleRegistry { registry, plans };
-    registry.admit(TRANSITION_A)?;
+    registry.admit(&transition)?;
     Ok((registry, activation, policy, trust, deployment))
 }
 

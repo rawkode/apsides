@@ -1,3 +1,4 @@
+mod api;
 use super::*;
 use deploy::{Phase, RecoveryPoint};
 
