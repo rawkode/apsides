@@ -14,6 +14,7 @@ path = "src/main.rs"
 distribution = []
 
 [dependencies]
+tempfile = "3"
 hyper = { version = "=1.11.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "=0.1.20", features = ["tokio"] }
 http-body-util = "=0.1.5"
@@ -43,7 +44,6 @@ tar = "0.4"
 ring = "0.17"
 base64 = "0.22"
 rcgen = "=0.14.8"
-tempfile = "3"
 # `tests/events_example.rs` runs `examples/events`' compiled handler bundle
 # through the same engine the generated controller embeds, against
 # `engine::test_support::HttpsFixtureServer`. `engine` is already in this

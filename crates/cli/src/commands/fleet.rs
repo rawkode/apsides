@@ -1,6 +1,7 @@
 //! Separate trusted discovery from unprivileged source compilation.
 pub(crate) mod activation;
 mod admission;
+mod archive;
 mod compile;
 mod discovery;
 mod exchange;
@@ -52,18 +53,22 @@ fn document<T: DeserializeOwned + Serialize>(path: &Path, kind: &'static str) ->
 
 fn resolve(inputs: &Inputs) -> Result<Resolution> {
     let platform: Platform = document(&inputs.platform, "platform")?;
-    platform.validate(now()?)?;
     let catalog: Catalog = document(&inputs.catalog, "catalog")?;
+    resolve_catalog(&platform, &catalog, &inputs.snapshots)
+}
+
+fn resolve_catalog(platform: &Platform, catalog: &Catalog, folder: &Path) -> Result<Resolution> {
+    platform.validate(now()?)?;
     let mut snapshots = Snapshots::new();
     for name in platform.clusters.keys() {
-        let path = inputs.snapshots.join(format!("{name}.json"));
+        let path = folder.join(format!("{name}.json"));
         snapshots.insert(
             name.clone(),
             document(&path, "signed cluster snapshot")
                 .map_err(|_| format!("missing or invalid signed snapshot for {name}"))?,
         );
     }
-    Ok(catalog.resolve(&platform, &snapshots, now()?)?)
+    Ok(catalog.resolve(platform, &snapshots, now()?)?)
 }
 
 /// # Errors
@@ -111,6 +116,8 @@ pub fn command(action: &Action) -> Result<()> {
                 .block_on(discovery::projection(reader, target, None))?,
         ),
         Action::Resolve(inputs) => report::emit(&resolve(inputs)?),
+        Action::Archive(args) => report::emit(&archive::create(args)?),
+        Action::Restore(args) => report::emit(&archive::restore(args)?),
         Action::Triage { inputs, previous } => {
             let previous: Resolution = document(previous, "previous plan")?;
             let current = resolve(inputs)?;

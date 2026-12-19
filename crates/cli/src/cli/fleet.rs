@@ -69,6 +69,10 @@ pub enum Action {
     },
     /// Verify the fleet's signed evidence and freeze target settings and dependencies.
     Resolve(Inputs),
+    /// Preserve a locked source closure and optional verified release in a local object store.
+    Archive(Archive),
+    /// Recover retained files after fresh enrollment and custody checks, without deploying.
+    Restore(Restore),
     /// Compare a previously reviewed plan with a freshly resolved fleet.
     Triage {
         #[command(flatten)]
@@ -88,6 +92,54 @@ pub enum Action {
         #[arg(long)]
         output: PathBuf,
     },
+}
+
+#[derive(Args, Debug)]
+pub struct Archive {
+    #[command(flatten)]
+    pub inputs: Inputs,
+    #[arg(long)]
+    pub target: String,
+    /// Entry point alongside the canonical source lock.
+    #[arg(long)]
+    pub source: PathBuf,
+    /// Existing directory managed exclusively by the storage custodian.
+    #[arg(long)]
+    pub store: PathBuf,
+    /// Complete signed release directory for deployment-grade custody.
+    #[arg(long, requires = "trust_policy")]
+    pub release: Option<PathBuf>,
+    /// Separately administered signature and compiler policy.
+    #[arg(long, requires = "release")]
+    pub trust_policy: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+pub struct Restore {
+    /// Current protected fleet policy with the custodian public key.
+    #[arg(long)]
+    pub policy: PathBuf,
+    /// Signed storage receipt, outside the object store.
+    #[arg(long)]
+    pub pin: PathBuf,
+    /// Independent selection from a reviewed rollback request.
+    #[arg(long)]
+    pub manifest_digest: String,
+    #[arg(long)]
+    pub target: String,
+    #[arg(long)]
+    pub platform: PathBuf,
+    /// Current signed snapshots of the enrolled clusters.
+    #[arg(long)]
+    pub snapshots: PathBuf,
+    #[arg(long)]
+    pub store: PathBuf,
+    /// Required to restore a release. Never recovered from storage.
+    #[arg(long)]
+    pub trust_policy: Option<PathBuf>,
+    /// Fresh directory under an existing, private parent.
+    #[arg(long)]
+    pub output: PathBuf,
 }
 
 #[derive(Args, Debug)]

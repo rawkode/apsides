@@ -137,6 +137,16 @@ pub(crate) fn contained(root: &Path, name: &str) -> Result<std::path::PathBuf> {
     Ok(path)
 }
 
+/// Maximum bytes accepted from one named release file, including sidecars.
+#[must_use]
+pub fn payload_limit(name: &str) -> u64 {
+    match name {
+        "controller.oci.tar" => crate::oci::MAX_OCI_BYTES,
+        "apsides-controller" => MAX_BINARY,
+        _ => MAX_DOCUMENT,
+    }
+}
+
 /// Validate immutable payload integrity. This does not confer signature trust.
 ///
 /// # Errors
@@ -216,16 +226,7 @@ pub fn read_release(root: &Path) -> Result<(ReleaseManifest, CompiledPlan, Vec<u
         if name == "release.json" || !is_digest(expected) {
             return reject("invalid or self-referential release file digest");
         }
-        let actual = bounded_read(
-            &contained(root, name)?,
-            if name == "controller.oci.tar" {
-                crate::oci::MAX_OCI_BYTES
-            } else if name == "apsides-controller" {
-                MAX_BINARY
-            } else {
-                MAX_DOCUMENT
-            },
-        )?;
+        let actual = bounded_read(&contained(root, name)?, payload_limit(name))?;
         if raw_digest(&actual) != *expected {
             return reject(format!("release payload digest mismatch: {name}"));
         }

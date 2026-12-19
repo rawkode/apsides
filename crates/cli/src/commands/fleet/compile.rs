@@ -18,8 +18,8 @@ use std::{
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Lock {
-    entry: String,
+pub(super) struct Lock {
+    pub(super) entry: String,
     inputs: Vec<BuildInput>,
     schema_version: String,
 }
@@ -52,12 +52,13 @@ fn declared(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn prepare(
+/// Visit exactly the hash-checked modules. Both the compiler and the
+/// rollback custodian must accept the same canonical, complete closure.
+pub(super) fn locked_source(
     source: &Path,
-    destination: &Path,
-    target: &Target,
     lock_digest: &str,
-) -> Result<PathBuf> {
+    mut visit: impl FnMut(&str, &[u8]) -> Result<()>,
+) -> Result<Lock> {
     if !fs::symlink_metadata(source)?.is_file() {
         return Err("expected a regular source entry".into());
     }
@@ -67,7 +68,7 @@ fn prepare(
     if format!("sha256:{:x}", Sha256::digest(&raw)) != lock_digest {
         return Err("source lock differs from the catalog pin".into());
     }
-    let mut lock: Lock = fleet::decode(std::str::from_utf8(&raw)?, 128 * 1024, "source lock")?;
+    let lock: Lock = fleet::decode(std::str::from_utf8(&raw)?, 128 * 1024, "source lock")?;
     if lock.schema_version != "apsides.dev/source-lock/v1"
         || Path::new(&lock.entry).extension().and_then(|e| e.to_str()) != Some("tsx")
         || declared(root, &lock.entry)? != source
@@ -78,16 +79,28 @@ fn prepare(
     {
         return Err("expected a canonical source lock with room for a target module".into());
     }
-    fs::create_dir(destination)?;
     for input in &lock.inputs {
         let data = bytes(&declared(root, &input.path)?, 1024 * 1024)?;
         if format!("{:x}", Sha256::digest(&data)) != input.sha256 {
             return Err("source module differs from lock".into());
         }
-        let path = destination.join(&input.path);
-        fs::create_dir_all(path.parent().ok_or("missing module parent")?)?;
-        write(&path, &data)?;
+        visit(&input.path, &data)?;
     }
+    Ok(lock)
+}
+
+fn prepare(
+    source: &Path,
+    destination: &Path,
+    target: &Target,
+    lock_digest: &str,
+) -> Result<PathBuf> {
+    fs::create_dir(destination)?;
+    let mut lock = locked_source(source, lock_digest, |name, data| {
+        let path = destination.join(name);
+        fs::create_dir_all(path.parent().ok_or("missing module parent")?)?;
+        write(&path, data)
+    })?;
     write(&destination.join(MODULE), target.module()?.as_bytes())?;
     lock.inputs.push(BuildInput {
         path: MODULE.into(),
