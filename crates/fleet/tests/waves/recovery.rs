@@ -1,3 +1,6 @@
+#[path = "replay_recovery.rs"]
+mod replay_recovery;
+
 use super::{Command, Lab, Test, Ticket, digest, now};
 use deploy::{Phase, RecoveryPoint};
 use fleet::waves::{Action, INTERRUPT, Interruption, OBSERVE_RECOVERY, RECOVERY, Recovery};

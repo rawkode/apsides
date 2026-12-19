@@ -18,6 +18,7 @@ const seed = '0xa551de5'
 const bounds = {
   profile: [6, 3, 'init'],
   waves: [5, 1, 'boundedInit'],
+  recovery: [8, 1, 'init'],
   occurrence: [8, 5, 'boundedInit'],
   routing: [8, 1, 'init'],
   failover: [8, 1, 'init'],
@@ -83,6 +84,8 @@ function verify(cwd, name, checker) {
   const faults = [['mutantStep', faultDepth]]
   if (name === 'waves') faults.push(['mutantRefresh', 3], ['mutantExpiry', 4], ['mutantService', 2],
     ['mutantRetention', 2], ['mutantReadback', 2])
+  if (name === 'recovery') faults.push(['mutantApproval', 3], ['mutantRevision', 3],
+    ['mutantExpiry', 3], ['mutantClaim', 5])
   for (const [mutation, limit] of faults) {
     const broken = check(mutation, limit, 12)
     assert.match(broken, /state invariant [0-9]+ violated/)
