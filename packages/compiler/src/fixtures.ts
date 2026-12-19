@@ -77,8 +77,8 @@ export const buildFixtureOutputs = (ir: ProductionIr) => {
       allowedChanges: ["testOnly:false-to-true", "Deployment container image", "Deployment container imagePullPolicy"],
     },
     limitations: [
-      "Fixture images establish primitive rollout and Pod readiness only; they do not establish application behavior.",
-      "Every declared container is substituted. Commands, arguments, readiness probes and unavailable environment keys require a compatible fixture. The generic cluster runner refuses them before cluster creation. Service accounts, mounts and resource requirements are preserved.",
+      "Fixture images check basic rollout and Pod readiness. Application behavior requires a separate test.",
+      "Every declared container is substituted. Commands, arguments, readiness or liveness probes and unavailable environment keys require a compatible fixture. The generic cluster runner refuses them before cluster creation. Service accounts, mounts and resource requirements are preserved.",
     ],
   };
   const catalogue = fixtureCatalogue(FIXTURE_IMAGE);
