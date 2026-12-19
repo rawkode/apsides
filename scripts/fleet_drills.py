@@ -7,6 +7,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "compatibility"))
 from pins import LIVE
 
 
+def check_scheduling(report):
+    if report != {
+            "kubernetes": "v1.34.3", "scope": "loopback", "syntheticNodes": 5, "eligibleNodes": 4,
+            "sameTicket": True, "sameIR": True, "sameTotals": True, "signature": "verified",
+            "rejectedMeasurementsPerLayout": 8,
+            "fragmented": {"preflight": "held", "podScheduled": False, "reason": "Unschedulable"},
+            "balanced": {"preflight": "fit", "podScheduled": True, "availableReplicas": 0},
+            "controllerChain": ["Deployment", "ReplicaSet", "Pod"], "kubelets": 0,
+            "ticket": "pending", "staging": "held", "productionTouched": False}:
+        raise RuntimeError("unverified placement or scheduling decision")
+
+
 def check_restore(report):
     recovery, gap, audit = report["C7"], report["C8"], report["audit"]
     required = {"audit", "authorization", "facts", "fence", "registry"}

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from fleet_drills import check_edge, check_handoff, check_restore
+from fleet_drills import check_edge, check_handoff, check_restore, check_scheduling
 
 ROOT = Path(__file__).resolve().parents[1]
 APS = ROOT / "target/debug/aps"
@@ -108,6 +108,7 @@ def api(work):
             "taintsAndQueue": "held", "quota": "held", "topology": "held",
             "exchangeOnHold": 0, "scheduler": "unmeasured"}:
         raise RuntimeError("missing placement preflight checks")
+    check_scheduling(run(PY, "-B", "examples/fleet/scheduling/run.py", report=work / "scheduling.json"))
     run(PY, "examples/fleet/lab/admission.py")
     inputs = {**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE)}
     for name, check in (("handoff", check_handoff), ("routing", check_edge)):
