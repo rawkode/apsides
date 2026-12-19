@@ -28,3 +28,20 @@ Inspect `work/first-matrix/stg-us/source/apsides.target.ts` and compare the sibl
 4. In an unprivileged worker, run `aps fleet compile --plan plan.json --target stg-eu --source examples/fleet/program.tsx --output work/stg-eu`. Set the application source's `lockDigest` to `sha256:` followed by the lower-case SHA-256 of the original `apsides.lock.json` file, including its trailing newline. The original lock must cover each human-authored import. Leave the generated target import out of the source lock. Compilation checks the domain, binding, image, replica count, Service and public URL. A compiled plan supplies review material and carries no deployment authority.
 
 For a real repository replace the example application, source pins and inventory together. Use independent release and preview inventories when their freshness and approval schedules differ. A resolution freezes **all** members of its inventory. Preview evidence never counts toward production.
+
+## Diagnose a blocked promotion
+
+Use the [wave policy](../../crates/fleet/WAVES.md) and database from the protected coordinator. Collect fresh snapshots first. This command reads the inputs locally and opens SQLite in read-only mode.
+
+```sh
+aps fleet diagnose --platform platform.json --catalog catalog.json \
+  --snapshots snapshots --policy delivery-policy.json --database /protected/delivery.db
+```
+
+* Check `delivery.asOf`, the checkpoint deadline and review expiry. The command refuses an unwitnessed head or a regressed clock. It cannot update the durable clock or mint a ticket. A zero exit status means a diagnostic report was produced.
+* Compare `plan.state` with `delivery.planDigest`. A matched plan describes build identity. Health is separate. A changed plan lists affected inputs, candidates, enrollment or review context by target. Inspect `retirementReviewRequired` before retiring an old preview. A policy mismatch requires independent enrollment review.
+* Check `clusters` for rejected or missing snapshots. An unresolved plan has no fresh targets. Current signed samples show capture and observation ages, expiry, profile revision and ready versus total nodes. Small negative ages reflect allowed clock skew. Use [placement evidence](../../crates/fleet/PLACEMENT.md) for actual scheduling decisions.
+* Under `delivery.targets`, inspect the lifecycle, pending age, interrupted phase, recorded and reviewed generation, health deadline, `observationDifferences`, `unverifiedPredecessors` and `hold`. A failed probe only reports differing field names. A committed generation can lack current health. A recovered generation needs a new review. An unchanged retained generation needs fresh read-back.
+* For a changed staging hostname, compare the two entries in `plan.targets`. Check the ingress class, TLS profile, namespace, replica count and winning source. One stage can host clusters with different values. Before resuming a job, collect fresh [rollback evidence](../../crates/fleet/RETENTION.md) and follow the [interruption procedure](drill/RECOVERY.md).
+
+The report combines a witnessed point in time with supplied discovery evidence. It makes no live API calls. Neither an empty hold nor matched health authorizes an effect. Use the protected deployment path to recheck all authorities and the actual registry.
