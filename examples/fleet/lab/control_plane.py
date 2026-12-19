@@ -78,15 +78,15 @@ class Api:
                 raise AssertionError(f"{method} {path} got {response.code}, expected {expect}. {message}")
             return json.loads(body) if body.startswith(b"{") else body.decode()
 
-    def kubeconfig(self):
+    def kubeconfig(self, user="lab-admin"):
         # For local components of this disposable control plane only.
-        config = self.folder / "admin.json"
+        config = self.folder / ("kube-" + str(list(self.identities).index(user)) + ".json")
         config.write_text(json.dumps({
             "kind": "Config", "apiVersion": "v1", "current-context": "lab",
             "clusters": [{"name": "lab", "cluster": {"server": self.endpoint,
                          "certificate-authority": str(self.ca)}}],
             "contexts": [{"name": "lab", "context": {"cluster": "lab", "user": "lab"}}],
-            "users": [{"name": "lab", "user": {"token": self.identities["lab-admin"]}}]}))
+            "users": [{"name": "lab", "user": {"token": self.identities[user]}}]}))
         config.chmod(0o600)
         return config
 

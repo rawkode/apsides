@@ -10,7 +10,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from cluster import fast_import
-from contracts import argo_synced, compare_review, flux_synced, reviewed_values, sources, substitute
+from contracts import (argo_synced, compare_review, flux_config_digest, flux_synced,
+                       reviewed_values, sources, substitute)
 from fetch import verify
 from lab import Hold, documents, run
 from live import approved, route_ready
@@ -79,7 +80,7 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(argo_synced(stale, ARGO))
         self.assertFalse(argo_synced(stale, "new-commit"))
         fresh = {"metadata": {"generation": 2}, "status": {"observedGeneration": 2,
-                 "conditions": [{"type": "Ready", "status": "True"}]}}
+                 "conditions": [{"type": "Ready", "status": "True", "observedGeneration": 2}]}}
         rev = "main@sha1:" + ARGO
         git = {**fresh, "status": {**fresh["status"], "artifact": {"revision": rev}}}
         applied = {**fresh, "status": {**fresh["status"], "lastAppliedRevision": rev}}
@@ -89,15 +90,27 @@ class PolicyTests(unittest.TestCase):
                  "spec": {"sourceRef": {"kind": "GitRepository", "name": "review"}},
                  "status": {**fresh["status"], "artifact": {"revision": version},
                             "observedSourceArtifactRevision": rev}}
-        deployed = {"version": 2, "status": "deployed", "chartVersion": version}
+        config = flux_config_digest(values)
+        deployed = {"version": 2, "status": "deployed", "chartVersion": version, "configDigest": config}
         release = {**fresh, "spec": {"values": values}, "status": {
             **fresh["status"], "helmChart": "flux-system/podinfo-podinfo",
+            "lastAttemptedGeneration": 2, "lastAttemptedConfigDigest": config,
             "lastAttemptedRevision": version, "history": [deployed]}}
         for pending in (None, {}, {"metadata": {"generation": 1}}, fresh):
             self.assertFalse(flux_synced(git, applied, pending, ARGO, values, chart))
             self.assertFalse(flux_synced(git, applied, release, ARGO, values, pending))
         self.assertTrue(flux_synced(git, applied, release, ARGO, values, chart))
         self.assertFalse(flux_synced(git, applied, release, ARGO, {"hello": "other"}, chart))
+        # The new chart can be deployed against the previous replica values
+        # before the updated HelmRelease has completed reconciliation.
+        old = flux_config_digest({"hello": "previous"})
+        for delta in ({"observedGeneration": 1}, {"lastAttemptedGeneration": 1},
+                      {"lastAttemptedConfigDigest": old}, {"lastAttemptedConfigDigest": None},
+                      {"history": [{**deployed, "configDigest": old}], "lastAttemptedConfigDigest": old},
+                      {"conditions": [{"type": "Ready", "status": "True", "observedGeneration": 1}]},
+                      {"conditions": fresh["status"]["conditions"] + [{"type": "Reconciling", "status": "True"}]}):
+            pending = {**release, "status": {**release["status"], **delta}}
+            self.assertFalse(flux_synced(git, applied, pending, ARGO, values, chart))
         # Keep Git, Kustomization, Ready and values green while the chart or
         # actually deployed Helm release is still on the preceding revision.
         for stale_part in ({"observedSourceArtifactRevision": "main@sha1:old"},

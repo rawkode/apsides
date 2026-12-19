@@ -1,4 +1,4 @@
-"""Read-only smart HTTP Git endpoint. Run only inside the disposable fixture Pod."""
+"""Read-only smart HTTP Git endpoint for the disposable Pod or a loopback test."""
 import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -6,6 +6,9 @@ REPO = "/tmp/review.git"
 
 
 class GitHandler(BaseHTTPRequestHandler):
+    repo = REPO
+    environment = None
+
     def log_message(self, *_):
         pass
 
@@ -22,7 +25,7 @@ class GitHandler(BaseHTTPRequestHandler):
         cmd = ["git", "upload-pack", "--stateless-rpc"]
         if advertise:
             cmd.append("--advertise-refs")
-        result = subprocess.check_output([*cmd, REPO], input=body, timeout=30)
+        result = subprocess.check_output([*cmd, self.repo], input=body, env=self.environment, timeout=30)
         if advertise:
             result = b"001e# service=git-upload-pack\n0000" + result
         self.send_response(200)

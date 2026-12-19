@@ -1,6 +1,9 @@
 """Narrow review policies used by the partner fixtures. No unbounded Helm or shell evaluator."""
 import copy
+from hashlib import sha256
 import re
+
+import yaml
 
 from lab import canonical, digest, require
 from pins import PODINFO
@@ -89,10 +92,22 @@ def reviewed_values(refs, inputs, inline, permits):
 def ready(obj, condition="Ready"):
     if not isinstance(obj, dict) or not isinstance(obj.get("status"), dict):
         return False
-    generation = obj.get("metadata", {}).get("generation")
-    return any(c.get("type") == condition and c.get("status") == "True" and
-               c.get("observedGeneration", obj["status"].get("observedGeneration")) == generation
-               and generation is not None for c in obj.get("status", {}).get("conditions", []))
+    metadata, status = obj.get("metadata", {}), obj["status"]
+    generation = metadata.get("generation")
+    rows = status.get("conditions", [])
+    matching = [c for c in rows if c.get("type") == condition]
+    return (type(generation) is int and generation > 0 and not metadata.get("deletionTimestamp")
+            and status.get("observedGeneration") == generation and len(matching) == 1
+            and matching[0].get("observedGeneration") == generation and matching[0].get("status") == "True"
+            and not any(c.get("type") in ("Reconciling", "Stalled") and c.get("status") == "True"
+                        for c in rows))
+
+
+def flux_config_digest(values):
+    # chartutil v1.22.1 DigestValues uses sorted YAML. Only claim parity for
+    # the reviewed Podinfo value shapes, with live v1.5.3 as the oracle.
+    encoded = yaml.safe_dump(values, sort_keys=True, width=4096).encode()
+    return "sha256:" + sha256(encoded).hexdigest()
 
 
 def argo_synced(app, commit):
@@ -105,7 +120,7 @@ def argo_synced(app, commit):
             and operation.get("syncResult", {}).get("revision") == commit)
 
 
-def flux_synced(source, sync, release, commit, values, chart=None):
+def flux_synced(source, sync, release, commit, values, chart=None, *, namespace="flux-system"):
     if not all(ready(obj) for obj in (source, sync, release, chart)):
         return False
     # source-controller v1.8.2 with reconcileStrategy Revision adds the
@@ -119,11 +134,13 @@ def flux_synced(source, sync, release, commit, values, chart=None):
     latest = max(history, key=lambda h: h.get("version", 0), default={})
     return (source["status"].get("artifact", {}).get("revision") == revision
             and sync["status"].get("lastAppliedRevision") == revision
-            and helm.get("helmChart") == identity == "flux-system/podinfo-podinfo"
+            and helm.get("helmChart") == identity == f"{namespace}/podinfo-podinfo"
             and ref.get("kind") == "GitRepository" and ref.get("name") == "review"
             and artifact.get("observedSourceArtifactRevision") == revision
             and artifact.get("artifact", {}).get("revision") == version
+            and helm.get("lastAttemptedGeneration") == release["metadata"]["generation"]
             and helm.get("lastAttemptedRevision") == version
+            and latest.get("configDigest") == helm.get("lastAttemptedConfigDigest") == flux_config_digest(values)
             and latest.get("status") == "deployed" and latest.get("chartVersion") == version
             and canonical(release.get("spec", {}).get("values")) == canonical(values))
 
