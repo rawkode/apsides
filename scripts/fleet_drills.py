@@ -17,6 +17,22 @@ ARGO_COMMITS = [
 ]
 
 
+def check_signals(report):
+    expected = {
+        "inactive generation", "wrong publisher", "publisher metadata", "unreviewed bootstrap",
+        "missing output enrollment", "missing checkpoint", "incorrect checkpoint", "forged template",
+        "stale output 2", "stale output 3", "stale checkpoint", "previous template",
+        "replaced publisher", "replaced source", "source replaced before rollout",
+        "output replaced before rollout", "replaced handler output", "publisher frozen",
+        "handler frozen", "rollout frozen",
+    }
+    if (report["generations"] != [1, 1, 1, 2, 2] or report["invocations"] != 5
+            or report["checkpoints"] != 3 or report["rejected"] != len(expected)
+            or len(report["holds"]) != len(expected) or set(report["holds"]) != expected
+            or report["podReadiness"] != "not measured" or report["staging"] != "held"):
+        raise RuntimeError("incomplete fleet signal evidence")
+
+
 def check_argo(report):
     expected = {
         "passed": True, "argo": "v3.3.8", "kubernetes": "v1.34.3", "commits": ARGO_COMMITS,

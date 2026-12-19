@@ -50,6 +50,10 @@ observed non-sensitive ConfigMaps feed a handler. An output may feed a rollout.
 The profile is a guard, never a signal. Live environment injection, arbitrary
 volumes and Secret inputs remain outside this fleet workload contract.
 
+The Kubernetes root CA publisher owns `kube-root-ca.crt`. It cannot be
+enrolled as a fleet signal, output or managed ConfigMap. A handler with no
+outputs can still receive its own independently enrolled input updates.
+
 The checkpoint identifies the code and inputs. Correctness of output data
 depends on the enrolled runtime and reviewed handler. Admission does not
 execute user code. Independent reads across objects cannot make a Kubernetes
@@ -66,4 +70,5 @@ Deployment generations `1, 1, 1, 2, 2`. Twenty negative cases cover bootstrap,
 publisher isolation, stale and missing revisions, replaced identities and
 profile freeze. The verifier cannot list ConfigMaps or Secrets. The harness
 explicitly drives the events and uses a simulated registry transition.
+No QA health is issued. Staging remains held.
 It does not start a continuous controller or infer Pod readiness.

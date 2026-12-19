@@ -91,7 +91,9 @@ def exercise(api, drill, active, writer, user, publisher):
     signal = api.request(INPUT, user=publisher)
     reject("inactive generation", INPUT, signal, publisher)
     drill.apply_effect(active)
-    drill.complete(active)
+    # Finishing the simulated fence handoff admits this generation, but no
+    # deployment health or activation receipt has been measured for waves.
+    drill.finish(active, True)
     reject("wrong publisher", INPUT, signal)
     changed = deepcopy(signal)
     changed["metadata"]["labels"] = {"extra": "label"}
@@ -168,7 +170,12 @@ def exercise(api, drill, active, writer, user, publisher):
     reject("rollout frozen", SHOP, current)
     if api.request(SHOP) != current or api.request(INPUT) != signal or api.request(OUTPUT) != stored:
         raise AssertionError("hold reached storage")
+    state = drill.waves.read()
+    if (not state["anchored"] or state["verified"] or "health" in state["progress"]["qa"]
+            or set(state["eligible"]).intersection({"stg-eu", "stg-us"})):
+        raise AssertionError("unmeasured workload health allowed staging")
     return {"generations": generations, "invocations": len(versions), "checkpoints": 3,
+            "staging": "held",
             "rejected": len(denied), "holds": denied, "podReadiness": "not measured"}
 
 
