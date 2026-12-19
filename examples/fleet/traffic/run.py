@@ -1,5 +1,6 @@
 """An opt-in local rehearsal with two API servers and disposable application containers."""
 from contextlib import contextmanager
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ from staging import EU, US, Staging, NAMES, url
 from demo import write
 from journal import load, now
 from exercise import ROOT, USERS, control_plane
+from control_plane import ports
+from recheck import retarget
 
 
 @contextmanager
@@ -43,7 +46,7 @@ def reject_change(drill, folder, kind, action):
     require(drill.waves.read()["head"] == head, "tampering changed the journal")
 
 
-def run(drill):
+def run(drill, port):
     # The previous US deployment is an isolated baseline, outside the test release journal.
     previous = drill.compile_us("previous", previous=True)
     equivalent = drill.compile_us("equivalent", equivalent=True)
@@ -116,7 +119,9 @@ def run(drill):
                     not drill._effect("prod").exists(),
                     "wrong recovered state")
             require(current == drill.apply(US, equivalent), "route restart caused another rollout")
-        return {"mode": "local-containers-and-isolated-apis", "staging": drill.receipts,
+            before_rotation = deepcopy(drill.receipts)
+            rotation = retarget(drill, eu, port, route)
+        return {"mode": "local-containers-and-isolated-apis", "staging": before_rotation, "retarget": rotation,
                 "previous": previous_reply, "productionTouched": False,
                 "editedIR": "rejected", "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",
                 "sameInput": "unchanged", "equivalentEdit": "unchanged", "restart": "unchanged",
@@ -126,9 +131,11 @@ def run(drill):
 
 def main():
     os.umask(0o077)
-    with tempfile.TemporaryDirectory() as root, control_plane(USERS) as eu, control_plane(USERS) as us:
+    port, = ports(1)
+    with (tempfile.TemporaryDirectory() as root, control_plane(USERS, webhook_port=port) as eu,
+          control_plane(USERS) as us):
         with Staging(ROOT / "target/debug/aps", Path(root) / "staging", {EU: eu, US: us}) as drill:
-            result = run(drill)
+            result = run(drill, port)
     print(json.dumps(result, indent=2))
 
 

@@ -20,6 +20,16 @@ Inspect `traffic.json` in the new `work/fleet-evidence/traffic-*` directory. Onl
 4. Journal EU success while US still serves the previous host. Require the signed delivery gate to deny pre-production. Apply the reviewed US change and require Deployment generation 2, an unchanged Service and unchanged EU receipt. Only then can both observations make pre-production eligible.
 5. Replay the same plan and then explicitly set the inherited replica count. Compare complete object read-backs including UID, generation and resourceVersion. Stop the US route, require a failed connection and record a negative observation. Recreate the US application and route, refresh the signed observation, verify eligibility and replay the witnessed journal. Never start production.
 
+6. Install mTLS validating admission on the EU API, freeze the profile and drain the original generation. Publish a new EU DNS zone, read back the exact ConfigMap version and recompile. No cluster transport or application change is permitted on the US target. Require `shop.next.eu.staging.example.com` to serve both EU replicas and reject the old hostname. Compare the complete US resources before and after. The US Service, Deployment and binding ConfigMap must be byte-for-byte unchanged, including resource versions.
+
+## Keeping a healthy peer
+
+An unchanged target is eligible for read-back only when the new signed review supplies its original activation receipt digest in `retainedReceipts`. The whole per-target enrollment, source vector, route, profile, IR, permission surface, trust policies, physical generation and immutable release must match. A peer's platform edit can change the global plan digest without changing this identity.
+
+A retained generation appears under `revalidatable` when its predecessors permit rechecking. It cannot obtain a new executor ticket. Use the new subject from the read-only `preview` command and a fresh observer-signed `revalidate` command with purpose `apsides.dev/generation-revalidation/v1`. Compare the Service UID, registry version, generation and artifact to the original receipt. Keep the original activation ticket for audit. Health is a separate observation bound to the new review. Production requires fresh approval of the new subject and predecessor evidence even for an unchanged release.
+
+The `retarget` section in `traffic.json` records a fresh US TLS and application probe. Pre-production stays held until the reconfigured EU site also supplies healthy observations. No production ticket is issued.
+
 ## Evidence boundary
 
 The Service UID and stored Deployment generation come from Kubernetes. The HTTP responses come from real Docker containers launched by the harness. The lab uses a local TLS forwarding process for each route. It does not run a scheduler, kubelet, Kubernetes Service dataplane, public DNS, cert-manager or the named ingress implementations. The diagnostic image reports configuration supplied to it. The fixture separately pins the actual container image by digest. QA, approval keys, the release registry and writer drain are test doubles. See the [admission lab](../platform/ADMISSION.md) and [activation drill](../drill/README.md) for the separate writer and deployment checks. Require full cluster and hosted identity evidence before using this as a release qualification.

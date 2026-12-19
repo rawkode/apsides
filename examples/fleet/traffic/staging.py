@@ -84,6 +84,7 @@ class Staging(Fixture):
         self.probes = {}
         self.receipts = {}
         self.samples = {}
+        self.artifacts = self.output / "original"
 
     def enroll(self, registry, output):
         versions = {}
@@ -204,17 +205,25 @@ class Staging(Fixture):
 
     def observe(self, reservation):
         subject = reservation["ticket"]["subject"]
+        if subject["target"] in self.servers:
+            require(reservation["ticket"] == self.ticket(subject["target"]), "wrong ticket")
+        self.observe_subject(subject)
+
+    def observe_subject(self, subject):
         target = subject["target"]
         if target not in self.servers:
-            return super().observe(reservation)
+            return super().observe_subject(subject)
+        state = self.waves.read()["progress"][target]
+        admitted = state.get("revalidation") or state["committed"]["ticket"]
+        require(admitted["subject"] == subject and subject["reviewDigest"] == self.review_digest,
+                "health does not match the latest subject")
         self.check_profile(target)
         entry = self.plan["targets"][target]
         observed = self.probes[target]()
         folder, pin = self.applied[target]
-        require(reservation["ticket"] == self.ticket(target) and subject["release"]["irDigest"] == pin,
-                "observed the wrong applied release")
+        require(subject["release"]["irDigest"] == pin, "observed the wrong applied release")
         objects(folder, pin)
-        objects(self.output / "original" / target, pin)
+        objects(self.artifacts / target, pin)
         self.check_profile(target)
         require(all(self.live(target, key) == obj for key, obj in self.stored[target].items()),
                 "observed resource or allocation changed")

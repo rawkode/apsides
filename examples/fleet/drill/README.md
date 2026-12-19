@@ -49,6 +49,8 @@ With `kube-apiserver` and `etcd` on PATH and loopback sockets enabled, run the f
 python3 examples/fleet/drill/activation.py
 ```
 
+The QA exercise reads the exact admitted source version after publication, witnesses the next epoch, holds stale projections and refreshes the projected ConfigMap. A newly approved writer applies the changed host with an existing UID and resource version. The old principal must remain blocked. A read-back of the Service UID is recorded without claiming Pod health.
+
 This exercise starts a private API server and etcd, establishes separate platform and QA namespace identities, and installs the signed local projection against the actual source resourceVersion. A synthetic GitHub-shaped issuer signs an RS256 token. A pinned loopback TLS provider returns a short-lived TokenRequest credential for the bootstrap reads. The test verifies a real API denial of a dry-run projection update. That bootstrap identity requests a separate, Secret-bound token for the approved deployment ServiceAccount. An empty Secret in the disposable control namespace anchors the credential to its UID.
 
 The drill temporarily grants each identity permission to list Secrets in `kube-system`, one at a time. The API verifies the grant through SelfSubjectAccessReview without listing any Secrets. A clean bootstrap credential cannot hide an overprivileged issued credential. The drill checks rejection, revocation and successful authorization with unchanged protected ConfigMap versions. The issued account has no workload writer roles.

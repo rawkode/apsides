@@ -44,6 +44,7 @@ def expected(target, host):
         ("stg-us", "shop.us.staging.example.com"),
         ("stg-us", "previous.us.staging.example.com"),
         ("stg-eu", "shop.eu.staging.example.com"),
+        ("stg-eu", "shop.next.eu.staging.example.com"),
     }, "unexpected test route")
     return {"target": target, "image": PODINFO, "url": "https://" + host}
 
