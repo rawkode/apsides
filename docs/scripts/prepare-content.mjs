@@ -11,6 +11,7 @@ const pages = [
   ["concepts/inventory-prune-upgrades.md", "concepts/inventory-prune-upgrades.md"],
   ["guides/typescript-authoring.md", "guides/typescript-authoring.md"],
   ["guides/build-and-deploy.md", "guides/build-and-deploy.md"],
+  ["guides/environment-delivery.md", "guides/environment-delivery.md"],
   ["guides/custom-resources.md", "guides/custom-resources.md"],
   ["guides/surface-diff.md", "guides/surface-diff.md"],
   ["guides/event-handlers.md", "guides/event-handlers.md"],

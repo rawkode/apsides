@@ -21,6 +21,12 @@ hero:
   <p>Apsides is under active implementation. Candidate builds and focused lifecycle runs exist, but Apsides is not ready for production use. Start with the <a href="/reference/status/">implementation status</a> before evaluating it for a cluster.</p>
 </div>
 
+## Try a multi-cluster release
+
+[Compile one application for seven targets](guides/environment-delivery.md), compare EU and US staging manifests and rehearse an interrupted promotion. Then try the [twelve TypeScript handlers](../examples/reactive/README.md) for configuration, monitoring, traffic shifts and recovery. Both walkthroughs start locally.
+
+The [environment-first roadmap](ROADMAP.md) maps each capability to tests and lists what a production deployment still needs.
+
 ## Names used by the current implementation
 
 **Apsides** is the project. The current CLI command is `aps`; commands in this

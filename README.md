@@ -9,9 +9,16 @@ The implementation follows the [specification](docs/reference/SPEC.md).
 [current status](docs/reference/STATUS.md) before relying on a build or test
 result.
 
-The [environment-first GitOps roadmap](docs/ROADMAP.md) proposes how to
-compile and deploy one application across clusters with different routing
-and scaling settings. It includes the tests required before rollout.
+[Compile one application for seven targets](docs/guides/environment-delivery.md)
+and compare two staging clusters with different DNS names, ingress classes
+and replica counts. Rehearse an interrupted promotion without cluster access.
+The [environment-first roadmap](docs/ROADMAP.md) links the implementation,
+upstream GitOps examples and remaining release gates.
+
+Try the [twelve TypeScript decisions](examples/reactive/README.md) for
+monitoring, promotion, blue-green and canary rollouts, previews and recovery.
+The [verification guide](verification/README.md) explains how to replay their
+safety checks and where the models stop.
 
 ## Authoring
 
