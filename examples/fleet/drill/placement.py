@@ -52,7 +52,9 @@ def checks(api, drill, pending, invocation, reject_before_exchange):
                     "unsafe capacity proof accepted")
             return
         require((reply.returncode != 0) == bool(holds), "unexpected placement exit")
-        summary = json.loads(reply.stdout)
+        result = json.loads(reply.stdout)
+        summary = result["assessment"]
+        require(now() < result["validUntil"] <= summary["validUntil"], "unsafe preflight lifetime")
         require(summary["holds"] == (holds or []) and summary["surge"] == 1
                 and summary["replicas"] == 1 and summary["ticketDigest"] == digest(claim)
                 and summary["evidenceDigest"] == digest(signed), "inconsistent capacity decision")

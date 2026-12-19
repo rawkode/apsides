@@ -19,6 +19,7 @@ use fleet::{
 use kube::{Client, Config};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -200,10 +201,35 @@ impl Reservation {
         )?)
     }
 
-    fn check_placement(&self, expected: &Assessment) -> Result<()> {
-        let current = document(&self.descriptor.placement, "placement evidence")?;
-        expected.check_current(&current, now()?)?;
-        Ok(())
+    fn check_placement(&self, expected: &Assessment, deadline: i64) -> Result<()> {
+        after_read(
+            deadline.min(expected.valid_until()),
+            || {
+                let current = document(&self.descriptor.placement, "placement evidence")?;
+                expected.check_current(&current, now()?)?;
+                Ok(())
+            },
+            now,
+        )
+    }
+
+    fn approved_plan(&self) -> Result<CompiledPlan> {
+        let (manifest, plan, bytes) = release::read_release(&self.descriptor.release)?;
+        let source = self
+            .reviewed
+            .resolution
+            .sources
+            .get("application")
+            .ok_or("missing source")?;
+        if format!("sha256:{:x}", Sha256::digest(&bytes))
+            != self.ticket.subject.release.release_digest
+            || manifest.source.repository != format!("https://github.com/{}", source.repository)
+            || manifest.source.commit != source.revision
+        {
+            return Err("release manifest or source differs from approval".into());
+        }
+        self.check_plan(&plan)?;
+        Ok(plan)
     }
 
     fn check_plan(&self, plan: &CompiledPlan) -> Result<()> {
@@ -254,6 +280,29 @@ impl Reservation {
     }
 }
 
+/// A file read or a signature check can consume the last second of a
+/// shorter authority, even while an older monotonic timeout is still valid.
+fn after_read(
+    end: i64,
+    read: impl FnOnce() -> Result<()>,
+    clock: impl Fn() -> Result<i64>,
+) -> Result<()> {
+    let start = clock()?;
+    if start >= end {
+        return Err("activation evidence expired before final read".into());
+    }
+    let elapsed = Instant::now();
+    read()?;
+    let finished = clock()?;
+    if finished < start
+        || finished >= end
+        || elapsed.elapsed().as_secs() >= u64::try_from(end - start)?
+    {
+        return Err("activation evidence expired during final read".into());
+    }
+    Ok(())
+}
+
 /// Snapshot a monotonic deadline in addition to the journals' wall clock
 /// watermarks. A late network response cannot extend a subordinate credential.
 fn deployment_deadline(grant: u64, permit: i64, review: i64) -> Result<Instant> {
@@ -283,12 +332,11 @@ pub(super) fn preflight(path: &Path) -> Result<()> {
         .clusters
         .get(&reservation.binding()?.cluster_binding)
         .ok_or("missing cluster")?;
-    let (_, plan, _) = release::read_release(&reservation.descriptor.release)?;
-    reservation.check_plan(&plan)?;
+    let plan = reservation.approved_plan()?;
     let assessment = reservation.assess(&plan, cluster)?;
-    reservation.check_authority()?;
-    reservation.check_placement(&assessment)?;
-    crate::report::emit(&assessment)?;
+    let valid_until = reservation.check_authority()?.min(assessment.valid_until());
+    reservation.check_placement(&assessment, valid_until)?;
+    crate::report::emit(&json!({"assessment":assessment, "validUntil":valid_until}))?;
     Ok(assessment.allow()?)
 }
 
@@ -299,19 +347,19 @@ impl Authority {
         platform.validate(now()?)?;
         let policy: Identity = document(&paths.identity_policy, "workload identity policy")?;
         let cluster = reservation.exchange_scope(&policy, &platform)?;
-        let (_, plan, _) = release::read_release(&paths.release)?;
-        reservation.check_plan(&plan)?;
+        let plan = reservation.approved_plan()?;
         let identity_digest = digest(&policy)?;
         let placement = reservation.assess(&plan, &cluster)?;
         placement.allow()?;
         if pin.is_some_and(|digest| digest != placement.evidence_digest()) {
             return Err("placement differs from preflight".into());
         }
-        reservation.check_placement(&placement)?;
+        let authority_end = reservation.check_authority()?;
+        reservation.check_placement(&placement, authority_end)?;
         let placement_end = placement.valid_until();
         let placement_deadline = deployment_deadline(
             u64::try_from(placement_end)?,
-            reservation.check_authority()?,
+            authority_end,
             reservation.reviewed.expires_at,
         )?;
         let grant = exchange::grant(
@@ -321,8 +369,8 @@ impl Authority {
             &reservation.ticket.executor,
             || {
                 reservation.check_identity(&identity_digest)?;
-                reservation.check_authority()?;
-                reservation.check_placement(&placement)?;
+                let until = reservation.check_authority()?;
+                reservation.check_placement(&placement, until)?;
                 if Instant::now() >= placement_deadline {
                     return Err("expired placement deadline".into());
                 }
@@ -498,15 +546,23 @@ impl Authority {
         let input = discovery::read(&source, &self.cluster.kube_system_uid)?;
         let verified = discovery::verify_projection(&projected, b)?;
         self.reservation.check_identity(&self.identity_digest)?;
-        self.reservation.check_authority()?;
-        let time = now()?;
-        verified.check_source(&input, time)?;
-        self.reservation.check_placement(&self.placement)?;
-        self.placement.require_fit(&verified.snapshot, now()?)?;
-        if u64::try_from(time)? >= self.expires_at {
-            return Err("deployment grant expired".into());
-        }
-        Ok(())
+        let until = self
+            .reservation
+            .check_authority()?
+            .min(verified.valid_until()?)
+            .min(i64::try_from(self.expires_at)?)
+            .min(self.placement.valid_until());
+        after_read(
+            until,
+            || {
+                self.reservation.check_placement(&self.placement, until)?;
+                let time = now()?;
+                verified.check_source(&input, time)?;
+                self.placement.require_fit(&verified.snapshot, time)?;
+                Ok(())
+            },
+            now,
+        )
     }
 }
 

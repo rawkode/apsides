@@ -72,6 +72,32 @@ fn temporary(value: &impl Serialize) -> Result<NamedTempFile> {
     Ok(file)
 }
 
+#[test]
+fn crossing_a_shorter_authority_during_the_last_read_is_not_success() -> Result<()> {
+    let deadlines = [110, 100, 90, 80];
+    for (index, name) in ["permit", "projection", "grant", "placement"]
+        .iter()
+        .enumerate()
+    {
+        let mut caps = deadlines;
+        caps[index] = 70;
+        let expiry = *caps.iter().min().ok_or("no deadlines")?;
+        for done in [68, 69, 70, 72] {
+            let clock = std::cell::Cell::new(69_i64);
+            let result = super::after_read(
+                expiry,
+                || {
+                    clock.set(done);
+                    Ok(())
+                },
+                || Ok(clock.get()),
+            );
+            assert_eq!(result.is_ok(), done == 69, "wrong decision for {name}");
+        }
+    }
+    Ok(())
+}
+
 fn wrong_inputs(context: &Invocation) -> Result<()> {
     let mut wrong = context.clone();
     let mut ticket: Ticket = document(&wrong.ticket, "ticket")?;
@@ -205,6 +231,18 @@ async fn authorized() -> Result<()> {
     let provider = Provider::deployment(lab.credential.clone(), "1").await?;
     let context = lab.context(&provider)?;
     let reservation = Reservation::load(context)?;
+    let mut alternate = reservation.clone();
+    alternate.descriptor.release = alternate.descriptor.release.with_file_name("alternate");
+    let descriptor = temporary(&alternate.descriptor)?;
+    refused(
+        super::preflight(descriptor.path()),
+        "release manifest or source differs",
+    )?;
+    refused(
+        Authority::authenticate(alternate, None).await,
+        "release manifest or source differs",
+    )?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
     let path = reservation.descriptor.release.join("sbom.json");
     let original = fs::read(&path)?;
     fs::write(&path, b"{}")?;
