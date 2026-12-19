@@ -41,7 +41,7 @@ use crate::{Observation, RuntimeError};
 /// this one is written by the runtime itself, after a handler invocation
 /// succeeds, onto the handler's own *output* object, recording which input
 /// revision that output now reflects.
-pub(crate) const HANDLER_INPUT_REVISION_ANNOTATION: &str = "apsides.dev/handler-input-revision";
+pub(crate) use compiler_core::HANDLER_INPUT_REVISION_ANNOTATION;
 
 /// Converts one of `compiler_core::handler_budgets`' `u64` constants to
 /// `usize`.
@@ -123,17 +123,8 @@ fn compute_input_revision(
     handler: &Handler,
     inputs: &BTreeMap<String, Value>,
 ) -> Result<String, RuntimeError> {
-    let mut outputs = handler.outputs.clone();
-    outputs.sort();
-    compiler_core::digest(&json!({
-        "handlerId": handler.id,
-        "bundleSha256": handler.bundle_sha256,
-        "export": handler.export,
-        "outputs": outputs,
-        "trigger": handler.trigger.input,
-        "inputs": inputs,
-    }))
-    .map_err(|error| RuntimeError::Plan(error.to_string()))
+    compiler_core::handler_input_revision(handler, inputs)
+        .map_err(|error| RuntimeError::Plan(error.to_string()))
 }
 
 /// `event = { id, trigger, inputs: {<inputId>: {data}} }`; `id` is a hash
@@ -1187,6 +1178,19 @@ mod tests {
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect(),
             resource_version: "1".into(),
+        }
+    }
+
+    #[test]
+    fn revision_requires_the_exact_declared_input_set() {
+        let handler = handler("sync", &["settings"], &["flags"]);
+        assert!(compute_input_revision(&handler, &BTreeMap::new()).is_err());
+        for ids in [vec!["wrong"], vec!["settings", "extra"]] {
+            let snapshots = ids
+                .into_iter()
+                .map(|id| (id.to_owned(), json!({})))
+                .collect();
+            assert!(compute_input_revision(&handler, &snapshots).is_err());
         }
     }
 

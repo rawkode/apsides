@@ -3,8 +3,10 @@ use serde_json::Value;
 
 pub const IR_SCHEMA: &str = "apsides.dev/ir/v2";
 pub const REVISION_ANNOTATION: &str = "apsides.dev/revision";
-/// Reserved label marking a managed `ConfigMap` as a handler output: required
-/// on every `handlerOutput` resource, rejected on every other resource.
+/// Revision of the observed inputs and handler code behind an output.
+pub const HANDLER_INPUT_REVISION_ANNOTATION: &str = "apsides.dev/handler-input-revision";
+/// Reserved label marking a managed `ConfigMap` as a handler output. Only
+/// `handlerOutput` resources can carry this label.
 pub const HANDLER_OUTPUT_LABEL: &str = "apsides.dev/handler-output";
 /// The only supported handler trigger kind in this increment.
 pub const HANDLER_TRIGGER_INPUT_CHANGED: &str = "input-changed";
