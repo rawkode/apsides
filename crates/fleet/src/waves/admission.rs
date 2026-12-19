@@ -1,9 +1,22 @@
 //! One pure transition function is shared by the live journal and trace tests.
 use super::{
     Approval, Book, Command, DRAIN, Drain, Error, HEALTH, Health, PRODUCTION, Policy, Progress,
-    RECEIPT, REVIEW, Receipt, Resolved, Result, Review, Signed, Stage, Ticket, digest, label,
-    require, sha256, timely,
+    RECEIPT, REVALIDATION, REVIEW, Receipt, Resolved, Result, Revalidation, Review, Signed, Stage,
+    Ticket, digest, label, require, sha256, timely,
 };
+
+impl Progress {
+    fn active(&self) -> Result<(&Receipt, &super::Subject, i64)> {
+        let receipt = self
+            .committed
+            .as_ref()
+            .ok_or(Error::Invalid("health before activation"))?;
+        Ok(self.revalidation.as_ref().map_or(
+            (receipt, &receipt.ticket.subject, receipt.observed_at),
+            |proof| (receipt, &proof.subject, proof.observed_at),
+        ))
+    }
+}
 
 impl Book {
     pub(super) fn current(&self, now: i64) -> Result<&Review> {
@@ -30,6 +43,7 @@ impl Book {
         r.verify_graph(policy)?;
         // Membership changes require explicit retirement in the independent
         // namespace lifecycle journal. Never discard outstanding reservations.
+        let mut keep = std::collections::BTreeMap::new();
         if let Some(old) = &self.review {
             let a = &old.payload;
             require(
@@ -45,9 +59,23 @@ impl Book {
                     .progress
                     .get(id)
                     .ok_or(Error::Invalid("missing target progress"))?;
-                let current = last
-                    .committed
-                    .as_ref()
+                let active = last.committed.as_ref().or(last.retained.as_ref());
+                if let Some(receipt) = active
+                    && item == previous
+                {
+                    require(
+                        last.pending.is_none()
+                            && last.recovered.is_none()
+                            && last.drained_sequence.is_none()
+                            && a.resolution.sources == r.resolution.sources
+                            && a.resolution.checked_target(id)?
+                                == r.resolution.checked_target(id)?,
+                        "cannot retain a changed target or trust context",
+                    )?;
+                    keep.insert(id.clone(), digest(receipt)?);
+                    continue;
+                }
+                let current = active
                     .or(last.recovered.as_ref())
                     .map(|c| &c.generation)
                     .or(previous.expected_generation.as_ref());
@@ -59,9 +87,7 @@ impl Book {
                         })
                         && last.drained_sequence.map_or_else(
                             || {
-                                previous
-                                    .sequence
-                                    .checked_add(u64::from(last.committed.is_some()))
+                                previous.sequence.checked_add(u64::from(active.is_some()))
                                     == Some(item.sequence)
                             },
                             |next| item.sequence == next,
@@ -70,10 +96,20 @@ impl Book {
                 )?;
             }
         }
+        require(
+            keep == r.retained_receipts,
+            "each retained generation needs exact review of its original receipt",
+        )?;
         for id in r.releases.keys() {
             let status = self.progress.entry(id.clone()).or_default();
             status.drained_sequence = None;
-            status.committed = None;
+            status.retained = if keep.contains_key(id) {
+                status.committed.take().or_else(|| status.retained.take())
+            } else {
+                status.committed = None;
+                None
+            };
+            status.revalidation = None;
             status.recovered = None;
             status.approval = None;
             status.health = None;
@@ -99,15 +135,13 @@ impl Book {
             .as_ref()
             .ok_or(Error::Invalid("no predecessor health"))?;
         let current = self.current(now)?.resolution.checked_target(id)?;
-        let active = peer
-            .committed
-            .as_ref()
-            .ok_or(Error::Invalid("predecessor not committed"))?;
+        let (active, subject, observed_at) = peer.active()?;
         require(
             current.preview.as_ref().is_none_or(|p| p.expires_at > now)
                 && h.healthy
-                && h.subject == active.ticket.subject
-                && h.observed_at >= active.observed_at
+                && h.subject == *subject
+                && h.subject.revision == self.current(now)?.revision
+                && h.observed_at >= observed_at
                 && timely(h.observed_at, now, policy.health_ttl_seconds)
                 && h.expires_at > now
                 && h.tls_valid_until > now
@@ -247,7 +281,10 @@ impl Book {
     ) -> Result<()> {
         let status = self.gate(policy, target, now)?;
         require(
-            status.pending.is_none() && self.available(policy) && label(executor),
+            status.pending.is_none()
+                && status.retained.is_none()
+                && self.available(policy)
+                && label(executor),
             "already started, invalid actor or parallel budget reached",
         )?;
         let ticket = Ticket {
@@ -283,17 +320,56 @@ impl Book {
         Ok(())
     }
 
+    // Keep the historical activation ticket intact. This observer may attest
+    // continuity under a fresh review, never create an executor reservation.
+    fn revalidate(
+        &mut self,
+        policy: &Policy,
+        signed: &Signed<Revalidation>,
+        now: i64,
+    ) -> Result<()> {
+        let proof = signed.verify(REVALIDATION, &policy.observer_key)?;
+        let id = &proof.subject.target;
+        let review = self.current(now)?;
+        let status = self.gate(policy, id, now)?;
+        let previous = status
+            .retained
+            .as_ref()
+            .ok_or(Error::Invalid("no unchanged activation"))?;
+        require(
+            status.pending.is_none()
+                && proof.subject == review.subject(id)?
+                && proof.subject.release == previous.ticket.subject.release
+                && proof.prior_receipt_digest == digest(previous)?
+                && proof.observed_at >= review.issued_at
+                && proof.observed_at >= previous.observed_at
+                && status
+                    .approval
+                    .as_ref()
+                    .is_none_or(|a| proof.observed_at >= a.issued_at)
+                && timely(proof.observed_at, now, policy.health_ttl_seconds)
+                && proof.generation == previous.generation
+                && proof.artifact_digest == previous.artifact_digest
+                && proof.registry_revision == previous.registry_revision
+                && proof.service_uid == previous.service_uid
+                && sha256(&proof.evidence_digest)
+                && proof.evidence_digest != previous.evidence_digest,
+            "unchanged activation differs from the fresh observation",
+        )?;
+        let state = self.status_mut(id)?;
+        state.committed = state.retained.take();
+        state.revalidation = Some(proof.clone());
+        Ok(())
+    }
+
     fn observe(&mut self, policy: &Policy, signed: &Signed<Health>, now: i64) -> Result<()> {
         let sample = signed.verify(HEALTH, &policy.observer_key)?;
         let state = self.status_mut(&sample.subject.target)?;
-        let done = state
-            .committed
-            .as_ref()
-            .ok_or(Error::Invalid("health before activation"))?;
+        let (_, subject, observed_at) = state.active()?;
         require(
-            sample.subject == done.ticket.subject
+            sample.subject == *subject
                 && sample.sequence > 0
-                && sample.observed_at >= done.observed_at
+                && sample.observed_at >= observed_at
                 && timely(sample.observed_at, now, policy.health_ttl_seconds)
                 && sample.expires_at > now
                 && sample.expires_at
@@ -393,6 +469,7 @@ impl Book {
                 self.start(policy, target, executor, now, head)?;
             }
             Command::Complete { receipt } => self.complete(policy, receipt, now)?,
+            Command::Revalidate { revalidation } => self.revalidate(policy, revalidation, now)?,
             Command::Observe { health } => self.observe(policy, health, now)?,
             Command::Abandon { drain } => self.abandon(policy, drain, now)?,
             Command::Reconcile { receipt, drain } => self.reconcile(policy, receipt, drain, now)?,

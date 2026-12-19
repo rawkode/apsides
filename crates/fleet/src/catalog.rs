@@ -123,6 +123,9 @@ pub struct Resolution {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Resolved {
     pub candidate_digest: String,
+    /// Complete platform enrollment and transport trust for this target.
+    /// A peer's profile change may alter the fleet-wide digest independently.
+    pub enrollment_digest: String,
     pub stage: Stage,
     pub requires: Vec<String>,
     pub replica_sources: BTreeMap<String, u32>,
@@ -205,6 +208,7 @@ impl Resolution {
             .ok_or(Error::Invalid("unknown target"))?;
         require(
             t.input.id == id
+                && sha256(&t.enrollment_digest)
                 && t.input_digest == digest(&t.input)?
                 && t.input.profile.target == id
                 && t.input.profile.valid_until == t.preview.as_ref().map(|p| p.expires_at)
@@ -535,6 +539,7 @@ impl Catalog {
         let candidate_digest = candidate(&input.image, &self.sources, e.preview.as_ref())?;
         Ok(Resolved {
             candidate_digest,
+            enrollment_digest: digest(&(e, c))?,
             stage: e.stage,
             requires,
             replica_sources,

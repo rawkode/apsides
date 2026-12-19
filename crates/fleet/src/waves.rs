@@ -24,6 +24,7 @@ pub const REVIEW: &str = "apsides.dev/delivery-review/v1";
 pub const PRODUCTION: &str = "apsides.dev/production-approval/v1";
 pub const HEALTH: &str = "apsides.dev/target-health/v1";
 pub const RECEIPT: &str = "apsides.dev/activation-receipt/v1";
+pub const REVALIDATION: &str = "apsides.dev/generation-revalidation/v1";
 pub const DRAIN: &str = "apsides.dev/delivery-drain/v1";
 pub const CHECKPOINT: &str = "apsides.dev/delivery-checkpoint/v1";
 
@@ -104,6 +105,9 @@ pub struct Review {
     pub retain_until: i64,
     pub resolution: Resolution,
     pub releases: BTreeMap<String, Release>,
+    /// Deliberate opt-in per unchanged target, bound to its original receipt.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub retained_receipts: BTreeMap<String, String>,
 }
 
 /// Commitments include target membership, every source, approval generation,
@@ -150,6 +154,20 @@ pub struct Receipt {
     pub registry_revision: String,
     /// UID read from the applied workload inventory by the independent observer.
     /// A DNS name and a TLS certificate alone do not identify the Service.
+    pub service_uid: String,
+    pub evidence_digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Revalidation {
+    /// Exact placement under the new review, including the unchanged release.
+    pub subject: Subject,
+    pub prior_receipt_digest: String,
+    pub observed_at: i64,
+    pub generation: String,
+    pub artifact_digest: String,
+    pub registry_revision: String,
     pub service_uid: String,
     pub evidence_digest: String,
 }
@@ -223,6 +241,9 @@ pub enum Command {
     Complete {
         receipt: Box<Signed<Receipt>>,
     },
+    Revalidate {
+        revalidation: Box<Signed<Revalidation>>,
+    },
     Observe {
         health: Box<Signed<Health>>,
     },
@@ -247,6 +268,12 @@ pub struct Progress {
     pub pending: Option<Ticket>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub committed: Option<Receipt>,
+    /// A physical activation awaiting independent read-back. No write ticket
+    /// is issued for an unchanged release or inferred from an old receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retained: Option<Receipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revalidation: Option<Revalidation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub health: Option<Health>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -261,6 +288,8 @@ pub struct Reply {
     pub revision: u64,
     pub progress: BTreeMap<String, Progress>,
     pub eligible: Vec<String>,
+    /// Read-only confirmations eligible at this witnessed head.
+    pub revalidatable: Vec<String>,
     /// Targets with fresh, matching evidence at this witnessed head.
     pub verified: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

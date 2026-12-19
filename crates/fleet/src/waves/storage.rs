@@ -303,13 +303,24 @@ impl Journal {
                 .progress
                 .iter()
                 .filter(|(id, p)| {
-                    p.pending.is_none() && record.book.gate(&self.policy, id, now).is_ok()
+                    p.pending.is_none()
+                        && p.retained.is_none()
+                        && record.book.gate(&self.policy, id, now).is_ok()
                 })
                 .map(|(id, _)| id.clone())
                 .collect()
         } else {
             Vec::new()
         };
+        let revalidatable = record
+            .book
+            .progress
+            .iter()
+            .filter(|(id, p)| {
+                witnessed && p.retained.is_some() && record.book.gate(&self.policy, id, now).is_ok()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         let verified = record
             .book
             .progress
@@ -327,6 +338,7 @@ impl Journal {
             anchored: witnessed,
             revision,
             eligible,
+            revalidatable,
             verified,
             progress: record.book.progress,
             requested_subject: subject,
