@@ -1,9 +1,10 @@
 # Apsides implementation status
 
 Apsides targets the [specification](SPEC.md) (version 0.3). Existing `apsides.dev` identifiers are its active wire names.
-Apsides is **not ready for production use**. Unit tests, the reactor cases of
-`aps test --cluster` and the acceptance suite on disposable kind clusters
-establish narrower properties.
+Apsides is **not ready for production use**. The [environment-first roadmap](../ROADMAP.md)
+distinguishes contract tests, bounded verification, isolated Kubernetes exercises
+and full release qualification. A configured workflow supplies no evidence until
+its jobs complete on the candidate under review.
 
 ## Implemented
 
@@ -173,8 +174,33 @@ establish narrower properties.
   oracle's model, not the controller. On `examples/web-application` all 43
   generated cases and the 3 reaction-mutation checks pass locally on
   linux/arm64, and the `reactor` job of the checks workflow runs them on every
-  change. Apsides itself is accepted by the Rust
-  [acceptance suite](/reference/acceptance/), which runs in CI on the examples.
+  change. The Rust [acceptance suite](ACCEPTANCE.md) checks the implementation
+  against signed example releases on disposable clusters.
+
+### Multi-cluster delivery
+
+- [`aps fleet`](../guides/environment-delivery.md) resolves signed, expiring
+  snapshots against an independently protected target inventory and a source
+  catalog. The sample compiles seven target-specific controllers, including
+  two staging clusters and two isolated preview lifecycles. Route requests
+  require a separate owner. Fleet compilation currently supports fixed replicas.
+- A [profile barrier](../../crates/fleet/FENCE.md) freezes membership, accounts
+  for dependent operations and blocks publication until drain. The runtime reads
+  a signed namespaced projection. Live node observations constrain deployment
+  through [placement preflight](../../crates/fleet/PLACEMENT.md).
+- The [wave journal](../../crates/fleet/WAVES.md) requires both staging
+  identities, current evidence and independent production approval. The
+  protected deployment job verifies [scoped identity](../../crates/fleet/IDENTITY.md)
+  before credential exchange. Reuse of retained generations, fresh attempts
+  after interruption and [rollback custody](../../crates/fleet/RETENTION.md)
+  have separate evidence requirements.
+- [Twelve example policies](../../examples/reactive/README.md) include a native
+  rollout and conditional proposals. The [durable inbox](../../crates/fleet/INBOX.md)
+  supports ordered occurrences. Consumers authenticate and authorize effects
+  separately. The lab exercises use local service owners.
+- The [operator guide](../../examples/fleet/README.md#diagnose-a-blocked-promotion)
+  describes read-only diagnosis. The [cluster exercises](../../examples/fleet/drill/README.md)
+  distinguish real API operations from simulated registry and provider evidence.
 
 ### Deployment and protected state
 
@@ -225,10 +251,10 @@ establish narrower properties.
 
 ## Verified boundaries
 
-The [acceptance suite](/reference/acceptance/) runs in CI and deploys signed
+The [acceptance suite](ACCEPTANCE.md) is configured in CI to deploy signed
 releases of the CNPG examples and a handler program with the public
 `aps deploy` on single-node kind clusters with a synthetic signer. Its reference lists each check and the §28
-row it answers. In summary:
+row it answers. The main scenarios cover the following behaviors.
 
 - the upgrade scenario rejects a successor above the ceiling before any
   successor object exists and with the registry unchanged, commits it once the
@@ -296,39 +322,40 @@ records are described in [resource inventory](/reference/inventory/#current-limi
 
 ## Remaining production work
 
-- The GitHub Actions checks workflow runs the cuenv build, authoring, editor,
-  Rust, packaging-script and documentation tasks, the reactor cases and the
-  acceptance suite with read-only repository permissions; the nightly workflow
-  runs the native double build. Release signing and external
-  OIDC-to-Kubernetes identity configuration remain separate unfinished work.
-- Event handlers: `input-changed` on non-sensitive `ConfigMap` inputs is the
-  only trigger; handlers cannot read Secrets, so `apsides.fetch` requests are
-  unauthenticated unless a handler embeds a credential in its own source;
-  egress is enforced only by the controller, with no generated
-  `NetworkPolicy`; fixture mode, and so `aps test --cluster`, does not execute
-  handlers; and no live test performs a handler `fetch`.
-- Kind-based acceptance and `aps test --cluster` run only on the pinned
-  Kubernetes v1.34.3 node image. Servers above the declared minimum are
-  accepted but not qualified.
-- The runtime watches only observed inputs, matching compiled permissions;
-  managed inputs retain periodic reconciliation. Database credential rotation
-  is not tested.
-- Add a release workflow for the `aps` distribution that signs only after the
-  acceptance suite passes.
-- Keep uncertain stalled-job takeover blocked. A lease, expired token or changed
-  executor label alone does not establish that the previous executor cannot
-  proceed. The spec includes the trusted deployment job in its trusted computing
-  base and forbids requiring a new broadly privileged coordinator.
-- The SQLite metadata store is tested on the local filesystem only. Persistent
-  volumes, node loss, power loss and remote storage are not tested.
-- Complete production API authorization and admission qualification for the
-  supported Kubernetes versions, including the declared preview permissions and
-  request-drain profile.
-- Complete the performance gate. No scoped performance comparison runs; the
-  Python sampling that measured earlier candidates has been removed.
-- Define operator recovery for incompatible or corrupt protected state. Current
-  schemas fail closed and do not infer missing authority or perform automatic
-  conversion.
+- **Release.** The [Linux CLI workflow](../../scripts/release/README.md) stages
+  two builds, compares their outputs and requires acceptance and independent
+  approval before signing. The approval key has no enrolled value. Complete
+  protected-runner, reviewer and hosted attestation qualification. Record
+  native reproducibility and engine parity separately.
+- **Federation.** The [deployment workflow](../../examples/fleet/ci/README.md)
+  has no activating caller in this repository. A [local exchange](../../examples/fleet/exchange/README.md)
+  with a synthetic issuer and a Kubernetes TokenRequest exercises the protocol.
+  Qualify the real issuer, provider, runner protections, token revocation and
+  drain independently for each target.
+- **Runtime.** The only handler trigger is `input-changed` on non-sensitive
+  ConfigMaps. Handlers cannot read Secrets. Never embed credentials in source.
+  No egress NetworkPolicy is generated. Fixture mode and `aps test --cluster`
+  skip handler execution. The [HTTPS adapters](../../examples/reactive/adapters/README.md)
+  own their connections. The live kind handler example makes no `fetch`
+  request. Qualify sandbox lockdown, controlled egress and database
+  credential rotation on the intended cluster.
+- **Kubernetes.** The kind scenarios use Kubernetes v1.34.3 only. A version
+  above the declared floor does not automatically qualify. Verify actual
+  additive authorization, admission, tenant and preview isolation, request
+  drain, network policy and application readiness for each supported profile.
+  The [Flux](../../compatibility/flux_local/README.md) and
+  [Argo CD](../../compatibility/argo_local/README.md) controller labs describe
+  their adaptations and simulated inputs.
+- **Recovery.** The [fresh-attempt procedure](../../examples/fleet/drill/RECOVERY.md)
+  needs proof of predecessor stop and drain. A lease or expired credential
+  cannot establish that a previous writer has stopped. The [restore exercise](../../examples/fleet/restore/README.md)
+  covers local SQLite files and synthetic external state. Qualify persistent
+  volumes, node loss, power loss, corrupt or incompatible protected state and
+  recovery of independent witnesses. Unsupported schemas fail closed.
+- **Performance.** The [local capacity exercise](../../examples/fleet/capacity/README.md)
+  covers a projection observer and CLI at 1, 4 and 8 domains. Establish
+  budgets for sustained production controllers, integrated application
+  traffic, real cluster outages and repeated relists before scaling up.
 
 The [specification](SPEC.md) remains the normative target. The contract pages describe the
 implemented subset and explicitly identify boundaries that still require live

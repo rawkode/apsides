@@ -51,12 +51,33 @@ It verifies every release with `aps verify-release`, fetches the CloudNativePG
 `APSIDES_ACCEPTANCE_INPUTS`. A scenario fails, and never skips, when that file is
 missing.
 
-CI prepares once in the `acceptance-prepare` job and hands the releases, with
-the `aps` that built them, to four `acceptance` matrix jobs, each running one
-cuenv task with `--test-threads=1`: `acceptanceUpgradeTest` (P0, uncertain
-writer, ownership collision with live preview), `acceptancePhasesTest`,
-`acceptanceCleanupTest` and `acceptanceCredentialsTest` (which also runs the
-handler scenario).
+The [checks workflow](../../.github/workflows/check.yml) prepares once in
+`acceptance-prepare` and hands the releases and their `aps` executable to six
+`acceptance` matrix jobs. Each runs one task with `--test-threads=1`.
+
+| Task | Scenarios |
+|---|---|
+| `acceptanceUpgradeTest` | P0, uncertain writer and ownership collision with live preview |
+| `acceptancePhasesTest` | Interrupted upgrades |
+| `acceptanceCleanupTest` | Finalizers, cleanup and UID replacement |
+| `acceptanceCredentialsTest` | Runtime credentials and handler output |
+| `acceptanceArgoTest` | Argo CD with EU and US staging profiles |
+| `acceptanceFluxTest` | Flux with EU and US staging profiles |
+
+The [partner scenarios](../../compatibility/partners.rs) also need the pinned
+[Python dependency](../../scripts/fleet-requirements.txt), the public fixture
+cache prepared by `fleetFixtures` and access to the documented registry images.
+They deploy the signed handler example, observe a proposal and exercise a private
+Git change, drift, restart and rollback on a fresh cluster for each partner
+and profile. Inspect `partner.json` alongside the enclosing scenario report.
+The [standalone controller labs](../../compatibility/README.md) and
+[operator profile tests](../../compatibility/operators/README.md) have separate
+evidence. They cannot substitute for these four kind results.
+
+The [manual CLI signing procedure](../../scripts/release/README.md) requires
+the eight native scenario reports. It does not attest partner qualification.
+The [fleet checks](../ROADMAP.md#how-to-verify-a-change) exercise additional
+controls, including the external deployment protocol and model replay.
 
 Each scenario creates its own cluster named `aps-acc-…` with a kubeconfig in a
 private temporary directory, and deletes it when it ends, including on failure.
