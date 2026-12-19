@@ -262,13 +262,10 @@ impl Running {
         } else {
             self.child.start_kill()?;
             let status = self.child.wait().await?;
-            if !killed_by_sigkill(status) {
-                return Err(Error::Process {
-                    program: self.program,
-                    detail: format!("did not end by SIGKILL: {status}"),
-                });
-            }
-            Ending::Killed
+            after_signal(status).ok_or_else(|| Error::Process {
+                program: self.program.clone(),
+                detail: format!("did not exit or end by SIGKILL: {status}"),
+            })?
         };
         let output = self
             .drain(matches!(ending, Ending::Exited { success: true }))
@@ -304,15 +301,23 @@ impl Running {
     }
 }
 
+/// A child can exit between `try_wait` and signal delivery. Preserve its
+/// actual exit status and drain its output just as for an earlier exit.
 #[cfg(unix)]
-fn killed_by_sigkill(status: std::process::ExitStatus) -> bool {
+fn after_signal(status: std::process::ExitStatus) -> Option<Ending> {
     use std::os::unix::process::ExitStatusExt as _;
-    status.signal() == Some(9)
+    match status.signal() {
+        Some(9) => Some(Ending::Killed),
+        None => Some(Ending::Exited {
+            success: status.success(),
+        }),
+        Some(_) => None,
+    }
 }
 
 #[cfg(not(unix))]
-fn killed_by_sigkill(status: std::process::ExitStatus) -> bool {
-    !status.success()
+fn after_signal(status: std::process::ExitStatus) -> Option<Ending> {
+    (!status.success()).then_some(Ending::Killed)
 }
 
 fn read(buffer: &Mutex<Vec<u8>>) -> String {
@@ -407,6 +412,17 @@ mod tests {
         assert!(matches!(outcome, Err(Error::Process { .. })));
         assert!(started.elapsed() < Duration::from_secs(10));
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exit_that_wins_the_kill_race_keeps_its_status() {
+        use std::{os::unix::process::ExitStatusExt as _, process::ExitStatus};
+        let ending = |raw| after_signal(ExitStatus::from_raw(raw));
+        assert_eq!(ending(0), Some(Ending::Exited { success: true }));
+        assert_eq!(ending(1 << 8), Some(Ending::Exited { success: false }));
+        assert_eq!(ending(9), Some(Ending::Killed));
+        assert_eq!(ending(15), None);
     }
 
     #[tokio::test]

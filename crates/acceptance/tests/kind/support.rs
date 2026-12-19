@@ -110,6 +110,27 @@ pub struct Stopped {
     pub evidence: Value,
 }
 
+/// The registry can advance and the hold can reject the next write between
+/// a poll and checking the child. In that case the post-exit read is the
+/// first observation of the requested phase. A timeout kill never qualifies.
+const fn expected_stop(ending: Ending, observed_before_stop: bool, denied: bool) -> bool {
+    match ending {
+        Ending::Killed => observed_before_stop,
+        Ending::Exited { success } => !success && denied,
+    }
+}
+
+#[test]
+fn only_a_hold_denial_can_explain_a_phase_first_seen_after_exit() {
+    let failed = Ending::Exited { success: false };
+    assert!(expected_stop(failed, false, true));
+    assert!(!expected_stop(failed, false, false));
+    assert!(!expected_stop(failed, true, false));
+    assert!(!expected_stop(Ending::Exited { success: true }, true, true));
+    assert!(!expected_stop(Ending::Killed, false, true));
+    assert!(expected_stop(Ending::Killed, true, false));
+}
+
 /// Run `aps deploy` of `candidate` under a hold on its transition's stored
 /// `phase`, SIGKILL it as soon as the registry records that phase (or reap
 /// it if the hold's denial already ended it), and lift the hold.
@@ -151,19 +172,13 @@ pub async fn stop_at(
     let (ending, output) = running.kill().await?;
     scenario.document(label, &output);
     let (resource_version, stored) = stored_phase(&scenario.objects, &next.transition_id).await?;
+    let denied = hold.denied(&output.stderr);
     ensure(
-        reached && stored.as_deref() == Some(expected.as_str()),
+        stored.as_deref() == Some(expected.as_str()) && expected_stop(ending, reached, denied),
         format!(
-            "aps deploy did not stop at {expected} (stored phase {stored:?}): {}",
-            test_cluster::process::tail(&output.stderr, 2000)
+            "aps deploy did not stop at {expected} (stored phase {stored:?}, ending {ending:?}, hold denial {denied}). See aps-{label}.stderr.log"
         ),
     )?;
-    if let Ending::Exited { success } = ending {
-        ensure(
-            !success && hold.denied(&output.stderr),
-            "aps deploy ended at the phase for a reason other than the hold",
-        )?;
-    }
     tokio::time::sleep(SETTLE).await;
     ensure(
         stored_phase(&scenario.objects, &next.transition_id).await?
@@ -177,7 +192,7 @@ pub async fn stop_at(
             "transition": next.transition_id,
             "hold": installed,
             "ending": scenario::ending(ending),
-            "holdDenialSeen": hold.denied(&output.stderr),
+            "holdDenialSeen": denied,
             "registryResourceVersion": resource_version,
         }),
         transition: next.transition_id,
