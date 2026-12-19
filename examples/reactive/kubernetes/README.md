@@ -130,7 +130,11 @@ No status query authorizes redispatch.
 The test controls all keys and the exact approval commitment. Production
 needs an independent approver, protected refs, retained owner evidence and
 access controls. A Git receipt confirms the change to desired state. A
-separate partner observation is required for Flux reconciliation and health.
+separate [Flux drill](../../../compatibility/flux_local/README.md) runs the
+three real reconcilers against a copy of the reviewed Git change. Use
+`cuenv task fleetFluxTest` to require current config and chart digests,
+a prune, a field conflict, repair after restart and rollback. This API-only
+test leaves application health for the cluster suite.
 
 ## Blue-green and canary probes with real application responses
 

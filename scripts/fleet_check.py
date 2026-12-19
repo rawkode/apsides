@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from fleet_drills import check_edge, check_handoff, check_restore, check_scheduling
+from fleet_drills import check_edge, check_flux, check_handoff, check_restore, check_scheduling
 
 ROOT = Path(__file__).resolve().parents[1]
 APS = ROOT / "target/debug/aps"
@@ -126,11 +126,20 @@ def api(work):
     run(PY, "examples/fleet/capacity/run.py", "--aps", APS, report=work / "capacity.json")
 
 
-def reactive_test(report, name):
+def reactive_test(report, name, *, binary_path=None):
     run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive_api", name,
         "--", "--ignored", "--exact", "--nocapture",
-        env={**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE), "APSIDES_REACTIVE_REPORT": str(report)})
+        env={**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE), "APSIDES_REACTIVE_REPORT": str(report),
+             "PATH": binary_path or os.environ["PATH"]})
     return json.loads(report.read_bytes())
+
+
+def flux(work):
+    with tempfile.TemporaryDirectory(prefix="aps-flux-") as folder:
+        tools = Path(folder) / "bin"
+        run(PY, "-B", "compatibility/flux_local/binaries.py", tools, "--pull")
+        check_flux(reactive_test(work / "flux.json", "promotion_reaches_flux_controllers",
+                                 binary_path=str(tools) + os.pathsep + os.environ["PATH"]))
 
 
 def traffic(work):
@@ -211,7 +220,7 @@ def partners(work):
 
 
 if __name__ == "__main__":
-    checks = {"contracts": contracts, "api": api, "traffic": traffic, "partners": partners}
+    checks = {"contracts": contracts, "api": api, "traffic": traffic, "partners": partners, "flux": flux}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", choices=checks)
     args = parser.parse_args()

@@ -4,7 +4,52 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "compatibility"))
-from pins import LIVE
+from pins import LIVE, PODINFO
+
+
+# Pin both encodings against the reviewed pre-production Podinfo overlay.
+# The controller records the sorted YAML digest. The lab records sorted JSON.
+FLUX_VALUES = {
+    2: ("sha256:569a5b83a1e54cc64a251cc516052a703a28651f2e79fed716d89e5c1571ee57",
+        "sha256:519264416188323916c1713487d6c6ba1163777d29095b8db565d96894590eef"),
+    3: ("sha256:3218429b59bf54a9cd3d955a0414143a494d3f5ad04f65007cb0a16fb8941a07",
+        "sha256:318886077e08b6bf6c151215d8ea2bed7e96aa3130d7167ca4ad65dd0d2fe7df"),
+}
+
+
+def check_flux(report):
+    promotion = report["gitPromotion"]
+    r = promotion["flux"]
+    if (report["version"] != "v1.34.3" or report["fixtures"] != 12 or report["invocations"] < 70
+            or r["sourceCommit"] != promotion["gitCommit"] or r["render"] != promotion["render"]
+            or not re.fullmatch(r"[a-f0-9]{40}", r["sourceCommit"])
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", r["render"])
+            or any(promotion[k] != "held" for k in ("staleApproval", "conflict", "replay", "delayedExpiry",
+                                                     "clockRollback", "changedInput"))
+            or promotion["readBack"] != "verified" or promotion["effectCount"] != 1
+            or promotion["remote"] is not False or r["scope"] != "loopback"
+            or r["conflict"] != 409 or r["pruned"] is not True or r["restart"] is not True
+            or r["applicationReadiness"] != "untested" or r["staleRevision"] != "held"):
+        raise RuntimeError("incomplete Flux evidence")
+    first, applied, restored = r["steps"]
+    if ([s["replicas"] for s in r["steps"]] != [2, 3, 2]
+            or [s["generation"] for s in r["steps"]] != [1, 2, 5] or r["driftRecovered"] != 4
+            or first["marker"] is not True or applied["marker"] is not False or restored["marker"] is not False
+            or not first["version"] < applied["version"] < restored["version"]
+            or not first["values"] == restored["values"] != applied["values"]
+            or len({r["sourceCommit"], *[s["commit"] for s in r["steps"]]}) != 4
+            or len(first["uids"]) != 3 or len(set(first["uids"])) != 3
+            or not first["uids"] == applied["uids"] == restored["uids"]):
+        raise RuntimeError("inconsistent Flux rollout")
+    for step in r["steps"]:
+        if (not re.fullmatch(r"[a-f0-9]{40}", step["commit"])
+                or not all(type(step[k]) is int and step[k] > 0 for k in ("replicas", "generation", "version"))
+                or (step["values"], step["configDigest"]) != FLUX_VALUES[step["replicas"]]
+                or not all(re.fullmatch("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", uid) for uid in step["uids"])
+                or step["chart"] != PODINFO + "+" + step["commit"][:12]
+                or not all(re.fullmatch(r"sha256:[0-9a-f]{64}", step[key])
+                           for key in ("values", "sourceArtifact", "chartArtifact"))):
+            raise RuntimeError("incorrect chart or source identity")
 
 
 def check_scheduling(report):
