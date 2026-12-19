@@ -203,7 +203,15 @@ def register(api, port, proc, namespaces=(APP,)):
 
 
 def probe_changes(body):
-    """Try each change against the authored and server-defaulted nginx Deployment."""
+    """Change reviewed probes and try adding valid probes where none were approved."""
+    original = body["spec"]["template"]["spec"]["containers"][0]
+    for field in ("readinessProbe", "livenessProbe", "startupProbe"):
+        if field not in original:
+            obj = deepcopy(body)
+            app = obj["spec"]["template"]["spec"]["containers"][0]
+            app[field] = {"httpGet": {"path": "/", "port": original["ports"][0]["containerPort"]}}
+            yield obj
+
     for field, changed in (
             ("readinessProbe", None),
             ("livenessProbe", None),
@@ -215,15 +223,16 @@ def probe_changes(body):
             ("livenessProbe", {"httpGet": {"httpHeaders": [{"name": "X-Test", "value": "yes"}]}}),
             ("readinessProbe", {"periodSeconds": 30}),
             ("livenessProbe", {"periodSeconds": 10}),
-            ("livenessProbe", {"failureThreshold": 1}),
-            ("startupProbe", {"httpGet": {"path": "/", "port": "http"}})):
+            ("livenessProbe", {"failureThreshold": 1})):
+        if field not in original:
+            continue
         obj = deepcopy(body)
         app = obj["spec"]["template"]["spec"]["containers"][0]
         if changed is None:
             del app[field]
-        elif "httpGet" in changed and field in app:
+        elif "httpGet" in changed:
             app[field]["httpGet"].update(changed["httpGet"])
-        elif "exec" in changed or field not in app:
+        elif "exec" in changed:
             app[field] = changed
         else:
             app[field].update(changed)
@@ -240,7 +249,8 @@ def unreviewed(body):
         obj["spec"]["paused"] = True
         yield obj
         obj = deepcopy(body)
-        obj["spec"]["revisionHistoryLimit"] = 10
+        # An omitted history limit defaults to 10. Change the effective value.
+        obj["spec"]["revisionHistoryLimit"] = 9 if body["spec"].get("revisionHistoryLimit", 10) == 10 else 10
         yield obj
         yield from probe_changes(body)
     elif body["kind"] == "ConfigMap":
@@ -262,15 +272,21 @@ def apply(api, path, body, user):
         return api.request(url + params + ("&dryRun=All" if dry else ""), "PATCH", payload, user,
                            expect=(403,) if deny else (200, 201), content_type="application/apply-patch+yaml")
 
-    send(submitted)
-    for extra in unreviewed(submitted):
-        held(send(extra, deny=True))
+    def check_dry_run():
+        admitted = send(submitted)
+        if body["kind"] == "Deployment" and "revisionHistoryLimit" not in body["spec"]:
+            explicit = deepcopy(submitted)
+            explicit["spec"]["revisionHistoryLimit"] = 10
+            if any(obj["spec"]["revisionHistoryLimit"] != 10 for obj in (admitted, send(explicit))):
+                raise AssertionError("omitted and explicit history limits must agree on the server default")
+        for extra in unreviewed(submitted):
+            held(send(extra, deny=True))
+
+    check_dry_run()
     created = send(submitted, dry=False)
     current = created["metadata"]
     submitted["metadata"].update(uid=current["uid"], resourceVersion=current["resourceVersion"])
-    send(submitted)
-    for extra in unreviewed(submitted):
-        held(send(extra, deny=True))
+    check_dry_run()
     if send(submitted, dry=False) != created or api.request(url) != created:
         raise AssertionError("unchanged apply was not quiescent")
     return url
