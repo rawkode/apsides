@@ -55,6 +55,15 @@ async fn shop_decisions_reach_every_replica_and_survive_restart() -> Result {
             "restart-preserves-checkpoints-and-replicas",
             &json!({"writer":restart,"shop":changed}),
         );
+        // Silence after a restart also fits a broken watch. Require a fresh
+        // checkpoint for a new spelling while preserving the replacement Pods.
+        let resumed = reactive::publish(&objects, plan, &changed, Edit::Reaffirmed).await?;
+        reactive::unchanged(&objects, plan, Edit::Reaffirmed, &resumed).await?;
+        restart.verify(&objects, &platform).await?;
+        scenario.recorder.check(
+            "replacement-processes-fresh-input-without-rollout",
+            &json!({"writer":restart,"shop":resumed}),
+        );
         Ok(())
     })
     .await

@@ -25,12 +25,13 @@ const INPUT: &str = "config-input";
 const OUTPUT: &str = "config-result";
 const FIXTURES: &str = include_str!("../../../examples/reactive/fixtures.json");
 
-/// The exercised publisher changes the spelling, then the effective value.
+/// Change spelling, change the effective value, then reassert it after restart.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Edit {
     Initial,
     Equivalent,
     Changed,
+    Reaffirmed,
 }
 
 fn cases(edit: Edit) -> Result<BTreeMap<String, Value>> {
@@ -38,15 +39,15 @@ fn cases(edit: Edit) -> Result<BTreeMap<String, Value>> {
     let config = cases
         .get_mut("config")
         .ok_or_else(|| Error::Input("missing config fixture".into()))?;
-    if edit != Edit::Initial {
-        config["input"]["checkout"] = json!(if edit == Edit::Equivalent {
-            "TRUE"
-        } else {
-            "off"
-        });
-        config["input"]["recommendations"] = json!("false");
-    }
-    if edit == Edit::Changed {
+    let spelling = match edit {
+        Edit::Initial => return Ok(cases),
+        Edit::Equivalent => "TRUE",
+        Edit::Changed => "off",
+        Edit::Reaffirmed => "FALSE",
+    };
+    config["input"]["checkout"] = json!(spelling);
+    config["input"]["recommendations"] = json!("false");
+    if matches!(edit, Edit::Changed | Edit::Reaffirmed) {
         config["result"]["FEATURE_CHECKOUT"] = json!("false");
     }
     Ok(cases)
@@ -178,7 +179,7 @@ fn expected_revision(plan: &CompiledPlan, data: Value) -> Result<String> {
 }
 
 fn expected_body(uid: &str, edit: Edit) -> String {
-    let checkout = edit != Edit::Changed;
+    let checkout = matches!(edit, Edit::Initial | Edit::Equivalent);
     format!("{uid}\n1\n{checkout}\nfalse\n")
 }
 
@@ -415,7 +416,7 @@ fn expected_change(before: &Snapshot, after: &Snapshot, edit: Edit) -> Result {
         )?;
         previous.clone_from(current);
     }
-    if edit == Edit::Equivalent {
+    if matches!(edit, Edit::Equivalent | Edit::Reaffirmed) {
         return ensure(
             prior == *after,
             "equivalent edit changed a replica, rollout or unrelated decision",

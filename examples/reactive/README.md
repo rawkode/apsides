@@ -61,6 +61,8 @@ On an isolated [acceptance host](../../docs/reference/ACCEPTANCE.md), run
 `cuenv task acceptancePrepare` and then `cuenv task acceptanceReactiveTest`.
 The test deploys the signed program, checks twelve decisions, reads both Pod responses,
 replays equivalent settings, changes the checkout flag and restarts the controller.
+Once the original process has stopped, the replacement must process a new spelling
+of the disabled flag. Only the input and its checkpoint may change.
 The generic Bash fixture cannot run the nginx workload or supply the handler-owned keys.
 
 The SLO fixture contains 2 errors in 5,000 requests over five minutes and 20 in 50,000 over an hour.

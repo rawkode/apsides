@@ -128,11 +128,12 @@ class ReleaseTests(unittest.TestCase):
             (scenario / "report.json").write_bytes(gate.encoded(report))
         return results
 
-    def test_shop_is_mandatory_and_the_four_observations_are_bound_to_the_receipt(self):
+    def test_shop_is_mandatory_and_the_five_observations_are_bound_to_the_receipt(self):
         results = self.reports()
         expected = {
             "twelve-decisions-and-two-serving-pods", "equivalent-edit-keeps-both-pods",
             "effective-edit-replaces-both-pods-once", "restart-preserves-checkpoints-and-replicas",
+            "replacement-processes-fresh-input-without-rollout",
         }
         self.assertEqual(gate.SCENARIOS["reactive-shop"], expected)
         self.assertEqual(len(gate.SCENARIOS), 9)

@@ -99,14 +99,16 @@ fn snapshot_at(edit: Edit) -> Snapshot {
         Edit::Initial => "1",
         Edit::Equivalent => "2",
         Edit::Changed => "3",
+        Edit::Reaffirmed => "4",
     };
     let mut sets = BTreeMap::from([("rs1".to_owned(), "r1".to_owned())]);
-    let (generation, revision, current_set, pods) = if edit == Edit::Changed {
-        sets.insert("rs2".into(), "r2".into());
-        (2, "r2", "rs2", ["c", "d"])
-    } else {
-        (1, "r1", "rs1", ["a", "b"])
-    };
+    let (generation, revision, current_set, pods) =
+        if matches!(edit, Edit::Changed | Edit::Reaffirmed) {
+            sets.insert("rs2".into(), "r2".into());
+            (2, "r2", "rs2", ["c", "d"])
+        } else {
+            (1, "r1", "rs1", ["a", "b"])
+        };
     Snapshot {
         inputs: BTreeMap::from([(INPUT.into(), object("i", rv))]),
         outputs: BTreeMap::from([
@@ -164,6 +166,10 @@ fn require_exactly_one_generation_and_two_fresh_pods() -> Result {
     let changed = snapshot_at(Edit::Changed);
     let check = |s: &Snapshot| expected_change(&before, s, Edit::Changed);
     check(&changed)?;
+    let resumed = snapshot_at(Edit::Reaffirmed);
+    expected_change(&changed, &resumed, Edit::Reaffirmed)?;
+    assert!(expected_change(&changed, &changed, Edit::Reaffirmed).is_err());
+    assert!(expected_change(&before, &resumed, Edit::Reaffirmed).is_err());
     let mut bad = changed.clone();
     bad.generation += 1;
     assert!(check(&bad).is_err());
