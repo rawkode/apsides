@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from argo_local.evidence import tracked, verified
+from argo_local.evidence import Drill, timestamp, tracked, verified
+from lab import Hold
 from argo_local.fixture import APP, NS
 from argo_local.images import checked
 from argo_local.sandbox import verify_private
@@ -21,31 +22,54 @@ class EvidenceTests(unittest.TestCase):
             "sourceType": "Helm", "health": {"status": "Healthy"},
             "sync": {"revision": sha, "status": "Synced", "comparedTo": deepcopy(self.spec)},
             "operationState": {"phase": "Succeeded", "operation": {"initiatedBy": {"automated": True}},
-                               "syncResult": {"revision": sha}, "startedAt": "new", "finishedAt": "done"},
-            "resources": [{"name": NS, "namespace": NS, "kind": kind, "status": "Synced"}
+                               "syncResult": {"revision": sha}, "startedAt": "2025-01-01T00:00:01Z",
+                               "finishedAt": "2025-01-01T00:00:02Z"},
+            "resources": [{"name": NS, "namespace": NS, "kind": kind, "status": "Synced",
+                           "group": "apps" if kind == "Deployment" else ""}
                           for kind in ("Deployment", "Service")]}}
-        self.assertTrue(verified(self.app, self.spec, False, "old"))
+        self.assertTrue(verified(self.app, self.spec, False, "2025-01-01T00:00:00Z"))
 
     def test_earlier_operation_is_insufficient_for_healing(self):
-        self.assertFalse(verified(self.app, self.spec, False, "new"))
+        self.assertFalse(verified(self.app, self.spec, False, "2025-01-01T00:00:01Z"))
         self.app["status"]["operationState"]["syncResult"]["revision"] = "2" * 40
-        self.assertFalse(verified(self.app, self.spec, False, "old"))
+        self.assertFalse(verified(self.app, self.spec, False, "2025-01-01T00:00:00Z"))
+
+    def test_strictly_new_automatic_sync_after_injection(self):
+        previous = "2025-01-01T00:00:00Z"
+        for start, end in (("2024-12-31T00:00:01Z", "2025-01-01T00:00:02Z"),
+                           ("2025-01-01T00:00:02Z", "2025-01-01T00:00:01Z"),
+                           ("bogus", "2025-01-01T00:00:01Z"),
+                           ("2025-01-01T00:00:01Z", "2099-01-01T00:00:01Z")):
+            candidate = deepcopy(self.app)
+            candidate["status"]["operationState"].update(startedAt=start, finishedAt=end)
+            self.assertFalse(verified(candidate, self.spec, False, previous))
+        self.assertFalse(verified(self.app, self.spec, False, previous, timestamp("2025-01-01T00:00:02Z")))
+        self.app["status"]["resources"][0]["group"] = "foreign.example"
+        self.assertFalse(verified(self.app, self.spec, False, previous))
+
+    def test_timeout_after_observation_does_not_count(self):
+        drill = Drill.__new__(Drill)
+        drill.check = lambda: None
+        drill.read = lambda: self.app
+        with patch("argo_local.evidence.time.monotonic", side_effect=[0, 74, 76]):
+            with self.assertRaisesRegex(Hold, "late"):
+                drill.wait(lambda _: True, "late")
 
     def test_manual_or_in_progress_cannot_prove_auto_sync(self):
         manual = deepcopy(self.app)
         manual["status"]["operationState"]["operation"]["initiatedBy"] = {"username": "fixture"}
-        self.assertFalse(verified(manual, self.spec, False, "old"))
+        self.assertFalse(verified(manual, self.spec, False, "2025-01-01T00:00:00Z"))
         self.app["operation"] = {"sync": {}}
-        self.assertFalse(verified(self.app, self.spec, False, "old"))
+        self.assertFalse(verified(self.app, self.spec, False, "2025-01-01T00:00:00Z"))
 
     def test_compared_source_is_bound_to_the_requested_chart(self):
         self.app["status"]["sync"]["comparedTo"]["source"]["path"] = "other"
-        self.assertFalse(verified(self.app, self.spec, False, "old"))
+        self.assertFalse(verified(self.app, self.spec, False, "2025-01-01T00:00:00Z"))
 
     def test_inventory_and_tracking_must_match(self):
-        self.assertFalse(verified(self.app, self.spec, True, "old"))
+        self.assertFalse(verified(self.app, self.spec, True, "2025-01-01T00:00:00Z"))
         self.app["status"]["resources"][0]["namespace"] = "another"
-        self.assertFalse(verified(self.app, self.spec, False, "old"))
+        self.assertFalse(verified(self.app, self.spec, False, "2025-01-01T00:00:00Z"))
         obj = {"kind": "Service", "apiVersion": "v1", "metadata": {"name": NS, "namespace": NS,
                "annotations": {"argocd.argoproj.io/tracking-id": f"{APP}:/Service:{NS}/{NS}"},
                "managedFields": [{"manager": "argocd-controller"}]}}
