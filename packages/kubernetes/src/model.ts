@@ -124,16 +124,19 @@ type EnvironmentSource =
     readonly configMapKeyRef?: never;
   };
 
+interface HttpProbe {
+  readonly httpGet: { readonly path: string; readonly port: number | string };
+  readonly periodSeconds?: number;
+}
+
 export interface ContainerDefinition {
   readonly name: string;
   readonly image: string;
   readonly command?: readonly string[];
   readonly args?: readonly string[];
   readonly volumeMounts?: readonly [{ readonly name: string; readonly mountPath: "/tmp" }];
-  readonly readinessProbe?: {
-    readonly httpGet: { readonly path: string; readonly port: number };
-    readonly periodSeconds?: number;
-  };
+  readonly readinessProbe?: HttpProbe;
+  readonly livenessProbe?: HttpProbe;
   readonly securityContext?: {
     readonly readOnlyRootFilesystem?: true;
     readonly allowPrivilegeEscalation: false;
@@ -164,6 +167,7 @@ export interface DeploymentDefinition {
   readonly metadata: ObjectMetadata;
   readonly spec: {
     readonly replicas?: number;
+    readonly revisionHistoryLimit?: number;
     readonly selector: {
       readonly matchLabels: Readonly<Record<string, string>>;
     };
@@ -1080,7 +1084,7 @@ const validateServiceSpec = (value: unknown): ServiceDefinition["spec"] => {
 
 const validateDeploymentSpec = (value: unknown): DeploymentDefinition["spec"] => {
   const spec = record(value, "Deployment.spec");
-  exact(spec, ["replicas", "selector", "template"], "Deployment.spec");
+  exact(spec, ["replicas", "revisionHistoryLimit", "selector", "template"], "Deployment.spec");
   const selector = record(spec.selector, "Deployment.spec.selector");
   exact(selector, ["matchLabels"], "Deployment.spec.selector");
   const template = record(spec.template, "Deployment.spec.template");
@@ -1109,6 +1113,9 @@ const validateDeploymentSpec = (value: unknown): DeploymentDefinition["spec"] =>
   }
   return freeze({
     ...(spec.replicas === undefined ? {} : { replicas: boundedInteger(spec.replicas, 0, 10_000, "Deployment.spec.replicas") }),
+    ...(spec.revisionHistoryLimit === undefined ? {} : {
+      revisionHistoryLimit: boundedInteger(spec.revisionHistoryLimit, 0, 2_147_483_647, "Deployment.spec.revisionHistoryLimit"),
+    }),
     selector: { matchLabels },
     template: {
       metadata: {
@@ -1228,21 +1235,28 @@ const commandLine = (value: unknown, command: boolean) => {
   });
 };
 
-const readiness = (value: unknown, ports: ContainerDefinition["ports"]) => {
-  const probe = record(value, "readinessProbe");
-  exact(probe, ["httpGet", "periodSeconds"], "readinessProbe");
-  const get = record(probe.httpGet, "readinessProbe.httpGet");
-  exact(get, ["path", "port"], "readinessProbe.httpGet");
-  const port = boundedInteger(get.port, 1, 65535, "readinessProbe.httpGet.port");
-  const path = text(get.path, "readinessProbe.httpGet.path");
-  if (!ports?.some((p) => p.containerPort === port && (p.protocol ?? "TCP") === "TCP") ||
+// Kubernetes resolves named probe ports in the probed container. Preserve
+// the original type so an invalid quoted number never becomes a numeric port.
+const httpProbe = (value: unknown, ports: ContainerDefinition["ports"], field: string): HttpProbe => {
+  const probe = record(value, field);
+  exact(probe, ["httpGet", "periodSeconds"], field);
+  const get = record(probe.httpGet, field + ".httpGet");
+  exact(get, ["path", "port"], field + ".httpGet");
+  const path = text(get.path, field + ".httpGet.path");
+  const port = typeof get.port === "string" ? get.port : boundedInteger(get.port, 1, 65535, field + ".httpGet.port");
+  if (typeof port === "string" &&
+    (port.length > 15 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(port) || !/[a-z]/.test(port))) {
+    throw new Error(field + " requires a valid TCP port name");
+  }
+  const matches = ports?.filter((p) => typeof port === "string" ? p.name === port : p.containerPort === port);
+  if (matches?.length !== 1 || (matches[0]!.protocol ?? "TCP") !== "TCP" ||
     !(path === "/" || /^(\/[A-Za-z0-9_-]+)+$/.test(path))) {
-    throw new Error("readiness requires a local path and a declared TCP port");
+    throw new Error(field + " requires a local path and one declared TCP port");
   }
   return {
     httpGet: { path, port },
     ...(probe.periodSeconds === undefined ? {} : {
-      periodSeconds: boundedInteger(probe.periodSeconds, 1, 2_147_483_647, "readinessProbe.periodSeconds"),
+      periodSeconds: boundedInteger(probe.periodSeconds, 1, 2_147_483_647, field + ".periodSeconds"),
     }),
   };
 };
@@ -1252,7 +1266,7 @@ const validateContainer = (value: unknown, index: number): ContainerDefinition =
   const container = record(value, context);
   exact(container, [
     "name", "image", "imagePullPolicy", "ports", "env", "envFrom", "resources", "securityContext",
-    "command", "args", "volumeMounts", "readinessProbe",
+    "command", "args", "volumeMounts", "readinessProbe", "livenessProbe",
   ], context);
   const ports = container.ports === undefined ? undefined : array(container.ports, `${context}.ports`).map((entry, portIndex) => {
     const item = record(entry, `${context}.ports[${portIndex}]`);
@@ -1310,7 +1324,8 @@ const validateContainer = (value: unknown, index: number): ContainerDefinition =
     ...(container.command === undefined ? {} : { command: commandLine(container.command, true) }),
     ...(container.args === undefined ? {} : { args: commandLine(container.args, false) }),
     ...(container.volumeMounts === undefined ? {} : { volumeMounts: scratchMount(container.volumeMounts) }),
-    ...(container.readinessProbe === undefined ? {} : { readinessProbe: readiness(container.readinessProbe, ports) }),
+    ...(container.readinessProbe === undefined ? {} : { readinessProbe: httpProbe(container.readinessProbe, ports, "readinessProbe") }),
+    ...(container.livenessProbe === undefined ? {} : { livenessProbe: httpProbe(container.livenessProbe, ports, "livenessProbe") }),
     ...(container.securityContext === undefined ? {} : { securityContext: containerSecurity(container.securityContext) }),
     ...(container.imagePullPolicy === undefined ? {} : { imagePullPolicy: enumValue(container.imagePullPolicy, ["Always", "IfNotPresent", "Never"] as const, `${context}.imagePullPolicy`) }),
     ...(ports === undefined ? {} : { ports }),

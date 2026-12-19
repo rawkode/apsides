@@ -227,12 +227,12 @@ fn require_fixture_workloads(plan: &CompiledPlan, fixtures: &Value) -> Result<()
             .iter()
             .flat_map(|field| spec[field].as_array().cloned().unwrap_or_default());
         for container in containers {
-            if ["command", "args", "readinessProbe"]
+            if ["command", "args", "readinessProbe", "livenessProbe"]
                 .iter()
                 .any(|field| container.get(*field).is_some())
             {
                 return input(format!(
-                    "FixtureRequired: {} needs a workload-specific command or readiness probe",
+                    "FixtureRequired: {} needs a workload-specific command or health probe",
                     resource.id
                 ));
             }
@@ -478,6 +478,10 @@ mod tests {
             (
                 "readinessProbe",
                 json!({"httpGet":{"port":8080,"path":"/ready"}}),
+            ),
+            (
+                "livenessProbe",
+                json!({"httpGet":{"port":8080,"path":"/live"}}),
             ),
             (
                 "env",

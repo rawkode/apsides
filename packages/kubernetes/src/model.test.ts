@@ -696,6 +696,58 @@ const servingPod = (container = {}, volume: unknown = scratch) => new Deployment
   },
 } as never);
 servingPod();
+
+const namedHealth = { httpGet: { path: "/", port: "http" } };
+const exposed = { containerPort: 8080, name: "http", protocol: "TCP" };
+const probed = (container: object, options = {}) => new Deployment({
+  metadata: { name: "api", namespace: "workload" },
+  spec: {
+    ...options,
+    selector: { matchLabels: { app: "api" } },
+    template: {
+      metadata: { labels: { app: "api" } },
+      spec: { containers: [{ name: "api", image: "example.test/api", ports: [exposed], ...container }] },
+    },
+  },
+} as never);
+for (const revisionHistoryLimit of [undefined, 0, 3, 2_147_483_647]) {
+  const chart = domain("guestbook");
+  chart.manage(probed({
+    readinessProbe: namedHealth, livenessProbe: { httpGet: probe },
+  }, revisionHistoryLimit === undefined ? {} : { revisionHistoryLimit }), { source });
+  const desired = chart.toIR().resources[0]!.desired as unknown as {
+    spec: { revisionHistoryLimit?: number; template: { spec: { containers: {
+      readinessProbe: typeof namedHealth; livenessProbe: { httpGet: typeof probe };
+    }[] } } };
+  };
+  const app = desired.spec.template.spec.containers[0]!;
+  equal(Object.hasOwn(desired.spec, "revisionHistoryLimit"), revisionHistoryLimit !== undefined, "preserve omission");
+  equal(desired.spec.revisionHistoryLimit, revisionHistoryLimit, "preserve rollback history");
+  equal(app.readinessProbe.httpGet.port, "http", "preserve port name");
+  equal(app.livenessProbe.httpGet.port, 8080, "preserve port number");
+  equal(Object.hasOwn(app.livenessProbe, "periodSeconds"), false, "leave probe defaults to Kubernetes");
+}
+for (const revisionHistoryLimit of [-1, 2_147_483_648, 0.5, "3", null]) {
+  throws(() => probed({}, { revisionHistoryLimit }), "revisionHistoryLimit");
+}
+for (const field of ["readinessProbe", "livenessProbe"]) {
+  for (const name of ["123", "HTTP", "-bad", "bad-", "bad--port", "bad_port", "a".repeat(16)]) {
+    throws(() => probed({
+      ports: [{ ...exposed, name }], [field]: { httpGet: { path: "/", port: name } },
+    }), "TCP port");
+  }
+  for (const ports of [
+    [{ ...exposed, name: "other" }],
+    [{ ...exposed, protocol: "UDP" }],
+    [exposed, { ...exposed, containerPort: 80 }],
+  ]) throws(() => probed({ ports, [field]: namedHealth }), "TCP port");
+  throws(() => probed({ ports: [exposed, exposed], [field]: { httpGet: probe } }), "TCP port");
+  throws(() => probed({ [field]: { httpGet: { ...probe, host: "other" } } }), "host");
+  throws(() => probed({ [field]: { httpGet: { ...probe, httpHeaders: [] } } }), "httpHeaders");
+  throws(() => probed({ [field]: { exec: { command: ["probe"] } } }), "exec");
+  throws(() => probed({ [field]: { httpGet: probe, periodSeconds: 2_147_483_648 } }), "periodSeconds");
+  throws(() => probed({ [field]: { httpGet: { ...probe, path: "//other" } } }), "local path");
+}
 throws(() => servingPod({}, { name: "scratch", hostPath: { path: "/tmp" } }), "hostPath");
 throws(() => servingPod({}, { ...scratch, emptyDir: { medium: "Memory", sizeLimit: "0Mi" } }), "Mi limit");
 throws(() => servingPod({ volumeMounts: [{ ...tmp, subPath: "config" }] }), "subPath");

@@ -69,7 +69,7 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
         "/metadata" => Some(&["name", "namespace", "labels", "annotations"]),
         "/spec" if kind == "Service" => Some(&["selector", "ports", "type"]),
         "/spec/ports/*" => Some(&["name", "port", "targetPort", "protocol"]),
-        "/spec" => Some(&["replicas", "selector", "template"]),
+        "/spec" => Some(&["replicas", "revisionHistoryLimit", "selector", "template"]),
         "/spec/selector" if kind == "Deployment" => Some(&["matchLabels"]),
         "/spec/template" => Some(&["metadata", "spec"]),
         "/spec/template/metadata" => Some(&["labels", "annotations"]),
@@ -97,11 +97,14 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
             "args",
             "volumeMounts",
             "readinessProbe",
+            "livenessProbe",
             "securityContext",
         ]),
         "/spec/template/spec/containers/*/volumeMounts/*" => Some(&["name", "mountPath"]),
-        "/spec/template/spec/containers/*/readinessProbe" => Some(&["httpGet", "periodSeconds"]),
-        "/spec/template/spec/containers/*/readinessProbe/httpGet" => Some(&["path", "port"]),
+        "/spec/template/spec/containers/*/readinessProbe"
+        | "/spec/template/spec/containers/*/livenessProbe" => Some(&["httpGet", "periodSeconds"]),
+        "/spec/template/spec/containers/*/readinessProbe/httpGet"
+        | "/spec/template/spec/containers/*/livenessProbe/httpGet" => Some(&["path", "port"]),
         "/spec/template/spec/containers/*/ports/*" => Some(&["name", "containerPort", "protocol"]),
         "/spec/template/spec/containers/*/envFrom/*" => {
             Some(&["configMapRef", "secretRef", "prefix"])
@@ -309,6 +312,12 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
         .is_some_and(|replicas| replicas.as_u64().is_none_or(|n| n > 10000))
     {
         return Err(invalid(source, "replicas exceeds supported range"));
+    }
+    if value
+        .pointer("/spec/revisionHistoryLimit")
+        .is_some_and(|limit| limit.as_u64().is_none_or(|n| n > i32::MAX as u64))
+    {
+        return Err(invalid(source, "invalid Deployment revisionHistoryLimit"));
     }
     deployment_env_contract(value, source)?;
     let containers = value
