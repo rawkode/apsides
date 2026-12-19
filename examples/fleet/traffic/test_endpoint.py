@@ -38,6 +38,13 @@ class EndpointTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(**row)
 
+    @patch("endpoint.request", return_value=(200, b"", 1234, "shared"))
+    def test_shared_certificate_is_a_probe_failure(self, request):
+        with self.assertRaisesRegex(ValueError, "cross-target certificate accepted"):
+            endpoint.verify(None, 0, "stg-us", "shop.us.staging.example.com", {"abc": 1},
+                            "shop.eu.staging.example.com")
+        request.assert_called_once()
+
     def test_ambiguous_response_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             endpoint.application('{"hostname":"old","hostname":"abc"}', ["abc"])

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from endpoint import StaleConfiguration, authority, ingress, instance, replicas, require, verify, workload
+from endpoint import StaleConfiguration, authority, endpoint, ingress, instance, replicas, require, verify, workload
 from staging import EU, US, Staging, NAMES, url
 from demo import write
 from journal import load, now
@@ -16,14 +16,14 @@ from recheck import retarget
 
 
 @contextmanager
-def route(drill, target, deployment, host, other):
+def route(drill, target, deployment, host, other, *, tls=None):
     with replicas(deployment, target, host) as pool:
-        with ingress(drill.secrets, host, pool) as port:
+        with ingress(drill.secrets, host, pool, tls=tls) as port:
             yield lambda: verify(drill.secrets, port, target, host, pool, other)
 
 
 @contextmanager
-def rolling_us(drill, current, host, other):
+def rolling_us(drill, current, host, other, tls):
     """Keep two live replicas while replacing the last member of the routed pool."""
     deployment = current["Deployment"]
     count, values, identity = workload(deployment, US, host)
@@ -34,11 +34,39 @@ def rolling_us(drill, current, host, other):
         @contextmanager
         def pool(source=deployment, source_host=host):
             with (replicas(source, US, source_host, retained=retained) as members,
-                  ingress(drill.secrets, host, members) as port):
+                  ingress(drill.secrets, host, members, tls=tls) as port):
                 drill.probes[US] = lambda: verify(drill.secrets, port, US, host, members, other)
-                yield
+                yield members
 
         yield pool
+
+
+def shared_certificate(drill, us, members, host, other):
+    """A certificate accepted for the peer must revoke existing health immediately."""
+    valid = drill.probes[US]
+    before = drill.waves.read()
+    require("preprod" in before["eligible"], "certificate drill needs fresh health")
+    tls = endpoint(drill.secrets, host, shared_test=True)
+    with ingress(drill.secrets, host, members, tls=tls) as port:
+        drill.probes[US] = lambda: verify(drill.secrets, port, US, host, members, other)
+        try:
+            drill.observe(us)
+        except ValueError as error:
+            if str(error) != "cross-target certificate accepted":
+                raise
+        else:
+            raise AssertionError("certificate spanning both staging sites accepted")
+        finally:
+            drill.probes[US] = valid
+    denied = drill.waves.read()
+    prior = before["progress"][US]["health"]
+    latest = denied["progress"][US]["health"]
+    require(prior["expiresAt"] > now() and not latest["healthy"]
+            and latest["sequence"] == prior["sequence"] + 1
+            and latest["evidenceDigest"] == drill.receipts[US]["evidenceDigest"]
+            and denied["progress"][EU] == before["progress"][EU]
+            and "preprod" not in denied["eligible"], "cross-target TLS did not withdraw health")
+    drill.waves.submit(drill.start_command("preprod"), reject="predecessor evidence stale")
 
 
 def stale_config(drill, pool, previous, us):
@@ -137,8 +165,9 @@ def run(drill, port):
         current = drill.apply(US, original / US)
         require(current["Deployment"]["metadata"]["generation"] == 2 and
                 current["Service"] == before["Service"], "expected a single rollout and stable Service")
-        with rolling_us(drill, current, us_host, eu_host) as pool:
-            with pool():
+        us_tls = endpoint(drill.secrets, us_host)
+        with rolling_us(drill, current, us_host, eu_host, us_tls) as pool:
+            with pool() as members:
                 drill.apply_effect(us)
                 drill.complete(us)
                 first = drill.waves.read()
@@ -146,6 +175,7 @@ def run(drill, port):
                         "promotion did not recover from partial staging")
                 require(drill.receipts[US]["certificateSha256"] != drill.receipts[EU]["certificateSha256"],
                         "shared staging certificate")
+                shared_certificate(drill, us, members, us_host, eu_host)
                 # Same bytes, then a separate edit that explicitly requests the inherited count.
                 for folder in (original / US, equivalent):
                     require(drill.apply(US, folder) == current and drill.apply(EU, original / EU) == region,
@@ -163,7 +193,7 @@ def run(drill, port):
             raise AssertionError("stopped endpoint did not refuse connections")
         require("preprod" not in drill.waves.read()["eligible"]
                 and drill.receipts[US]["failure"] == "probe", "route outage failed to withdraw eligibility")
-        with route(drill, US, current["Deployment"], us_host, eu_host) as restarted:
+        with route(drill, US, current["Deployment"], us_host, eu_host, tls=us_tls) as restarted:
             drill.probes[US] = restarted
             drill.observe(us)
             final = drill.waves.read()
@@ -175,7 +205,8 @@ def run(drill, port):
             rotation = retarget(drill, eu, port, route, retire)
         return {"mode": "local-containers-and-isolated-apis", "staging": before_rotation, "retarget": rotation,
                 "previous": previous_reply, "mixedReplicas": stale, "productionTouched": False,
-                "editedIR": "rejected", "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",
+                "sharedCertificate": "refused", "editedIR": "rejected",
+                "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",
                 "sameInput": "unchanged", "equivalentEdit": "unchanged", "restart": "unchanged",
                 "approval": "test keys", "registry": "simulated", "qa": "simulated",
                 "audit": drill.waves.audit()}

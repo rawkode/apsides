@@ -1,6 +1,5 @@
 """Bind real staging Service UIDs and routed observations to the signed drill."""
 from copy import deepcopy
-from http.client import HTTPException
 import json
 from pathlib import Path
 import sys
@@ -218,7 +217,6 @@ class Staging(Fixture):
         admitted = state.get("revalidation") or state["committed"]["ticket"]
         require(admitted["subject"] == subject and subject["reviewDigest"] == self.review_digest,
                 "health does not match the latest subject")
-        self.check_profile(target)
         entry = self.plan["targets"][target]
         folder, pin = self.applied[target]
         require(subject["release"]["irDigest"] == pin, "observed the wrong applied release")
@@ -229,19 +227,23 @@ class Staging(Fixture):
         expected = config_digest(values["PODINFO_UI_MESSAGE"])
         failure = None
         try:
+            self.check_profile(target)
             observed = self.probes[target]()
             actual = observed["replicaConfigSha256"]
             require(len(actual) == count and set(actual.values()) == {expected},
                     "loaded config differs from approved IR")
+            self.check_profile(target)
+            require(all(self.live(target, key) == obj for key, obj in self.stored[target].items()),
+                    "observed resource or allocation changed")
         except StaleConfiguration as error:
             failure = error
             observed = {**error.report, "failure": "staleConfig"}
-        except (HTTPException, OSError, ValueError) as error:
+        except Exception as error:
+            # Any failed observation must displace green, including an API read
+            # failure or a malformed response. Record no untrusted error text.
+            # Re-raise only after the journal has acknowledged the negative.
             failure = error
             observed = {"hostname": host, "failure": "probe", "tlsValidUntil": 0}
-        self.check_profile(target)
-        require(all(self.live(target, key) == obj for key, obj in self.stored[target].items()),
-                "observed resource or allocation changed")
         svc = self.stored[target]["Service"]["metadata"]
         dep = self.stored[target]["Deployment"]["metadata"]
         verified = {**observed, "expectedConfigSha256": expected, "irDigest": pin,
@@ -252,14 +254,15 @@ class Staging(Fixture):
         at = now()
         verified.update(reviewRevision=subject["revision"], reviewDigest=subject["reviewDigest"],
                         observationSequence=self.samples[target], observedAt=at, expiresAt=at + 120)
-        self.receipts[target] = {**verified, "evidenceDigest": self.evidence(verified)}
+        receipt = {**verified, "evidenceDigest": self.evidence(verified)}
         sample = {"subject": subject, "sequence": self.samples[target], "observedAt": at,
                   "expiresAt": at + 120, "hostname": observed["hostname"], "serviceUid": svc["uid"],
                   "tlsValidUntil": observed["tlsValidUntil"], "observedCandidate": entry["candidateDigest"],
                   "observedInput": entry["inputDigest"], "observedGeneration": load(self._effect(target))["generation"],
                   "observedProfile": entry["input"]["profile"]["profileDigest"], "healthy": failure is None,
-                  "evidenceDigest": self.receipts[target]["evidenceDigest"]}
+                  "evidenceDigest": receipt["evidenceDigest"]}
         signed = self.waves.sign("observer", "target-health", sample)
         self.waves.submit({"command": "observe", "health": signed})
+        self.receipts[target] = receipt
         if failure is not None:
             raise failure

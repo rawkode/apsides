@@ -174,13 +174,17 @@ def authority(folder):
              "-out", "ca.crt", "-addext", "basicConstraints=critical,CA:TRUE"], cwd=folder)
 
 
-def endpoint(folder, host):
+def endpoint(folder, host, *, shared_test=False):
     def openssl(*args):
         command(["openssl", *args], cwd=folder)
 
+    san = "DNS:" + host
+    if shared_test:
+        require(host == "shop.us.staging.example.com", "unexpected shared certificate")
+        san += ",DNS:shop.eu.staging.example.com"
     spec = folder / (host + ".ext")
     spec.write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
-                    "subjectAltName=DNS:" + host + "\n")
+                    "subjectAltName=" + san + "\n")
     openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc",
             "-subj", "/CN=" + host, "-out", host + ".csr", "-keyout", host + ".key")
     openssl("x509", "-req", "-in", host + ".csr", "-CA", "ca.crt", "-CAkey", "ca.key",
@@ -191,10 +195,11 @@ def endpoint(folder, host):
 
 
 @contextmanager
-def ingress(folder, host, pool):
+def ingress(folder, host, pool, *, tls=None):
     """A local route owner, not an emulation of any Kubernetes ingress implementation."""
     ports = cycle(pool.values())
-    tls = endpoint(folder, host)
+    if tls is None:
+        tls = endpoint(folder, host)
 
     class Server(HTTPServer):
         def get_request(self):
@@ -257,7 +262,7 @@ def verify(folder, port, target, host, pool, other):
     except ssl.SSLCertVerificationError as error:
         require(error.verify_code == 62, "expected hostname mismatch")
     else:
-        raise AssertionError("cross-target certificate accepted")
+        raise ValueError("cross-target certificate accepted")
     require(request(folder, port, host, other)[0] == 421, "cross-target Host accepted")
     seen, fingerprints, expiries = {}, set(), []
     for _ in range(len(pool)):
