@@ -1046,7 +1046,7 @@ async fn apply_existing_owned(
                 resource.kind, resource.name
             ))
         })?;
-    if normalized_object(&existing, resource)? == normalized_object(&projected, resource)? {
+    if apply_is_unchanged(&existing, &projected, resource, manager)? {
         return Ok(existing);
     }
     // Retain the same UID/RV across dry-run and dispatch. A racing
@@ -1142,10 +1142,28 @@ pub(crate) fn manager_main_resource_entries<'a>(
         .collect()
 }
 
-pub(crate) fn normalized_object(
-    object: &DynamicObject,
+/// An apply may acquire or release shared fields even when all their values
+/// stay the same. Compare the main-resource ownership of this specific manager.
+/// A timestamp or an unrelated manager's status entry is immaterial.
+pub(crate) fn apply_is_unchanged(
+    existing: &DynamicObject,
+    projected: &DynamicObject,
     resource: &Resource,
-) -> Result<Value, RuntimeError> {
+    manager: &str,
+) -> Result<bool, RuntimeError> {
+    if normalized_object(existing, resource)? != normalized_object(projected, resource)? {
+        return Ok(false);
+    }
+    let before = manager_main_resource_entries(existing, manager, "Apply");
+    let after = manager_main_resource_entries(projected, manager, "Apply");
+    Ok(matches!((before.as_slice(), after.as_slice()), ([a], [b])
+        if a.api_version == b.api_version
+        && a.fields_type == b.fields_type
+        && a.fields_v1 == b.fields_v1
+        && manager_main_resource_entries(projected, manager, "Update").is_empty()))
+}
+
+fn normalized_object(object: &DynamicObject, resource: &Resource) -> Result<Value, RuntimeError> {
     let mut value = serde_json::to_value(object)
         .map_err(|error| RuntimeError::Kubernetes(error.to_string()))?;
     if let Some(map) = value.as_object_mut() {
@@ -1627,6 +1645,39 @@ mod tests {
             before,
             normalized_object(&serde_json::from_value(changed)?, &compiled)?
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn relinquishing_a_shared_key_requires_a_write_despite_identical_data() -> TestResult {
+        let mut existing = object("same", "7", "apsides-example");
+        existing["data"]["shared"] = json!("kept");
+        existing["metadata"]["managedFields"][0]["fieldsV1"]["f:data"]["f:shared"] = json!({});
+        existing["metadata"]["managedFields"]
+            .as_array_mut()
+            .ok_or("fields")?
+            .push(json!({
+                "manager":"peer","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1",
+                "fieldsV1":{"f:data":{"f:shared":{}}}
+            }));
+        let mut projected = existing.clone();
+        projected["metadata"]["managedFields"][0]["fieldsV1"]["f:data"]
+            .as_object_mut()
+            .ok_or("data fields")?
+            .remove("f:shared");
+        let desired = json!({"apiVersion":"v1","kind":"ConfigMap",
+            "metadata":{"name":"config","namespace":"workload"},"data":{"message":"same"}});
+        let (client, calls) = wire_client(vec![
+            object_list(&[existing], "7"),
+            projected.clone(),
+            projected,
+        ]);
+        client
+            .apply_ssa(&resource(desired.clone()), &desired)
+            .await?;
+        let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
+        assert_eq!(calls.len(), 3);
+        assert_conditional_apply(&calls[2], false, Some("uid-1"), "7")?;
         Ok(())
     }
 

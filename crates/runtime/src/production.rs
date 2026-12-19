@@ -34,8 +34,8 @@ use std::io::Write as _;
 use tokio::sync::{Mutex, RwLock, watch};
 
 use crate::{
-    KubeRuntimeClient, LockdownState, Observation, RuntimeClient, RuntimeError, block_reason,
-    insert_revision, manager_main_resource_entries, normalized_object, validate_exact_apply_owner,
+    KubeRuntimeClient, LockdownState, Observation, RuntimeClient, RuntimeError, apply_is_unchanged,
+    block_reason, insert_revision, manager_main_resource_entries, validate_exact_apply_owner,
 };
 
 const MAX_DIAGNOSTIC_CONDITIONS: usize = 256;
@@ -1589,9 +1589,7 @@ async fn apply_existing_claimed(
         .patch(&resource.name, &dry_run, &Patch::Apply(request.payload()))
         .await
         .map_err(|error| write_api_error("conditional-dry-run", resource, &error))?;
-    if already_owned
-        && normalized_object(&existing, resource)? == normalized_object(&projected, resource)?
-    {
+    if already_owned && apply_is_unchanged(&existing, &projected, resource, field_manager)? {
         return Ok(existing);
     }
     controller.mutation_spacing().await;
