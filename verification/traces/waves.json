@@ -1,4 +1,11 @@
 {
+  "recheckOnlyUnchanged": [
+    "start 1 1", "finish 1 1", "health 1 1", "start 2 1", "finish 2 1", "health 2 1",
+    "start 3 1", "finish 3 1", "health 3 1", "retargetEu", "crash", "recover",
+    "!start 1 2", "!health 1 2", "!revalidate 3 2", "!wrongRegistry 1 2", "revalidate 1 2",
+    "!start 2 2", "health 1 2", "!start 3 2", "revalidate 3 2", "health 3 2",
+    "!start 4 2", "start 2 2", "finish 2 2", "!start 4 2", "health 2 2", "start 4 2"
+  ],
   "replacedServiceAfterIntent": [
     "start 1 1", "finish 1 1", "health 1 1", "start 2 1", "finish 2 1", "health 2 1",
     "start 3 1", "finish 3 1", "health 3 1", "start 4 1", "replacedService 2 1",

@@ -9,7 +9,8 @@ use fleet::{
     signature::Signer,
     waves::{
         Approval, CHECKPOINT, Checkpoint, Command, DRAIN, Drain, HEALTH, Head, Health, Journal,
-        PRODUCTION, Policy, RECEIPT, REVIEW, Receipt, Release, Reply, Review, Ticket,
+        PRODUCTION, Policy, RECEIPT, REVALIDATION, REVIEW, Receipt, Release, Reply, Revalidation,
+        Review, Ticket,
     },
 };
 use std::{
@@ -122,6 +123,7 @@ impl Lab {
         }
         let now = now()?;
         let review = Review {
+            retained_receipts: BTreeMap::new(),
             fleet_id: policy.fleet_id.clone(),
             revision: 1,
             issued_at: now,
@@ -271,6 +273,66 @@ impl Lab {
         Ok(())
     }
 
+    fn retain_all(&mut self) -> Test {
+        self.review.revision += 1;
+        self.review.issued_at = now()?;
+        self.review.retained_receipts.clear();
+        for (id, progress) in &self.state.progress {
+            if let Some(r) = progress.committed.as_ref().or(progress.retained.as_ref()) {
+                self.review.retained_receipts.insert(id.clone(), digest(r)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn retarget_eu(&mut self) -> Test {
+        self.retain_all()?;
+        let id = "stg-eu";
+        self.review.retained_receipts.remove(id);
+        let graph = &mut self.review.resolution;
+        graph.platform_digest = digest(&"next platform")?;
+        let eu = graph.targets.get_mut(id).ok_or("missing staging")?;
+        eu.enrollment_digest = digest(&"changed EU profile")?;
+        eu.input.profile.profile_digest = digest(&"next DNS zone")?;
+        eu.input.profile.epoch += 1;
+        "shop.next.example.com".clone_into(&mut eu.input.hostname);
+        eu.route.hostname.clone_from(&eu.input.hostname);
+        eu.input_digest = digest(&eu.input)?;
+        let release = self.review.releases.get_mut(id).ok_or("missing release")?;
+        release.expected_generation = Some(release.generation.clone());
+        release.sequence += 1;
+        let names = deploy::allocation_names(&release.registry_uid, release.sequence)?;
+        release.generation = names.generation_id;
+        release.transition = names.transition_id;
+        release.release_digest = digest(&("next artifact", id))?;
+        release.ir_digest = digest(&("next IR", id))?;
+        self.submit()
+    }
+
+    fn read_back(&self, id: &str) -> Test<Revalidation> {
+        let receipt = self.state.progress[id]
+            .retained
+            .as_ref()
+            .ok_or("no retained receipt")?;
+        let subject = self.review.subject(id)?;
+        Ok(Revalidation {
+            evidence_digest: digest(&("independent read", &subject))?,
+            subject,
+            observed_at: now()?,
+            prior_receipt_digest: digest(receipt)?,
+            generation: receipt.generation.clone(),
+            service_uid: receipt.service_uid.clone(),
+            registry_revision: receipt.registry_revision.clone(),
+            artifact_digest: receipt.artifact_digest.clone(),
+        })
+    }
+
+    fn confirm(&mut self, proof: Revalidation) -> Test {
+        self.send(Command::Revalidate {
+            revalidation: Box::new(self.probe.sign(REVALIDATION, proof)?),
+        })
+    }
+
     fn step(&mut self, cmd: &str) -> Test {
         let args: Vec<_> = cmd.split_whitespace().collect();
         match args.as_slice() {
@@ -343,6 +405,15 @@ impl Lab {
                     drain: Box::new(self.recovery.sign(DRAIN, proof)?),
                 })
             }
+            ["retargetEu"] => self.retarget_eu(),
+            ["revalidate" | "wrongRegistry", t, c] => {
+                let mut proof = self.read_back(target(t)?)?;
+                assert_eq!(proof.subject.revision, c.parse::<u64>()?);
+                if args[0] == "wrongRegistry" {
+                    "rv-2".clone_into(&mut proof.registry_revision);
+                }
+                self.confirm(proof)
+            }
             ["supersede"] => self.replace(),
             ["crash"] => {
                 self.journal.take();
@@ -363,7 +434,7 @@ impl Lab {
 fn replay_quint_waves_against_the_persistent_journal() -> Test {
     let traces: BTreeMap<String, Vec<String>> =
         serde_json::from_str(include_str!("../../../verification/traces/waves.json"))?;
-    assert_eq!(traces.len(), 7);
+    assert_eq!(traces.len(), 8);
     for (name, trace) in traces {
         let mut lab = Lab::new()?;
         for op in trace {
@@ -398,6 +469,140 @@ fn replay_quint_waves_against_the_persistent_journal() -> Test {
             lab.state.head
         );
     }
+    Ok(())
+}
+
+#[test]
+fn retained_activations_require_a_matching_identity_and_fresh_readback() -> Test {
+    let mut lab = Lab::new()?;
+    for step in ["start 1 1", "finish 1 1", "health 1 1"] {
+        lab.step(step)?;
+    }
+    let prior = lab.state.progress["qa"]
+        .committed
+        .clone()
+        .ok_or("missing receipt")?;
+    let old = lab.state.progress["qa"]
+        .health
+        .clone()
+        .ok_or("missing health")?;
+    lab.retain_all()?;
+    let reviewed = lab.review.clone();
+    lab.review
+        .retained_receipts
+        .insert("qa".to_owned(), digest(&"different receipt")?);
+    assert!(lab.submit().is_err());
+    lab.review = reviewed.clone();
+    lab.review
+        .resolution
+        .targets
+        .get_mut("qa")
+        .ok_or("QA")?
+        .enrollment_digest = digest(&"other CA")?;
+    assert!(lab.submit().is_err());
+    lab.review = reviewed.clone();
+    lab.review
+        .releases
+        .get_mut("qa")
+        .ok_or("QA")?
+        .trust_policy_digest = digest(&"other trust")?;
+    assert!(lab.submit().is_err());
+    lab.review = reviewed;
+    lab.submit()?;
+    let state = lab
+        .journal
+        .as_mut()
+        .ok_or("offline")?
+        .execute_live(Command::Status)?;
+    assert_eq!(state.revalidatable, ["qa"]);
+    assert!(state.eligible.is_empty() && state.verified.is_empty());
+    let proof = lab.read_back("qa")?;
+    let wrong_role = lab.operator.sign(REVALIDATION, proof.clone())?;
+    assert!(
+        lab.send(Command::Revalidate {
+            revalidation: Box::new(wrong_role)
+        })
+        .is_err()
+    );
+    for mutate in [
+        |r: &mut Revalidation| r.observed_at = 0,
+        |r: &mut Revalidation| r.service_uid.push('x'),
+        |r: &mut Revalidation| r.artifact_digest.push('x'),
+        |r: &mut Revalidation| r.generation.push('x'),
+        |r: &mut Revalidation| r.prior_receipt_digest.push('x'),
+        |r: &mut Revalidation| r.subject.revision -= 1,
+    ] {
+        let mut mismatched = proof.clone();
+        mutate(&mut mismatched);
+        assert!(lab.confirm(mismatched).is_err());
+    }
+    lab.retain_all()?;
+    lab.submit()?;
+    assert!(lab.confirm(proof).is_err());
+    let next = lab.read_back("qa")?;
+    lab.confirm(next.clone())?;
+    assert!(lab.confirm(next).is_err());
+    assert_eq!(lab.state.progress["qa"].committed, Some(prior));
+    assert!(
+        lab.send(Command::Observe {
+            health: Box::new(lab.probe.sign(HEALTH, old)?)
+        })
+        .is_err()
+    );
+    assert!(lab.step("start 2 3").is_err());
+    lab.step("health 1 3")?;
+    lab.step("start 2 3")?;
+    Ok(())
+}
+
+#[test]
+fn production_revalidation_requires_new_approval_after_each_wave() -> Test {
+    let mut lab = Lab::new()?;
+    for t in 1..=5 {
+        if t == 5 {
+            lab.step("approve 1")?;
+        }
+        for op in ["start", "finish", "health"] {
+            lab.step(&format!("{op} {t} 1"))?;
+        }
+    }
+    lab.retain_all()?;
+    lab.submit()?;
+    for t in 1..=4 {
+        lab.step(&format!("revalidate {t} 2"))?;
+        lab.step(&format!("health {t} 2"))?;
+    }
+    assert!(lab.step("revalidate 5 2").is_err());
+    lab.step("approve 2")?;
+    assert!(lab.step("start 5 2").is_err());
+    lab.step("revalidate 5 2")?;
+    lab.step("health 5 2")?;
+    assert_eq!(
+        lab.state.progress["prod"]
+            .committed
+            .as_ref()
+            .ok_or("missing activation")?
+            .ticket
+            .subject
+            .revision,
+        1
+    );
+    assert_eq!(
+        lab.state.progress["prod"]
+            .health
+            .as_ref()
+            .ok_or("missing production health")?
+            .subject
+            .revision,
+        2
+    );
+    let state = lab
+        .journal
+        .as_mut()
+        .ok_or("offline")?
+        .execute_live(Command::Status)?;
+    assert_eq!(state.verified.len(), 5);
+    assert!(state.eligible.is_empty() && state.revalidatable.is_empty());
     Ok(())
 }
 
