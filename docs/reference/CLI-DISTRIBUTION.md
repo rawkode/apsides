@@ -63,13 +63,20 @@ Deployment requires a separately verified release with signed provenance.
 ## Moving a compiled program
 
 Move the **whole artifact directory**. `controller/Cargo.toml` refers to
-`../workspace/crates/runtime`. The local `workspace/` holds the root Cargo
+`workspace/crates/runtime`. The local `controller/workspace/` holds the root Cargo
 manifest and the manifests and Rust sources of eight trusted crates, about
 2.3 MiB in this version. It excludes registry crates, the V8 archive and compiler
 installation. Prepare the locked Cargo cache with `cargo fetch --locked` from
 the matching checkout before offline compilation. The sibling `.source`
 directory holds the separate compiler staging files. The generated controller
 can build without that directory.
+
+Cargo uses absolute paths for local dependencies outside the controller's
+workspace root when computing crate identities. Keeping the sources under
+`controller/` makes those paths relative. The manifest excludes the nested
+workspace from membership so the eight crates still inherit their original
+package settings. The generated `controller/Cargo.lock` pins dependency
+versions.
 
 Use the same CLI distribution to run `aps verify --artifact <moved-directory>`.
 Verification compares the runtime sources to the installed assets and checks
@@ -78,7 +85,8 @@ Recorded files, the lock and the build-input record must be regular files.
 Symbolic links within their paths fail, even if the target has identical bytes.
 Regular hard links are permitted. The manifest is written only after offline
 lock resolution and source recording succeed. If compilation failed, choose a
-fresh output path. Recompile older artifacts with absolute runtime paths.
+fresh output path. Recompile older local artifacts that use an absolute
+runtime path or a sibling `workspace/` directory.
 Local verification checks integrity. Use `aps verify-release` to check release
 provenance.
 
@@ -122,5 +130,8 @@ the moved artifact. The source checkout remains readable. This host build
 does not exercise the isolated [OCI build](OCI-PACKAGING.md).
 
 The [Linux release procedure](../../scripts/release/README.md) runs the test
-on both builders and requires independent signed approval before GitHub
-attestations. A matching asset manifest alone cannot authenticate the publisher.
+on both builders. The archive and SBOM must reproduce. The two standalone
+controller executables must also have the same SHA-256 digest. The runners
+record these controller digests in their job summaries. The standalone test
+executable stays outside the distribution. GitHub attestations require
+independent signed approval. A matching asset manifest alone cannot authenticate the publisher.

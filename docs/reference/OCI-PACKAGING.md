@@ -86,7 +86,7 @@ compile container sees, in five top-level directories:
 | Directory | Contents |
 | --- | --- |
 | `.cargo` | `config.toml`, which replaces crates.io with the vendored sources |
-| `controller` | the verified generated controller sources, with the artifact's exact `Cargo.lock` and the same `Cargo.toml` using `../workspace/crates/runtime` as the local artifact |
+| `controller` | the verified generated sources, the artifact's exact `Cargo.lock` and a fixed native `Cargo.toml` referring to `../workspace/crates/runtime` |
 | `workspace` | the workspace `Cargo.toml` and the `Cargo.toml` and `src/` of each trusted Apsides crate the controller depends on by path |
 | `vendor` | every locked crates.io crate, from `cargo vendor` |
 | `rusty-v8` | the pinned `rusty_v8` archive |
@@ -101,9 +101,13 @@ and the controller with these local dependencies — `compiler-core`,
 `runtime`. A compiled target outside a crate's `src/` or a build script in
 a trusted crate fails preparation.
 
-The native context takes its selected runtime sources directly from the
-installation or development checkout. Every selected path and digest must
-match the artifact inventory in both directions. No kubeconfig, credential
+The portable project keeps its dependencies in `controller/workspace/`.
+The container mounts `controller/` and `workspace/` separately at fixed
+paths under `/build`. Preparation checks the portable manifest first and
+writes the native manifest from a fixed template. It copies selected runtime
+sources from the installation or development checkout. After removing the
+`controller/` prefix, every selected path and digest must match the portable
+inventory in both directions. No kubeconfig, credential
 store, JavaScript source evaluator, Cargo cache or unrelated workspace
 source is copied.
 
