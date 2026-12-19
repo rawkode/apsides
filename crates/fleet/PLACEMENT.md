@@ -24,7 +24,7 @@ Only publish successful output to a new protected path. The collector must produ
 | Payload | Required interpretation |
 | --- | --- |
 | `schemaVersion`, `ticketDigest` | Integer 1 and digest of the exact reserved ticket, including executor, target, revision, release and nonce. |
-| `sourceVersion`, `observationDigest` | Opaque resource version and digest of the observation in the matching signed cluster snapshot. |
+| `snapshotDigest`, `sourceVersion`, `observationDigest` | Digest of the complete signed cluster snapshot, its opaque resource version and the digest of its observation. This binds cluster, source UID, capture, epoch and stable profile even under shared signing keys. |
 | `observedAt`, `expiresAt` | Integral Unix seconds sampled at or after issuance and capture. Expiry is exclusive, at most 120 seconds later. The earlier cluster evidence deadline also applies. |
 | `nodes` | One entry per observed node, up to 4,096, including unschedulable nodes. Use a unique per-sample SHA-256 pseudonym for `id`, a zone label, `readySchedulable`, `blockingTaint`, workload-specific `eligible` and `resources`. Counts must match the observation. |
 | `minZones` | Positive minimum number of distinct eligible zones with at least one slot. This checks available pools. It does not guarantee spreading. |

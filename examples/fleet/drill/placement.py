@@ -14,10 +14,11 @@ def headroom(cpu, memory, pods):
     return {"remaining": resources(cpu, memory, pods), "pending": resources(0, 0, 0)}
 
 
-def report(ticket, source):
+def report(ticket, signed):
+    source = signed["payload"]
     at = now()
     observation = source["observation"]
-    return {"schemaVersion": 1, "ticketDigest": digest(ticket),
+    return {"schemaVersion": 1, "ticketDigest": digest(ticket), "snapshotDigest": digest(signed),
             "sourceVersion": source["resourceVersion"], "observationDigest": digest(observation),
             "observedAt": at, "expiresAt": at + 90, "minZones": 1,
             "nodes": [{"id": digest(["node", index]), "zone": "west" if index % 2 == 0 else "east",
@@ -32,7 +33,7 @@ def checks(api, drill, pending, invocation, reject_before_exchange):
     path = drill.output / "placement.json"
     key = drill.secrets / (cluster + ".der")
     claim = pending["ticket"]
-    sample = report(claim, drill.snapshots[cluster]["payload"])
+    sample = report(claim, drill.snapshots[cluster])
     ir = drill.output / "original/qa/artifact/ir.json"
     before = ir.read_bytes()
     require(len(sample["nodes"]) == 5 and claim["subject"]["target"] == "qa", "unexpected fixture")
@@ -87,6 +88,12 @@ def checks(api, drill, pending, invocation, reject_before_exchange):
     duplicate = deepcopy(sample)
     duplicate["nodes"][1]["id"] = duplicate["nodes"][0]["id"]
     run(duplicate, reject="repeated placement node")
+    # Another cluster can use the same key, resourceVersion and observations.
+    foreign = deepcopy(drill.snapshots[cluster]["payload"])
+    foreign["kubeSystemUid"] = "other-uid"
+    other = attestation(key, "environment-snapshot", foreign)
+    replacement = {**sample, "snapshotDigest": digest(other)}
+    run(replacement, reject="does not match ticket")
     run({**sample, "sourceVersion": "previous"}, reject="does not match ticket")
     run({**sample, "ticketDigest": digest("different ticket")}, reject="does not match ticket")
     run({**sample, "expiresAt": now()}, reject="expired or invalid placement")

@@ -65,6 +65,7 @@ pub struct Node {
 pub struct Sample {
     pub schema_version: u32,
     pub ticket_digest: String,
+    pub snapshot_digest: String,
     pub source_version: String,
     pub observation_digest: String,
     pub observed_at: i64,
@@ -201,11 +202,12 @@ impl Sample {
             "untrusted placement collector",
         )?;
         Snapshot::verified(source, cluster_binding, cluster, now)?;
-        self.validate(ticket, &source.payload, now)?;
+        self.validate(ticket, source, now)?;
         signer.sign(PURPOSE, self)
     }
 
-    fn validate(&self, ticket: &Ticket, snapshot: &Snapshot, now: i64) -> Result<()> {
+    fn validate(&self, ticket: &Ticket, source: &Signed<Snapshot>, now: i64) -> Result<()> {
+        let snapshot = &source.payload;
         require(
             self.schema_version == 1
                 && self.nodes.len() <= MAX_NODES
@@ -213,6 +215,7 @@ impl Sample {
                 && self.min_zones > 0
                 && self.min_zones <= 10_000
                 && self.ticket_digest == digest(ticket)?
+                && self.snapshot_digest == digest(source)?
                 && self.source_version == snapshot.resource_version
                 && self.observation_digest == digest(&snapshot.observation)?,
             "placement evidence does not match ticket, plan or snapshot",
@@ -317,7 +320,7 @@ impl Sample {
             ticket.subject.release.ir_digest == plan.ir_digest,
             "placement ticket and release differ",
         )?;
-        sample.validate(ticket, snapshot, now)?;
+        sample.validate(ticket, source, now)?;
         let mut deployments = plan.ir.resources.iter().filter(|r| r.kind == "Deployment");
         let resource = deployments
             .next()
