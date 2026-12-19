@@ -1,6 +1,7 @@
 """Response, credential and cleanup boundaries of the opt-in local traffic lab."""
 from copy import deepcopy
 import json
+import ssl
 import unittest
 from unittest.mock import patch
 
@@ -36,6 +37,37 @@ class EndpointTest(unittest.TestCase):
                     {"message": json.dumps({**self.identity, "image": "old"})}):
             with self.assertRaises(ValueError):
                 check(**row)
+
+    def test_ambiguous_response_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            endpoint.application('{"hostname":"old","hostname":"abc"}', ["abc"])
+
+    def test_compare_exact_loaded_config_bytes_for_every_member(self):
+        expected = json.dumps(self.identity, separators=(",", ":"))
+        host = "shop.us.staging.example.com"
+        members = dict.fromkeys(["a", "b", "c"])
+        cert = ssl.SSLCertVerificationError()
+        cert.verify_code = 62
+
+        def probe(messages):
+            answers = [(200, json.dumps({**self.valid, "hostname": uid, "message": message}),
+                        1234, "certificate") for uid, message in messages]
+            with patch("endpoint.request", side_effect=[cert, (421,), *answers]):
+                return endpoint.verify(None, 0, "stg-us", host, members, "other")
+
+        first = [("a", expected), ("b", expected)]
+        complete = probe(first + [("c", expected)])
+        self.assertEqual(complete["replicaConfigSha256"],
+                         dict.fromkeys(members, endpoint.config_digest(expected)))
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            probe(first + [("b", expected)])
+        for old in (json.dumps(self.identity), "unreviewed message"):
+            with self.assertRaises(endpoint.StaleConfiguration) as error:
+                probe(first + [("c", old)])
+            report = error.exception.report
+            self.assertNotIn("reported", report)
+            self.assertNotIn(old, str(report))
+            self.assertEqual(report["replicaConfigSha256"]["c"], endpoint.config_digest(old))
 
     def test_only_local_example_hosts(self):
         with self.assertRaises(ValueError):

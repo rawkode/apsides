@@ -1,10 +1,11 @@
 """Bind real staging Service UIDs and routed observations to the signed drill."""
 from copy import deepcopy
+from http.client import HTTPException
 import json
 from pathlib import Path
 import sys
 
-from endpoint import PODINFO, require
+from endpoint import PODINFO, StaleConfiguration, config_digest, require, workload
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE / "lab"))
@@ -219,17 +220,32 @@ class Staging(Fixture):
                 "health does not match the latest subject")
         self.check_profile(target)
         entry = self.plan["targets"][target]
-        observed = self.probes[target]()
         folder, pin = self.applied[target]
         require(subject["release"]["irDigest"] == pin, "observed the wrong applied release")
-        objects(folder, pin)
+        approved = objects(folder, pin)
         objects(self.artifacts / target, pin)
+        host = entry["route"]["hostname"]
+        count, values, _ = workload(approved["Deployment"], target, host)
+        expected = config_digest(values["PODINFO_UI_MESSAGE"])
+        failure = None
+        try:
+            observed = self.probes[target]()
+            actual = observed["replicaConfigSha256"]
+            require(len(actual) == count and set(actual.values()) == {expected},
+                    "loaded config differs from approved IR")
+        except StaleConfiguration as error:
+            failure = error
+            observed = {**error.report, "failure": "staleConfig"}
+        except (HTTPException, OSError, ValueError) as error:
+            failure = error
+            observed = {"hostname": host, "failure": "probe", "tlsValidUntil": 0}
         self.check_profile(target)
         require(all(self.live(target, key) == obj for key, obj in self.stored[target].items()),
                 "observed resource or allocation changed")
         svc = self.stored[target]["Service"]["metadata"]
         dep = self.stored[target]["Deployment"]["metadata"]
-        verified = {**observed, "irDigest": pin, "serviceUid": svc["uid"], "deploymentUid": dep["uid"],
+        verified = {**observed, "expectedConfigSha256": expected, "irDigest": pin,
+                    "serviceUid": svc["uid"], "deploymentUid": dep["uid"],
                     "deploymentGeneration": dep["generation"], "ingressClass": entry["route"]["ingressClass"],
                     "inputDigest": entry["inputDigest"], "candidateDigest": entry["candidateDigest"]}
         self.samples[target] = self.samples.get(target, 0) + 1
@@ -241,7 +257,9 @@ class Staging(Fixture):
                   "expiresAt": at + 120, "hostname": observed["hostname"], "serviceUid": svc["uid"],
                   "tlsValidUntil": observed["tlsValidUntil"], "observedCandidate": entry["candidateDigest"],
                   "observedInput": entry["inputDigest"], "observedGeneration": load(self._effect(target))["generation"],
-                  "observedProfile": entry["input"]["profile"]["profileDigest"], "healthy": True,
+                  "observedProfile": entry["input"]["profile"]["profileDigest"], "healthy": failure is None,
                   "evidenceDigest": self.receipts[target]["evidenceDigest"]}
         signed = self.waves.sign("observer", "target-health", sample)
         self.waves.submit({"command": "observe", "health": signed})
+        if failure is not None:
+            raise failure

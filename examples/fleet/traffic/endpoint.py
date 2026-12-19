@@ -72,11 +72,35 @@ def backend(port):
         conn.close()
 
 
+def application(body, names):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), "ambiguous application response")
+        return obj
+
+    app = json.loads(body, object_pairs_hook=unique)
+    require(isinstance(app, dict) and app.get("version") == "6.17.0"
+            and isinstance(app.get("message"), str) and isinstance(app.get("hostname"), str)
+            and app["hostname"] in names, "application response from wrong release or replica")
+    return app
+
+
 def validate(body, identity, names):
-    app = json.loads(body)
-    require(app["version"] == "6.17.0" and json.loads(app["message"]) == identity and
-            app["hostname"] in names, "application response from wrong release, route or replica")
+    app = application(body, names)
+    require(json.loads(app["message"]) == identity, "unexpected application config")
     return app["hostname"]
+
+
+def config_digest(message):
+    return sha256(message.encode("utf-8")).hexdigest()
+
+
+class StaleConfiguration(ValueError):
+    """Only expose the digests, never the unreviewed application message."""
+
+    def __init__(self, report):
+        super().__init__("application configuration mismatch")
+        self.report = report
 
 
 @contextmanager
@@ -123,16 +147,24 @@ def instance(values, identity):
         yield uid, port
 
 
-@contextmanager
-def replicas(deployment, target, host):
+def workload(deployment, target, host):
     identity = expected(target, host)
     spec = deployment["spec"]
     require(spec["replicas"] == {"stg-us": 3, "stg-eu": 2}[target], "unexpected scale")
     container, = spec["template"]["spec"]["containers"]
-    values = settings(container, identity)
+    return spec["replicas"], settings(container, identity), identity
+
+
+@contextmanager
+def replicas(deployment, target, host, *, retained=None):
+    count, values, identity = workload(deployment, target, host)
     with ExitStack() as stack:
-        pool = dict(stack.enter_context(instance(values, identity)) for _ in range(spec["replicas"]))
-        require(len(pool) == spec["replicas"], "duplicate replica")
+        pool = dict(retained or {})
+        require(len(pool) < count, "expected at least one new replica")
+        for _ in range(count - len(pool)):
+            uid, port = stack.enter_context(instance(values, identity))
+            pool[uid] = port
+        require(len(pool) == count, "duplicate replica")
         yield pool
 
 
@@ -227,13 +259,18 @@ def verify(folder, port, target, host, pool, other):
     else:
         raise AssertionError("cross-target certificate accepted")
     require(request(folder, port, host, other)[0] == 421, "cross-target Host accepted")
-    seen, fingerprints, expiries = set(), set(), []
+    seen, fingerprints, expiries = {}, set(), []
     for _ in range(len(pool)):
         code, data, expiry, fingerprint = request(folder, port, host, host)
         require(code == 200, "route failed")
-        seen.add(validate(data, identity, pool))
+        app = application(data, pool)
+        seen[app["hostname"]] = config_digest(app["message"])
         fingerprints.add(fingerprint)
         expiries.append(expiry)
-    require(seen == set(pool) and len(fingerprints) == 1, "incomplete route coverage")
-    return {"hostname": host, "certificateSha256": fingerprints.pop(), "tlsValidUntil": min(expiries),
-            "version": "6.17.0", "replicasVerified": len(seen), "reported": identity}
+    require(seen.keys() == pool.keys() and len(fingerprints) == 1, "incomplete route coverage")
+    report = {"hostname": host, "certificateSha256": fingerprints.pop(), "tlsValidUntil": min(expiries),
+              "version": "6.17.0", "replicasVerified": len(seen), "replicaConfigSha256": seen}
+    # program.tsx emits a JSON.stringify string. Do not reserialize a replica's response before hashing it.
+    if set(seen.values()) != {config_digest(json.dumps(identity, separators=(",", ":")))}:
+        raise StaleConfiguration(report)
+    return {**report, "reported": identity}
