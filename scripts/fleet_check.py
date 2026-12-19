@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 
+from fleet_replay import check_replay
 from fleet_traffic import check_routing, check_traffic
 from fleet_drills import (check_argo, check_claim, check_continuous, check_edge, check_flux, check_flux_staging,
                           check_handoff, check_release_custody, check_restore, check_scheduling,
@@ -36,20 +37,11 @@ def reactions(work):
         *sorted(Path("examples/reactive/adapters").glob("*.ts")))
     run("deno", "test", "--config", "examples/reactive/deno.json", "--no-lock", "examples/reactive/")
     run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive")
-    with tempfile.TemporaryDirectory(prefix="aps-https-") as folder:
-        lab = Path(folder)
-        run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-            "-noenc", "-days", "1", "-subj", "/CN=reactive-loopback.invalid",
-            "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:FALSE",
-            "-keyout", lab / "loopback.key", "-out", lab / "loopback.crt")
-        run(APS, "compile", "--source", "examples/reactive/program.tsx", "--output", lab / "compiled")
-        summary = run("deno", "run", "--config", "examples/reactive/deno.json", "--no-lock",
-                      "--no-prompt", "--cached-only", "--unstable-worker-options", "--allow-net=127.0.0.1",
-                      f"--allow-read={lab},examples/reactive/adapters/handler.worker.ts",
-                      "examples/reactive/adapters/main.ts", lab, report=work / "https.json")
-        if (summary["mode"], summary["verified"], summary["vectors"], summary["steps"],
-                summary["denied"]) != ("loopback-only", 12, 8, 133, 39):
-            raise RuntimeError("incomplete HTTPS adapter coverage")
+    run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive_api")
+    path = work / "https.json"
+    summary = reactive_test(path, "compare_https_decisions_with_engine")
+    check_replay(summary, ROOT / "verification/traces")
+    run(PY, "-IB", "tests/test_fleet_replay.py", env={**os.environ, "APSIDES_REACTIVE_REPORT": str(path)})
 
 
 def check_outage(report):
