@@ -77,6 +77,8 @@ class Activation(unittest.TestCase):
                        "observedAt": 999, "expiresAt": 1010, "tlsValidUntil": 1050},
         }
         self.audit = {"anchored": True, "replayed": True, "head": "witness-2"}
+        self.assessment = {"evidenceDigest": "sha256:" + "c" * 64, "holds": [], "validUntil": 1020}
+        self.result["placement"] = self.assessment.copy()
         self.commands = []
         self.failure = False
         self.enterContext(patch.multiple(launch, STORE=self.store, RUNTIME=self.runtime,
@@ -94,8 +96,13 @@ class Activation(unittest.TestCase):
         self.assertEqual(opts["env"]["APSIDES_INVENTORY_DATABASE"], str(self.store / "inventory.db"))
         self.assertEqual(opts["stderr"], subprocess.DEVNULL)
         self.assertEqual(opts["stdin"], subprocess.DEVNULL)
-        if command == "deploy":
+        if command == "preflight":
+            self.assertFalse(self.token.exists())
             self.assertEqual(args[3:], ["--context", str(self.context)])
+            result = self.assessment
+        elif command == "deploy":
+            self.assertEqual(args[3:], ["--context", str(self.context), "--placement-digest",
+                                        self.assessment["evidenceDigest"]])
             self.assertEqual(self.token.read_bytes(), b"synthetic.id.token")
             self.assertEqual(self.token.stat().st_mode & 0o777, 0o600)
             if self.failure:
@@ -118,11 +125,27 @@ class Activation(unittest.TestCase):
     def test_success_and_duplicate_attempt(self):
         launch.deploy(self.env)
         self.oidc.assert_called_once_with(self.env, self.audience)
-        self.assertEqual(self.commands, ["waves", "deploy", "waves", "audit-waves", "waves"])
+        self.assertEqual(self.commands, ["waves", "preflight", "deploy", "waves", "audit-waves", "waves"])
         self.assertEqual(json.loads((self.private / "attempt.json").read_text()), self.result)
         with self.assertRaises(ValueError):
             launch.deploy(self.env)
         self.assertEqual(self.commands.count("deploy"), 1)
+
+    def test_held_or_expired_placement_cannot_request_oidc(self):
+        for field, invalid in (("holds", ["insufficient-zones"]), ("validUntil", 1000),
+                               ("evidenceDigest", "unbound")):
+            with self.subTest(field=field), patch.dict(self.assessment, {field: invalid}):
+                with self.assertRaises(ValueError):
+                    launch.deploy(self.env)
+                self.oidc.assert_not_called()
+                self.assertFalse((self.private / "started").exists())
+
+    def test_mismatched_placement_receipt_cannot_advance(self):
+        self.result["placement"]["validUntil"] += 1
+        with self.assertRaises(ValueError):
+            launch.deploy(self.env)
+        self.assertFalse(self.token.exists())
+        self.assertNotIn("audit-waves", self.commands)
 
     def test_opt_in_binding_and_untrusted_paths(self):
         for key, bad in (

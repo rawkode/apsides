@@ -16,7 +16,7 @@ STORE = Path("/var/lib/apsides/fleet")
 RUNTIME = Path("/run/apsides/fleet")
 ADMIN_UID = 0
 STAGES = {"qa", "staging", "pre-production", "production", "preview"}
-PATHS = {"platform", "catalog", "snapshots", "release", "ticket", "wavePolicy",
+PATHS = {"platform", "catalog", "snapshots", "placement", "release", "ticket", "wavePolicy",
          "waveDatabase", "fencePolicy", "fenceDatabase", "identityPolicy", "providerCa", "clusterCa"}
 
 
@@ -206,14 +206,19 @@ def deploy(env):
         approval = state["approval"]
         require(approval["subject"] == ticket["subject"])
         require(approval["issuedAt"] <= time.time() < approval["expiresAt"])
+    assessment = invoke(cli, private, ["preflight", "--context", str(context)])
+    pin = assessment["evidenceDigest"]
+    require(assessment["holds"] == [] and assessment["validUntil"] > time.time())
+    require(re.fullmatch("sha256:[0-9a-f]{64}", pin))
     private_write(private / "started", b"await independent read-back\n")
     token = Path(paths["idTokenFile"])
     private_write(token, oidc(env, audience))
     try:
-        result = invoke(cli, private, ["deploy", "--context", str(context)])
+        result = invoke(cli, private, ["deploy", "--context", str(context), "--placement-digest", pin])
     finally:
         token.unlink()
     require(result["schemaVersion"] == "apsides.dev/fleet-attempt/v1")
+    require(result["placement"] == assessment)
     require(result["requiresIndependentReceipt"] is True and result["ticket"] == ticket)
     require(result["outcome"]["status"] in {"committed", "already-committed"})
     require(result["outcome"]["releaseDigest"] == ticket["subject"]["release"]["releaseDigest"])

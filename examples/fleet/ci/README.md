@@ -102,9 +102,9 @@ workflow accepts no path input. All descriptor paths must be absolute and free o
 ```
 
 The [activation descriptor](../../../crates/cli/src/commands/fleet/activation.rs) names
-`platform`, `catalog`, `snapshots`, `release`, `ticket`, `wavePolicy`, `waveDatabase`,
+`platform`, `catalog`, `snapshots`, `placement`, `release`, `ticket`, `wavePolicy`, `waveDatabase`,
 `fencePolicy`, `fenceDatabase`, `activationPermit`, `identityPolicy`, `providerCa`,
-`idTokenFile` and `clusterCa`. The permit is an ID. Set `identityPolicy` and `ticket`
+`idTokenFile` and `clusterCa`. The permit is an ID. `placement` points to [fresh signed placement evidence](../../../crates/fleet/PLACEMENT.md) for this ticket, outside the release. Set `identityPolicy` and `ticket`
 to the two corresponding files beside the descriptor. Set `idTokenFile` to
 `subject.jwt` in the private tmpfs directory. All other paths must already exist under
 `/var/lib/apsides/fleet`. Use independent immutable sources for the signed release directory,
@@ -122,10 +122,10 @@ fresh compact JWT with private permissions and removes it after the CLI returns.
 
 ## Completion and recovery
 
-The launcher checks the anchored pending ticket and any production approval before requesting
-OIDC. It writes an exclusive `private/started` marker and invokes
-`aps fleet deploy --context <protected-path>` once. The CLI rechecks the live reservation,
-permit, provider, cluster and released artifacts. A matching CLI attempt is written to
+The launcher checks the anchored pending ticket, any production approval and a successful
+`aps fleet preflight --context <protected-path>` before requesting OIDC. It writes an exclusive
+`private/started` marker and invokes `aps fleet deploy --context <protected-path> --placement-digest <digest>`
+once. The CLI rechecks the live reservation, permit, placement, provider, cluster and released artifacts. A matching CLI attempt is written to
 `private/attempt.json`. The external observer must verify the live registry, generation,
 artifact and route, supply its own signed receipt and fresh health, and complete the required
 fence protocol. An independent witness anchors each new journal head.
