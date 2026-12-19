@@ -40,6 +40,7 @@ LIVE = {
                    "d1bf4e4854c4f701cd8dc676d0a110a43b6c64cefee15fdf5c305ecdf8bcce5b"),
 }
 IMAGES = {
+    "docker.io/library/bash:5.2.37": "3bee76a96d86d5d2d5efc7c1c570e5a7c95db22348a26944e0e546fa174e3324",
     "gcr.io/google-samples/gb-frontend:v5": "a908df8486ff66f2c4daa0d3d8a2fa09846a1fc8efd65649c0109695c7c5cbff",
     "ghcr.io/stefanprodan/podinfo:6.17.0": "fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0",
     "public.ecr.aws/docker/library/redis:8.6.2": "832d7785830f3f4b559300e6191fc914b15642c1935252338825cf4332200148",

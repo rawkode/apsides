@@ -5,7 +5,8 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-from cluster import Cluster, GIT_URL, ReviewGit, config_delivery, request, until
+from cluster import Cluster, GIT_URL, ReviewGit, request, until
+from config_delivery import config_delivery
 from contracts import argo_synced, flux_synced
 from lab import Hold, canonical, digest, documents, guestbook_values, lab, podinfo_values, require, select
 from pins import KUBE, LIVE, PODINFO, pinned
