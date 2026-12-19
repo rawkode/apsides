@@ -87,6 +87,24 @@ class CompileTest(unittest.TestCase):
         self.resolve()
         self.deny("service or routing request")
 
+    def reject_rollout(self, declarations, expressions):
+        self.change("Service, useConfigMap", "Service, useConfigMap, useSecret")
+        self.change("maxInputs: 4", "maxInputs: 16")
+        self.change("maxReactions: 2", "maxReactions: 16")
+        self.change("const image:", declarations + " const image:")
+        pin = self.change("<Deployment", "<Deployment rolloutOn={[" + expressions + "]}")
+        self.catalog["sources"]["application"]["lockDigest"] = pin
+        self.resolve()
+        self.deny("at most eight observed ConfigMaps")
+
+    def test_revision_reads_are_bounded(self):
+        declarations = " ".join(f'const input{i} = useConfigMap({{name: "input-{i}"}});'
+                                for i in range(9))
+        self.reject_rollout(declarations, ",".join(f"input{i}.data" for i in range(9)))
+
+    def test_verifier_never_reads_secret_data(self):
+        self.reject_rollout('const key = useSecret({name: "key"});', "key.data")
+
     def test_tampered_lock_pin_in_review_plan(self):
         digest = self.change("const Shop", "// different source\nconst Shop")
         plan = json.loads(self.plan.read_bytes())
