@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
-from fleet_check import TRAFFIC_IMAGES, check_routing, check_traffic, podinfo_config, probe_digest
+from fleet_traffic import TRAFFIC_IMAGES, check_routing, check_traffic, podinfo_config, probe_digest
 
 
 class ReportTest(unittest.TestCase):
