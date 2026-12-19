@@ -44,9 +44,10 @@ def until(check, label, seconds=35):
 
 
 @contextmanager
-def scheduled_api():
+def scheduled_api(users=(), *, webhook_port=None, audit_deployments=False):
     binaries = tools()
-    with control_plane() as api, ExitStack() as stack:
+    with control_plane(users, webhook_port=webhook_port,
+                       audit_deployments=audit_deployments) as api, ExitStack() as stack:
         require(api.request("/version")["gitVersion"] == "v1.34.3"
                 and urlsplit(api.endpoint).hostname == "127.0.0.1", "unexpected cluster")
         config = api.kubeconfig()

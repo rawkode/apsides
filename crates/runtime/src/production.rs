@@ -2101,6 +2101,7 @@ mod tests {
     use tower::service_fn;
 
     mod environment;
+    mod signal_loop;
 
     #[test]
     fn write_diagnostics_preserve_status_categories_without_api_values() -> TestResult {

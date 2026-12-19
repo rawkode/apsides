@@ -40,9 +40,10 @@ def grant(api, name, reader):
         "subjects": [{"kind": "ServiceAccount", "name": reader, "namespace": CONTROL}]})
 
 
-def enroll(api, writer, active):
+def enroll(api, writer, active, *, grant_reader=True):
     grant(api, "verifier", "profile-verifier")
-    grant(api, "writer", active["serviceAccount"])
+    if grant_reader:
+        grant(api, "writer", active["serviceAccount"])
     obj = api.request(MAPS, "POST", {
         "apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "catalogue"},
         "data": {"schema": "1", "digest": A}})
@@ -179,13 +180,17 @@ def exercise(api, drill, active, writer, user, publisher):
             "rejected": len(denied), "holds": denied, "podReadiness": "not measured"}
 
 
-def main(aps):
-    port, = ports(1)
+def signal_catalog(path):
     catalog = json.loads(CATALOG.read_bytes())
     source = catalog["sources"]["application"]
     source["lockDigest"] = "sha256:" + sha256((HERE / "apsides.lock.json").read_bytes()).hexdigest()
-    path = Path.cwd() / "signals.json"
     write(path, catalog)
+    return path
+
+
+def main(aps):
+    port, = ports(1)
+    path = signal_catalog(Path.cwd() / "signals.json")
     output = Path.cwd() / "drill"
     with control_plane(USERS, webhook_port=port) as api:
         with Fixture(aps, output, prepare=lambda p, d: prepare(api, p, d),

@@ -120,8 +120,20 @@ def webhook_client(folder, port):
     return ["--admission-control-config-file=" + str(config)]
 
 
+def deployment_audit(folder):
+    """Metadata only. Record attempts, including unchanged applies and refusals."""
+    policy = folder / "deployments-audit.json"
+    policy.write_text(json.dumps({
+        "apiVersion": "audit.k8s.io/v1", "kind": "Policy",
+        "omitStages": ["RequestReceived", "ResponseStarted"],
+        "rules": [{"level": "Metadata", "verbs": ["create", "patch", "update", "delete"],
+                   "resources": [{"group": "apps", "resources": ["deployments"]}]}]}))
+    return ["--audit-policy-file=" + str(policy), "--audit-log-mode=blocking",
+            "--audit-log-path=" + str(folder / "deployments.log")]
+
+
 @contextlib.contextmanager
-def control_plane(users=(), *, webhook_port=None):
+def control_plane(users=(), *, webhook_port=None, audit_deployments=False):
     """Local fixture only. No kubelets, scheduler or workload dataplane."""
     with contextlib.ExitStack() as stack:
         folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="apsides-api-")))
@@ -156,6 +168,7 @@ def control_plane(users=(), *, webhook_port=None):
                "--service-cluster-ip-range=10.96.0.0/12", "--token-auth-file=tokens.csv",
                "--tls-cert-file=server.crt", "--tls-private-key-file=server.key",
                "--profiling=false", "--anonymous-auth=false", "--v=0",
+               *(deployment_audit(folder) if audit_deployments else []),
                *(webhook_client(folder, webhook_port) if webhook_port else []))
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and all(p.poll() is None for p in procs):
