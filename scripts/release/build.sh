@@ -6,7 +6,6 @@ export RUSTY_V8_ARCHIVE="$RUNNER_TEMP/v8.a.gz"
 pin='.archives["x86_64-unknown-linux-gnu"]'
 curl -fsSL "$(jq -er "$pin.url" scripts/rusty-v8/pins.json)" -o "$RUSTY_V8_ARCHIVE"
 echo "$(jq -er "$pin.sha256" scripts/rusty-v8/pins.json)  $RUSTY_V8_ARCHIVE" | sha256sum -c -
-export RUSTC_WORKSPACE_WRAPPER="$PWD/scripts/release/rustc.sh"
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
 # A subsequent frozen resolution needs every locked crate, including non-host ones.

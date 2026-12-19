@@ -408,6 +408,11 @@ class ReleaseTests(unittest.TestCase):
 
     def test_both_release_builds_check_relocation_before_staging(self):
         self.assertEqual(WORKFLOW.count("run: bash scripts/release/build.sh"), 2)
+        first, rebuild = WORKFLOW.split("\n  reproduce:\n")
+        rebuild = rebuild.split("\n  acceptance:\n")[0]
+        self.assertNotIn("path: rebuild", first)
+        self.assertIn("path: rebuild\n", rebuild)
+        self.assertIn("working-directory: rebuild\n        run: bash scripts/release/build.sh", rebuild)
         script = (ROOT / "scripts/release/build.sh").read_text()
         check = script.index("python3 scripts/release/relocate.py")
         self.assertLess(script.index("cargo fetch --locked"), check)

@@ -8,7 +8,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from gate import ROOT, asset_manifest, require, sha
+from gate import ROOT, asset_manifest, package_cli, require, sha
 
 
 def files(root):
@@ -80,6 +80,7 @@ def relocate(prefix, target, work):
     for out in (first, second):
         shutil.rmtree(out.with_suffix(".source"))
     subprocess.run([install / "bin/aps", "verify", "--artifact", moved], cwd=work, env=env, check=True)
+    env = package_cli.rust_environment(moved, env)
     manifest = moved / "controller/Cargo.toml"
     args = ["--frozen", "--manifest-path", manifest]
     metadata = subprocess.check_output(["cargo", "metadata", "--format-version", "1", *args],

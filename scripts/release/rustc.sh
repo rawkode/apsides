@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# package_cli.py stages the sources beneath a randomly named prefix. Do
-# not embed its spelling in panic locations or other source paths.
+# Cargo supplies rustc and its arguments. Keep probes such as rustc -vV intact.
 set -euo pipefail
-if [[ ${CARGO_MANIFEST_DIR:-} == */share/apsides/crates/* ]]; then
-    exec "$@" --remap-path-prefix="${CARGO_MANIFEST_DIR%/crates/*}=/apsides"
+if [[ -n ${CARGO_MANIFEST_DIR:-} ]]; then
+    if [[ $CARGO_MANIFEST_DIR == "$APS_REMAP_ROOT"/* ]]; then
+        set -- "$@" "--remap-path-prefix=$APS_REMAP_ROOT=/apsides"
+    fi
+    if [[ -n ${CARGO_HOME:-} ]]; then
+        set -- "$@" "--remap-path-prefix=$CARGO_HOME/registry/src=/cargo/registry/src"
+    fi
 fi
 exec "$@"

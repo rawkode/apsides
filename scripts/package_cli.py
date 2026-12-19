@@ -260,8 +260,21 @@ def _freeze_javascript(share: Path) -> None:
         (store / name).unlink(missing_ok=True)
 
 
+def rust_environment(source: Path, environment: dict[str, str]) -> dict[str, str]:
+    """Remap staged sources without putting the checkout in Cargo's crate hashes."""
+    # Cargo includes the absolute RUSTC_WORKSPACE_WRAPPER path in its unit
+    # identity, even when the wrapper itself remaps source locations. The
+    # general wrapper keeps its own location out of the compiled artifact.
+    return {
+        **environment,
+        "RUSTC_WORKSPACE_WRAPPER": "",
+        "RUSTC_WRAPPER": str(ROOT / "scripts/release/rustc.sh"),
+        "APS_REMAP_ROOT": str(source.resolve(strict=True)),
+    }
+
+
 def _build_cli(share: Path, target_dir: Path, profile: str, digest: str) -> Path:
-    environment = os.environ.copy()
+    environment = rust_environment(share, os.environ.copy())
     environment["APS_ASSET_MANIFEST_SHA256"] = digest
     print("aps: building the distribution CLI", flush=True)
     _run(
