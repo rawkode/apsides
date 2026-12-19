@@ -4,6 +4,8 @@ mod common;
 mod matrix;
 #[path = "waves/recovery.rs"]
 mod recovery;
+#[path = "waves/retention.rs"]
+mod retention;
 
 use common::{NOW, Test, signer};
 use compiler_core::digest;
@@ -97,6 +99,7 @@ impl Lab {
             production_key: operator.public_key(),
             observer_key: probe.public_key(),
             recovery_key: recovery.public_key(),
+            retention_key: signer()?.public_key(),
             checkpoint_key: witness.public_key(),
             checkpoint_path: root.join("witness"),
             max_parallel: 2,

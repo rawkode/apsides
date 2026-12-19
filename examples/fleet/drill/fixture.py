@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from journal import Journal, attestation, load, now, require, timed
 from demo import CATALOG, EXAMPLE, ROOT, digest, platform_fixtures, run, write
 
-WAVE_KEYS = ("review", "production", "observer", "recovery", "checkpoint")
+WAVE_KEYS = ("review", "production", "observer", "recovery", "retention", "checkpoint")
 FENCE_KEYS = ("membership", "observer", "review", "activation", "writer", "publisher",
               "drain", "recovery", "checkpoint")
 

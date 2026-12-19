@@ -43,6 +43,7 @@ pub struct Policy {
     pub production_key: String,
     pub observer_key: String,
     pub recovery_key: String,
+    pub retention_key: String,
     pub checkpoint_key: String,
     pub checkpoint_path: PathBuf,
     pub max_parallel: u32,
@@ -51,13 +52,14 @@ pub struct Policy {
 }
 
 impl Policy {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let mut unique = BTreeSet::new();
         for key in [
             &self.review_key,
             &self.production_key,
             &self.observer_key,
             &self.recovery_key,
+            &self.retention_key,
             &self.checkpoint_key,
         ] {
             require(
