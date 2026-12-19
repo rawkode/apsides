@@ -8,11 +8,11 @@ from control_plane import ports, stop
 from git_fixture import GitHandler
 from lab import documents, require
 from .binaries import PINS, verified
+from .review import APP
 
 SOURCE = "source.toolkit.fluxcd.io"
 HELM = "helm.toolkit.fluxcd.io"
 KUSTOMIZE = "kustomize.toolkit.fluxcd.io"
-APP = "podinfo"
 RESOURCE = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions"
 RBAC = "rbac.authorization.k8s.io"
 KINDS = {SOURCE: ["gitrepositories", "helmcharts", "helmrepositories", "ocirepositories", "buckets"],

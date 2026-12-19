@@ -1,7 +1,7 @@
 """Drive a reviewed, local-only Podinfo overlay through all three Flux controllers."""
 from copy import copy, deepcopy
 from pathlib import PurePosixPath
-import re
+import json
 import shutil
 import tarfile
 import time
@@ -11,7 +11,9 @@ from lab import require, select
 from pins import PODINFO
 from git_owner import IMAGE, MAIN
 from demo import canonical, digest
-from .controllers import APP, HELM, KUSTOMIZE, SOURCE, controllers, git_server, prepare
+from readback import admitted_spec
+from .review import APP, SYNC_SPEC, owners, source_spec, verify_chain, verify_workload
+from .controllers import HELM, KUSTOMIZE, SOURCE, controllers, git_server, prepare
 
 BASE = "namespaces/" + APP + "/"
 SOURCE_URL = f"/apis/{SOURCE}/v1/" + BASE + "gitrepositories"
@@ -86,7 +88,7 @@ def commit(repo, release, replicas, marker, message):
 
 
 def point(api, url, revision):
-    spec = {"url": url, "interval": "5s", "ref": {"branch": "main", "commit": revision}}
+    spec = source_spec(url, revision)
     current = get(api, REVIEW)
     if current:
         require(current["spec"]["url"] == url, "source changed")
@@ -97,8 +99,7 @@ def point(api, url, revision):
                 "metadata": {"name": "review", "namespace": APP}, "spec": spec})
     api.request(SYNC, "POST", {"kind": "Kustomization", "apiVersion": KUSTOMIZE + "/v1",
                 "metadata": {"name": "apps", "namespace": APP},
-                "spec": {"interval": "5s", "path": "./reviewed", "prune": True, "wait": False,
-                         "sourceRef": {"kind": "GitRepository", "name": "review"}}})
+                "spec": SYNC_SPEC})
 
 
 def get(api, path):
@@ -118,7 +119,7 @@ def until(alive, ready, label, timeout=55):
     raise TimeoutError(label)
 
 
-def observe(api, repo, revision, values, marker):
+def observe(api, repo, url, revision, values, marker):
     paths = (REVIEW, APPS, RELEASE, CHART, MARKER, DEPLOYMENT, SERVICE, ROUTE)
     first = [get(api, path) for path in paths]
     src, sync, release, chart, retired, deployment, service, route = first
@@ -128,43 +129,22 @@ def observe(api, repo, revision, values, marker):
         return None
     if any(obj.get("metadata", {}).get("deletionTimestamp") for obj in first):
         return None
-    require(src["spec"]["url"].startswith("http://127.0.0.1:")
-            and sync["spec"]["path"] == "./reviewed" and sync["spec"]["prune"] is True
-            and release["spec"]["chart"]["spec"]["sourceRef"] == {"kind": "GitRepository", "name": "review"}
-            and release["spec"]["chart"]["spec"]["chart"] == "./chart"
-            and release["spec"]["driftDetection"]["mode"] == "enabled"
-            and all(re.fullmatch(r"sha256:[0-9a-f]{64}", obj["status"]["artifact"]["digest"])
-                    for obj in (src, chart)), "unexpected Flux source or artifact")
+    approved = json.loads(repo.git("show", revision + ":reviewed/release.yaml"))["spec"]
+    verify_chain(url, revision, approved, src, sync, release, chart, retired)
     expected = repo.tools.render(repo.tools.root / "podinfo.tgz", APP, values, skip_tests=True)
     desired = select(expected, "Deployment", APP)["spec"]
-    require(len(expected) == 3 and repo.head() == revision and src["spec"]["ref"]["commit"] == revision,
-            "wrong Flux source or object scope")
+    require(len(expected) == 3 and repo.head() == revision and approved["values"] == values
+            and desired["template"]["spec"]["containers"][0]["image"] == IMAGE, "wrong review")
     replicas = desired["replicas"]
-    deployed = deployment["spec"]
-    container, = deployed["template"]["spec"]["containers"]
-    approved, = desired["template"]["spec"]["containers"]
+    if deployment["spec"]["replicas"] != replicas:
+        return None
+    for path, obj in ((DEPLOYMENT, deployment), (SERVICE, service), (ROUTE, route)):
+        reference = admitted_spec(api, path, select(expected, obj["kind"], APP), APP)
+        verify_workload(obj, reference, revision)
     # Reject mixed reads while controller status and live resources converge.
     # resourceVersion is opaque. Compare for equality only, never by ordering.
-    if deployed["replicas"] != replicas or any(get(api, path) != obj for path, obj in zip(paths, first)):
+    if any(get(api, path) != obj for path, obj in zip(paths, first)) or repo.head() != revision:
         return None
-    wanted_service = select(expected, "Service", APP)["spec"]
-    wanted_route = select(expected, "HTTPRoute", APP)["spec"]
-    backend, = route["spec"]["rules"][0]["backendRefs"]
-    parent, = route["spec"]["parentRefs"]
-    require(container["image"] == approved["image"] == IMAGE
-            and deployed["selector"] == desired["selector"]
-            and all(service["spec"][key] == wanted_service[key] for key in ("selector", "ports", "type"))
-            and route["spec"]["hostnames"] == values["httpRoute"]["hostnames"]
-            and len(route["spec"]["rules"]) == 1 and backend.get("kind", "Service") == "Service"
-            and backend.get("group", "") == "" and backend.get("namespace", APP) == APP
-            and all(backend.get(k) == v for k, v in wanted_route["rules"][0]["backendRefs"][0].items())
-            and route["spec"]["rules"][0]["matches"] == wanted_route["rules"][0]["matches"]
-            and not route["spec"]["rules"][0].get("filters") and not backend.get("filters")
-            and parent.get("kind", "Gateway") == "Gateway"
-            and parent.get("group", "gateway.networking.k8s.io") == "gateway.networking.k8s.io"
-            and all(parent.get(k) == v for k, v in wanted_route["parentRefs"][0].items())
-            and repo.head() == revision,
-            "Flux resources differ from the approved review")
     return {"commit": revision, "replicas": replicas, "values": digest(values),
             "configDigest": release["status"]["lastAttemptedConfigDigest"],
             "sourceArtifact": src["status"]["artifact"]["digest"],
@@ -185,7 +165,10 @@ def conflict(api, approved):
            "spec": {"replicas": approved["replicas"] + 1}}
     result = api.request(DEPLOYMENT + "?fieldManager=other-owner&dryRun=All", "PATCH", obj, expect=(409,),
                          content_type="application/apply-patch+yaml")
-    require("replicas" in result["message"] and get(api, DEPLOYMENT) == prior, "unverified replica conflict")
+    require("replicas" in result["message"] and "helm-controller" in result["message"]
+            and owners(prior, "spec", "replicas") == {"helm-controller"}
+            and prior["metadata"]["uid"] == approved["uids"][0] and get(api, DEPLOYMENT) == prior,
+            "unverified replica conflict")
 
 
 def repair(api, repo, url, promoted, values, alive):
@@ -206,7 +189,7 @@ def repair(api, repo, url, promoted, values, alive):
         live = get(api, DEPLOYMENT)
         if live["spec"]["replicas"] != promoted["replicas"]:
             return False
-        return observe(api, repo, promoted["commit"], values, False)
+        return observe(api, repo, url, promoted["commit"], values, False)
 
     fresh = until(alive, recovered, "Helm drift not repaired")
     require(fresh["uids"] == promoted["uids"] and fresh["generation"] == promoted["generation"] + 2,
@@ -223,7 +206,7 @@ def exercise(api, original, proposal, root):
             require(not flux_synced(get(api, REVIEW), get(api, APPS), get(api, RELEASE), revision,
                                     values, get(api, CHART), namespace=APP), "old green status accepted")
             point(api, url, revision)
-            return until(alive, lambda: observe(api, repo, revision, values, marker), "Flux " + message)
+            return until(alive, lambda: observe(api, repo, url, revision, values, marker), "Flux " + message)
 
         with controllers(api, root / "controllers") as running:
             initial = reconcile(running, 2, True, "Initial fixture")

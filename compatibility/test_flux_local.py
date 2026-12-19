@@ -6,6 +6,9 @@ import tempfile
 import unittest
 
 from flux_local.binaries import PINS, verified
+from flux_local.review import (APP, HELM_LABELS, KUSTOMIZE_LABELS, REF, SYNC_SPEC, source_spec,
+                               verify_chain, verify_workload)
+from lab import Hold
 from pins import PODINFO, pinned
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -13,6 +16,50 @@ from fleet_drills import FLUX_VALUES, check_flux
 
 
 class ControllerTests(unittest.TestCase):
+    def test_source_chain_cannot_follow_another_reference(self):
+        url, sha = "http://127.0.0.1:10000/review.git", "a" * 40
+        status = {"artifact": {"digest": "sha256:" + "c" * 64}}
+        chart = {"sourceRef": REF, "chart": "./chart", "reconcileStrategy": "Revision", "version": "*"}
+        approved = {"chart": {"spec": chart}}
+
+        def tracked(label, manager):
+            return {"labels": label, "managedFields": [{"manager": manager, "fieldsV1": {"f:spec": {}}}]}
+
+        args = [{"spec": source_spec(url, sha), "status": status}, {"spec": SYNC_SPEC},
+                {"spec": approved, "metadata": tracked(KUSTOMIZE_LABELS, "kustomize-controller"),
+                 "status": {"history": [{"version": 1, "namespace": APP, "name": APP, "chartName": APP}]}},
+                {"spec": chart, "metadata": tracked(HELM_LABELS, "helm-controller"), "status": status}, None]
+        verify_chain(url, sha, approved, *args)
+        for resource, field, bad in ((0, "url", "http://127.0.0.1:20000/review.git"),
+                                     (1, "sourceRef", {**REF, "name": "other"}), (3, "chart", "./other"),
+                                     (3, "sourceRef", {**REF, "namespace": "other"})):
+            changed = deepcopy(args)
+            changed[resource]["spec"][field] = bad
+            with self.subTest(field=field), self.assertRaises(Hold):
+                verify_chain(url, sha, approved, *changed)
+
+    def test_helm_identity_and_all_admitted_fields_are_bound(self):
+        revision = "c" * 40
+        metadata = {"name": APP, "namespace": APP,
+                    "labels": {**HELM_LABELS, "app.kubernetes.io/managed-by": "Helm",
+                               "helm.sh/chart": f"podinfo-{PODINFO}_{revision[:12]}"},
+                    "annotations": {"meta.helm.sh/release-name": APP, "meta.helm.sh/release-namespace": APP},
+                    "managedFields": [{"manager": "helm-controller", "fieldsV1": {"f:spec": {"f:replicas": {}}}}]}
+        for kind, reference, injected in (
+                ("Deployment", {"replicas": 2, "template": {"spec": {"containers": [{"name": APP}]}}},
+                 {"template": {"spec": {"containers": [{"name": APP, "command": ["unexpected"]}]}}}),
+                ("HTTPRoute", {"parentRefs": [{"name": "envoy"}]},
+                 {"parentRefs": [{"name": "envoy", "port": 8090}]})):
+            obj = {"kind": kind, "metadata": metadata, "spec": reference}
+            verify_workload(obj, reference, revision)
+            foreign = deepcopy(obj)
+            foreign["metadata"]["annotations"]["meta.helm.sh/release-name"] = "foreign"
+            owner = deepcopy(obj)
+            owner["metadata"]["managedFields"][0]["manager"] = "other"
+            for changed in (foreign, owner, {**obj, "spec": {**reference, **injected}}):
+                with self.subTest(kind=kind), self.assertRaises(Hold):
+                    verify_workload(changed, reference, revision)
+
     def test_controller_pins_reject_replacement(self):
         with tempfile.TemporaryDirectory() as root:
             for name, (version, _) in PINS.items():

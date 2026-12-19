@@ -27,7 +27,11 @@ network or mounts and [checks their SHA-256 digests](binaries.py) before launch.
    to independently encoded fixture values. A chart can advance while the
    previous configuration is still deployed. A green condition alone cannot
    pass. Both observed generations, the latest release history and the live
-   fields must match. A changed read set causes a retry within the deadline.
+   fields must match. Require the exact Git URL, Kustomization, chart path,
+   tracking labels, Helm release annotations and expected field managers.
+   Compare the entire Deployment, Service and HTTPRoute specifications to
+   strict server dry-runs of the approved render. Allow only the API-assigned
+   ClusterIP to differ. A changed read set causes a retry within the deadline.
    The [gate](../../scripts/fleet_drills.py) pins both the JSON and YAML
    digests for this specific overlay.
 
