@@ -61,9 +61,9 @@ transaction. Recheck the active generation and effective configuration during
 convergence and before declaring health. A freeze prevents new admissions.
 Drain previously admitted writes before publication.
 
-## Acceptance
+## Admission checks
 
-The lab uses real conditional server-side apply with separate field managers
+The [admission lab](lab.py) uses real conditional server-side apply with separate field managers
 and exercises five V8 invocations. A, replay of A, uppercase A, B and replay
 of B must produce exactly three checkpoints, two template revisions and
 Deployment generations `1, 1, 1, 2, 2`. Twenty negative cases cover bootstrap,
@@ -71,4 +71,25 @@ publisher isolation, stale and missing revisions, replaced identities and
 profile freeze. The verifier cannot list ConfigMaps or Secrets. The harness
 explicitly drives the events and uses a simulated registry transition.
 No QA health is issued. Staging remains held.
-It does not start a continuous controller or infer Pod readiness.
+## Continuous reconciliation
+
+The [continuous lab](continuous.py) starts the production reconciliation loop
+with its own V8 instance, signed profile, inventory and exact compiled RBAC.
+The Kubernetes 1.34.3 Deployment and ReplicaSet controllers act on the results.
+A metadata-only audit policy counts every Deployment mutation request from
+the runtime, including a no-op PATCH. A rejected dry run also fails the test.
+The initial release creates one ReplicaSet. A new catalogue digest must yield
+exactly one more. Replaying that digest, changing its hexadecimal case and
+restarting the process must keep the same two ReplicaSets and template.
+
+The handler checkpoint can advance for equivalent input. Rollouts wait for
+a fresh observation after every handler commit. While a dependency is
+unsettled the controller reports `handler-output-pending`. A malformed
+event must leave the last good output and Deployment intact. A correction
+published while the process is stopped must be discovered on restart.
+
+The test uses a direct, loopback-only client and a disposable service account.
+It initializes the protected activation and policy through a test bridge and
+reports `none-fixture` for filesystem lockdown. Production startup, the
+mTLS proxy and real registry handoff require separate checks. No kubelet or
+application runs in this drill. The journal must continue to hold staging.

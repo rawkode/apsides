@@ -9,9 +9,9 @@ import subprocess
 import sys
 import tempfile
 
-from fleet_drills import (check_argo, check_claim, check_edge, check_flux, check_handoff,
-                          check_release_custody, check_restore, check_scheduling, check_signals,
-                          check_source_custody)
+from fleet_drills import (check_argo, check_claim, check_continuous, check_edge, check_flux,
+                          check_handoff, check_release_custody, check_restore, check_scheduling,
+                          check_signals, check_source_custody)
 
 ROOT = Path(__file__).resolve().parents[1]
 APS = ROOT / "target/debug/aps"
@@ -135,6 +135,8 @@ def api(work):
             or cohort["audit"]["anchored"] is not True):
         raise RuntimeError("missing shared preview cutover evidence")
     check_signals(reactive_test(work / "signals.json", "fleet_handler_crosses_admission"))
+    check_continuous(run(PY, "-B", "examples/fleet/signals/continuous.py",
+                         report=work / "signal-loop.json"))
     inputs = {**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE)}
     for name, check in (("handoff", check_handoff), ("routing", check_edge)):
         folder = ROOT / "examples/fleet" / name

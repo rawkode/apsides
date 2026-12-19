@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from fleet_drills import check_signals
+from fleet_drills import check_continuous, check_signals
 
 
 class Evidence(unittest.TestCase):
@@ -19,6 +19,16 @@ class Evidence(unittest.TestCase):
                   "replaced handler output", "publisher frozen", "handler frozen", "rollout frozen"],
         "staging": "held", "podReadiness": "not measured",
     }
+
+    def test_continuous_loop_requires_audited_quiescence_and_recovery(self):
+        report = {"generations": [1, 2, 2, 2, 2], "replicaSets": 2, "writes": [201, 200],
+                  "failedDeploymentRequests": 0, "restart": "quiet", "handler": "checkpointed",
+                  "invalidInput": "held", "missedEdit": "relisted", "promotion": "held"}
+        check_continuous(report)
+        for field, value in [("writes", [201, 200, 200]), ("failedDeploymentRequests", 1),
+                             ("replicaSets", 1), ("missedEdit", "skipped"), ("promotion", "allowed")]:
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                check_continuous({**report, field: value})
 
     def test_no_hold_can_be_substituted_or_duplicated(self):
         check_signals(self.report)

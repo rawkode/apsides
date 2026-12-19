@@ -50,6 +50,14 @@ def check_claim(report):
         raise RuntimeError("incomplete or inconsistent registry recovery evidence")
 
 
+def check_continuous(report):
+    expected = {"generations": [1, 2, 2, 2, 2], "replicaSets": 2, "writes": [201, 200],
+                "failedDeploymentRequests": 0, "restart": "quiet", "handler": "checkpointed",
+                "invalidInput": "held", "missedEdit": "relisted", "promotion": "held"}
+    if json.dumps(report, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise RuntimeError("incomplete continuous signal evidence")
+
+
 def check_signals(report):
     expected = {
         "inactive generation", "wrong publisher", "publisher metadata", "unreviewed bootstrap",
