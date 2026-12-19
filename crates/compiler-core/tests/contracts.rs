@@ -272,6 +272,82 @@ fn public_workload_keys_and_pod_identity_are_narrow_kubelet_inputs() -> Result<(
 }
 
 #[test]
+fn scratch_space_and_readiness_are_private_workload_effects() -> Result<()> {
+    let mut ir = fixture();
+    let pod = &mut ir["resources"][0]["desired"]["spec"]["template"]["spec"];
+    pod["volumes"] = json!([{"name":"cache","emptyDir":{"medium":"Memory","sizeLimit":"4Mi"}}]);
+    let app = &mut pod["containers"][0];
+    app["command"] = json!(["/bin/serve"]);
+    app["args"] = json!(["--port=8080"]);
+    app["volumeMounts"] = json!([{"name":"cache","mountPath":"/tmp"}]);
+    app["ports"] = json!([{"containerPort":8080}]);
+    app["readinessProbe"] = json!({"httpGet":{"path":"/v1/ready","port":8080},"periodSeconds":3});
+    app["securityContext"] = json!({"readOnlyRootFilesystem":true});
+    parse_and_validate(&ir.to_string())?;
+
+    for (field, rejected) in [
+        (
+            "/volumes/0",
+            json!({"name":"cache","hostPath":{"path":"/tmp"}}),
+        ),
+        (
+            "/volumes/0",
+            json!({"name":"cache","secret":{"secretName":"private"}}),
+        ),
+        ("/volumes/0/emptyDir/medium", json!("")),
+        ("/volumes/0/emptyDir/sizeLimit", json!("0Mi")),
+        ("/volumes/0/emptyDir", json!({"medium":"Memory"})),
+        ("/volumes", json!([])),
+        ("/containers/0/volumeMounts/0/name", json!("different")),
+        ("/containers/0/volumeMounts/0/mountPath", json!("/etc")),
+        (
+            "/containers/0/volumeMounts/0",
+            json!({"name":"cache","mountPath":"/tmp","subPath":"foo"}),
+        ),
+        (
+            "/containers/0/ports",
+            json!([{"protocol":"UDP","containerPort":8080}]),
+        ),
+        ("/containers/0/readinessProbe/httpGet/port", json!(9000)),
+        (
+            "/containers/0/readinessProbe/httpGet/path",
+            json!("//example.com/"),
+        ),
+        (
+            "/containers/0/readinessProbe/httpGet",
+            json!({"path":"/","port":8080,"host":"other"}),
+        ),
+        (
+            "/containers/0/readinessProbe",
+            json!({"exec":{"command":["probe"]}}),
+        ),
+        ("/containers/0/readinessProbe/periodSeconds", json!(0)),
+        ("/containers/0/command", json!([""])),
+        ("/containers/0/args", json!(["bad\0word"])),
+        (
+            "/containers/0/securityContext/readOnlyRootFilesystem",
+            json!(false),
+        ),
+    ] {
+        let mut invalid = ir.clone();
+        let spec = &mut invalid["resources"][0]["desired"]["spec"]["template"]["spec"];
+        *spec
+            .pointer_mut(field)
+            .ok_or_else(|| Error::Invalid(field.into()))? = rejected;
+        assert!(parse_and_validate(&invalid.to_string()).is_err(), "{field}");
+    }
+    let pod = &mut ir["resources"][0]["desired"]["spec"]["template"]["spec"];
+    let mut sidecar = pod["containers"][0].clone();
+    sidecar["name"] = json!("sidecar");
+    pod["containers"]
+        .as_array_mut()
+        .ok_or_else(|| Error::Invalid("containers".into()))?
+        .push(sidecar);
+    assert!(parse_and_validate(&ir.to_string()).is_err());
+    Ok(())
+}
+
+#[test]
 fn custom_resource_mapping_drives_exact_capabilities_and_base_validation() -> Result<()> {
     let mut value = fixture();
     value["resources"] = json!([{

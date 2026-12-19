@@ -662,3 +662,39 @@ throws(() => hardenedPod({ ...nonRoot, runAsNonRoot: false }, noEscalation), "no
 throws(() => hardenedPod({ ...nonRoot, seccompProfile: { type: "Unconfined" } }, noEscalation), "RuntimeDefault");
 throws(() => hardenedPod(nonRoot, { ...noEscalation, allowPrivilegeEscalation: true }), "no escalation");
 throws(() => hardenedPod(nonRoot, { ...noEscalation, capabilities: { drop: ["ALL"], add: ["SYS_ADMIN"] } }), "add");
+
+const scratch = { name: "scratch", emptyDir: { medium: "Memory", sizeLimit: "4Mi" } };
+const tmp = { name: "scratch", mountPath: "/tmp" };
+const probe = { path: "/flags", port: 8080 };
+const worker = {
+  name: "worker",
+  image: "example.test/worker",
+  command: ["/bin/serve"],
+  args: ["--port=8080"],
+  ports: [{ containerPort: 8080 }],
+  securityContext: { ...noEscalation, readOnlyRootFilesystem: true },
+  volumeMounts: [tmp],
+  readinessProbe: { httpGet: probe, periodSeconds: 3 },
+};
+const servingPod = (container = {}, volume: unknown = scratch) => new Deployment({
+  metadata: { name: "api", namespace: "workload" },
+  spec: {
+    selector: { matchLabels: { app: "api" } },
+    template: {
+      metadata: { labels: { app: "api" } },
+      spec: { volumes: [volume], containers: [{ ...worker, ...container }] },
+    },
+  },
+} as never);
+servingPod();
+throws(() => servingPod({}, { name: "scratch", hostPath: { path: "/tmp" } }), "hostPath");
+throws(() => servingPod({}, { ...scratch, emptyDir: { medium: "Memory", sizeLimit: "0Mi" } }), "Mi limit");
+throws(() => servingPod({ volumeMounts: [{ ...tmp, subPath: "config" }] }), "subPath");
+throws(() => servingPod({ volumeMounts: [{ ...tmp, mountPath: "/etc" }] }), "at /tmp");
+throws(() => servingPod({ volumeMounts: [{ ...tmp, name: "wrong" }] }), "must match");
+throws(() => servingPod({ securityContext: { ...noEscalation, readOnlyRootFilesystem: false } }), "must be true");
+throws(() => servingPod({ command: [""] }), "invalid command");
+throws(() => servingPod({ args: ["bad\0word"] }), "invalid command");
+throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, host: "other" } } }), "host");
+throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, port: 80 } } }), "TCP port");
+throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, path: "//other" } } }), "local path");

@@ -10,6 +10,8 @@ use k8s_openapi::api::{
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+mod workload;
+
 fn invalid(path: &str, message: &str) -> Error {
     Error::Invalid(format!("{path}: {message}"))
 }
@@ -74,9 +76,12 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
         "/spec/template/spec" => Some(&[
             "serviceAccountName",
             "automountServiceAccountToken",
+            "volumes",
             "containers",
             "securityContext",
         ]),
+        "/spec/template/spec/volumes/*" => Some(&["name", "emptyDir"]),
+        "/spec/template/spec/volumes/*/emptyDir" => Some(&["medium", "sizeLimit"]),
         "/spec/template/spec/securityContext" => {
             Some(&["runAsNonRoot", "runAsUser", "runAsGroup", "seccompProfile"])
         }
@@ -90,8 +95,13 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
             "resources",
             "command",
             "args",
+            "volumeMounts",
+            "readinessProbe",
             "securityContext",
         ]),
+        "/spec/template/spec/containers/*/volumeMounts/*" => Some(&["name", "mountPath"]),
+        "/spec/template/spec/containers/*/readinessProbe" => Some(&["httpGet", "periodSeconds"]),
+        "/spec/template/spec/containers/*/readinessProbe/httpGet" => Some(&["path", "port"]),
         "/spec/template/spec/containers/*/ports/*" => Some(&["name", "containerPort", "protocol"]),
         "/spec/template/spec/containers/*/envFrom/*" => {
             Some(&["configMapRef", "secretRef", "prefix"])
@@ -308,6 +318,7 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
     if containers.is_empty() {
         return Err(invalid(source, "at least one container is required"));
     }
+    workload::validate(&value["spec"]["template"]["spec"], containers, source)?;
     let mut names = std::collections::BTreeSet::new();
     for container in containers {
         if container["name"].as_str().is_none_or(str::is_empty)

@@ -127,7 +127,15 @@ type EnvironmentSource =
 export interface ContainerDefinition {
   readonly name: string;
   readonly image: string;
+  readonly command?: readonly string[];
+  readonly args?: readonly string[];
+  readonly volumeMounts?: readonly [{ readonly name: string; readonly mountPath: "/tmp" }];
+  readonly readinessProbe?: {
+    readonly httpGet: { readonly path: string; readonly port: number };
+    readonly periodSeconds?: number;
+  };
   readonly securityContext?: {
+    readonly readOnlyRootFilesystem?: true;
     readonly allowPrivilegeEscalation: false;
     readonly capabilities: { readonly drop: readonly ["ALL"] };
   };
@@ -173,6 +181,10 @@ export interface DeploymentDefinition {
           readonly runAsGroup?: number;
           readonly seccompProfile: { readonly type: "RuntimeDefault" };
         };
+        readonly volumes?: readonly [{
+          readonly name: string;
+          readonly emptyDir: { readonly medium: "Memory"; readonly sizeLimit: string };
+        }];
         readonly containers: readonly ContainerDefinition[];
       };
     };
@@ -1079,7 +1091,7 @@ const validateDeploymentSpec = (value: unknown): DeploymentDefinition["spec"] =>
     throw new Error("apsides.dev/revision is reserved for the rollout primitive");
   }
   const podSpec = record(template.spec, "Deployment.spec.template.spec");
-  exact(podSpec, ["serviceAccountName", "automountServiceAccountToken", "containers", "securityContext"], "Deployment.spec.template.spec");
+  exact(podSpec, ["serviceAccountName", "automountServiceAccountToken", "containers", "securityContext", "volumes"], "Deployment.spec.template.spec");
   const automount = optionalBoolean(podSpec.automountServiceAccountToken, "Deployment.spec.template.spec.automountServiceAccountToken");
   const containers = array(podSpec.containers, "Deployment containers").map(validateContainer);
   const names = new Set<string>();
@@ -1087,6 +1099,7 @@ const validateDeploymentSpec = (value: unknown): DeploymentDefinition["spec"] =>
     if (names.has(container.name)) throw new Error(`duplicate Deployment container name: ${container.name}`);
     names.add(container.name);
   }
+  const volumes = scratchSpace(podSpec.volumes, containers);
   const matchLabels = stringMap(selector.matchLabels, "Deployment.spec.selector.matchLabels");
   if (Object.keys(matchLabels).length === 0) throw new Error("Deployment selector must not be empty");
   const templateLabels = stringMap(metadata.labels, "Deployment.spec.template.metadata.labels");
@@ -1104,6 +1117,7 @@ const validateDeploymentSpec = (value: unknown): DeploymentDefinition["spec"] =>
       spec: {
         ...(podSpec.serviceAccountName === undefined ? {} : { serviceAccountName: text(podSpec.serviceAccountName, "Deployment.spec.template.spec.serviceAccountName") }),
         ...(automount === undefined ? {} : { automountServiceAccountToken: automount }),
+        ...(volumes === undefined ? {} : { volumes }),
         ...(podSpec.securityContext === undefined ? {} : { securityContext: podSecurity(podSpec.securityContext) }),
         containers,
       },
@@ -1129,14 +1143,21 @@ const podSecurity = (value: unknown) => {
 
 const containerSecurity = (value: unknown) => {
   const policy = record(value, "container securityContext");
-  exact(policy, ["allowPrivilegeEscalation", "capabilities"], "container securityContext");
+  exact(policy, ["allowPrivilegeEscalation", "capabilities", "readOnlyRootFilesystem"], "container securityContext");
   const caps = record(policy.capabilities, "capabilities");
   exact(caps, ["drop"], "capabilities");
   const drop = array(caps.drop, "capabilities.drop");
   if (policy.allowPrivilegeEscalation !== false || drop.length !== 1 || drop[0] !== "ALL") {
     throw new Error("container securityContext requires no escalation and dropping ALL capabilities");
   }
-  return { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } } as const;
+  if (policy.readOnlyRootFilesystem !== undefined && policy.readOnlyRootFilesystem !== true) {
+    throw new Error("readOnlyRootFilesystem must be true when declared");
+  }
+  return {
+    allowPrivilegeEscalation: false,
+    capabilities: { drop: ["ALL"] },
+    ...(policy.readOnlyRootFilesystem === undefined ? {} : { readOnlyRootFilesystem: true as const }),
+  } as const;
 };
 
 const environmentSource = (value: unknown, context: string): EnvironmentSource => {
@@ -1166,10 +1187,72 @@ const environmentSource = (value: unknown, context: string): EnvironmentSource =
   return isPublic ? { configMapKeyRef: { name, key } } : { secretKeyRef: { name, key } };
 };
 
+// A single, size-limited /tmp for a single container. Authoring this
+// workload never grants access to host paths, projected tokens or Secrets.
+const scratchSpace = (value: unknown, containers: readonly ContainerDefinition[]) => {
+  const mounts = containers.flatMap((c) => c.volumeMounts ?? []);
+  if (value === undefined && mounts.length === 0) return undefined;
+  const volumes = array(value, "volumes");
+  if (volumes.length !== 1 || mounts.length !== 1) throw new Error("expected a single scratch volume and mount");
+  const volume = record(volumes[0], "volume");
+  exact(volume, ["name", "emptyDir"], "volume");
+  const name = dnsLabel(volume.name, 63, "volume.name");
+  if (mounts[0]?.name !== name) throw new Error("scratch volume and mount must match");
+  const dir = record(volume.emptyDir, "emptyDir");
+  exact(dir, ["medium", "sizeLimit"], "emptyDir");
+  const sizeLimit = text(dir.sizeLimit, "emptyDir.sizeLimit");
+  if (dir.medium !== "Memory" || !/^[1-9][0-9]{0,8}Mi$/.test(sizeLimit)) {
+    throw new Error("scratch space requires a memory-backed emptyDir with an explicit Mi limit");
+  }
+  return [{ name, emptyDir: { medium: "Memory", sizeLimit } }] as const;
+};
+
+const scratchMount = (value: unknown) => {
+  const mounts = array(value, "volumeMounts");
+  if (mounts.length !== 1) throw new Error("expected a single scratch mount");
+  const mount = record(mounts[0], "mount");
+  exact(mount, ["name", "mountPath"], "mount");
+  if (mount.mountPath !== "/tmp") throw new Error("scratch space must mount at /tmp");
+  return [{ name: dnsLabel(mount.name, 63, "mount.name"), mountPath: "/tmp" }] as const;
+};
+
+const commandLine = (value: unknown, command: boolean) => {
+  const words = array(value, command ? "command" : "args");
+  if (words.length === 0 || words.length > 128) throw new Error("invalid command or argument count");
+  return words.map((word, i) => {
+    if (typeof word !== "string" || word.includes("\0") || (command && i === 0 && word === "")) {
+      throw new Error("invalid command or argument");
+    }
+    return word;
+  });
+};
+
+const readiness = (value: unknown, ports: ContainerDefinition["ports"]) => {
+  const probe = record(value, "readinessProbe");
+  exact(probe, ["httpGet", "periodSeconds"], "readinessProbe");
+  const get = record(probe.httpGet, "readinessProbe.httpGet");
+  exact(get, ["path", "port"], "readinessProbe.httpGet");
+  const port = boundedInteger(get.port, 1, 65535, "readinessProbe.httpGet.port");
+  const path = text(get.path, "readinessProbe.httpGet.path");
+  if (!ports?.some((p) => p.containerPort === port && (p.protocol ?? "TCP") === "TCP") ||
+    !(path === "/" || /^(\/[A-Za-z0-9_-]+)+$/.test(path))) {
+    throw new Error("readiness requires a local path and a declared TCP port");
+  }
+  return {
+    httpGet: { path, port },
+    ...(probe.periodSeconds === undefined ? {} : {
+      periodSeconds: boundedInteger(probe.periodSeconds, 1, 2_147_483_647, "readinessProbe.periodSeconds"),
+    }),
+  };
+};
+
 const validateContainer = (value: unknown, index: number): ContainerDefinition => {
   const context = `Deployment containers[${index}]`;
   const container = record(value, context);
-  exact(container, ["name", "image", "imagePullPolicy", "ports", "env", "envFrom", "resources", "securityContext"], context);
+  exact(container, [
+    "name", "image", "imagePullPolicy", "ports", "env", "envFrom", "resources", "securityContext",
+    "command", "args", "volumeMounts", "readinessProbe",
+  ], context);
   const ports = container.ports === undefined ? undefined : array(container.ports, `${context}.ports`).map((entry, portIndex) => {
     const item = record(entry, `${context}.ports[${portIndex}]`);
     exact(item, ["name", "containerPort", "protocol"], `${context}.ports[${portIndex}]`);
@@ -1222,6 +1305,10 @@ const validateContainer = (value: unknown, index: number): ContainerDefinition =
   return freeze({
     name: text(container.name, `${context}.name`),
     image: text(container.image, `${context}.image`),
+    ...(container.command === undefined ? {} : { command: commandLine(container.command, true) }),
+    ...(container.args === undefined ? {} : { args: commandLine(container.args, false) }),
+    ...(container.volumeMounts === undefined ? {} : { volumeMounts: scratchMount(container.volumeMounts) }),
+    ...(container.readinessProbe === undefined ? {} : { readinessProbe: readiness(container.readinessProbe, ports) }),
     ...(container.securityContext === undefined ? {} : { securityContext: containerSecurity(container.securityContext) }),
     ...(container.imagePullPolicy === undefined ? {} : { imagePullPolicy: enumValue(container.imagePullPolicy, ["Always", "IfNotPresent", "Never"] as const, `${context}.imagePullPolicy`) }),
     ...(ports === undefined ? {} : { ports }),
