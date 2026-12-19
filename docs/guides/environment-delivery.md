@@ -94,6 +94,7 @@ Compare the signed source, compiled target and local safety input.
 jq '.payload | {profile, observation}' "$run/shop/snapshots/stg-eu.json"
 jq '.targets["stg-eu"] | {input, replicaSources}' "$run/shop/plan.json"
 jq '.inputs[] | {name, namespace, mode}' "$run/shop/stg-eu/artifact/ir.json"
+jq '.permissions[] | select(.resource == "configmaps")' "$run/shop/stg-eu/artifact/surface.json"
 ```
 
 Node counts and timestamps help triage a cluster. They do not enter the generated application module. Even with four eligible nodes, a Pod may have no placement if CPU and memory are available on different nodes. The [scheduler drill](../../examples/fleet/scheduling/README.md) tests that case. A positive preflight still requires actual readiness.
@@ -101,7 +102,7 @@ Node counts and timestamps help triage a cluster. They do not enter the generate
 ### Move from the demo to enrollment
 
 1. Independently verify the API origin, CA, `kube-system` UID, namespace and ConfigMap UIDs, publisher key, DNS suffix, ingress classes, TLS profiles and replica limits. `aps fleet inspect --object candidate.json` reports an untrusted candidate pin from a Kubernetes read-back. The platform registry must approve it. A ConfigMap cannot add an endpoint or select production.
-2. Use the [platform setup](../../examples/fleet/platform/README.md) to protect both source and projection names. The reader needs named GET access. A separate publisher refreshes a signed projection at `shop-staging/apsides-environment`. The native controller checks that local projection against its compiled binding. It needs no read access to the platform namespace or Node list.
+2. Use the [platform setup](../../examples/fleet/platform/README.md) to protect both source and projection names. The reader needs named GET access. A separate publisher refreshes a signed projection at `shop-staging/apsides-environment`. The native controller checks that local projection against its compiled binding. It needs no access to the **source** profile or Node list. In `apsides-system` the runtime still reads its named activation and policy ConfigMaps and reads and updates its own inventory ConfigMap. Check those exact permissions in `surface.json`.
 3. Capture every enrolled cluster with `aps fleet capture`. Resolve using the protected registry, signed snapshots and reviewed catalog. Refresh projections within the [90-second maximum](../../crates/fleet/src/projection.rs). Source and preview deadlines can shorten that window. A stable change requires a [freeze and drain](../../crates/fleet/FENCE.md), a new review and fresh evidence. Never edit the generated module by hand.
 4. Separate the offline compiler from the protected deployment job. Configure the [identity policy](../../crates/fleet/IDENTITY.md) independently. The [reusable workflow](../../examples/fleet/ci/README.md) covers one already authorized target. It requires an enrolled provider and short-lived scoped access. A pull request cannot turn on deployment.
 
