@@ -20,7 +20,7 @@ struct Publisher {
     account_uid: String,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Enrollment {
     /// Input ID to its independently provisioned object and platform writer.

@@ -46,8 +46,8 @@ struct Writer {
     service_account_uid: String,
     ir: PathBuf,
     resolution: PathBuf,
-    #[serde(default)]
-    signals: signals::Enrollment,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signals: Option<signals::Enrollment>,
 }
 
 struct Admission {

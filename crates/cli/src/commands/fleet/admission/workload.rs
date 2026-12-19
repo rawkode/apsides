@@ -50,7 +50,10 @@ impl Writer {
                         .any(|r| fleet::signals::dependencies(&ir, &r.id).contains(i.id.as_str()))
             })
         {
-            self.signals.publish(request, &ir, &input.id)?;
+            self.signals
+                .as_ref()
+                .ok_or("missing signal enrollment")?
+                .publish(request, &ir, &input.id)?;
             return Ok(binding.clone());
         }
         let controller = request["userInfo"]["username"]
@@ -78,10 +81,16 @@ impl Writer {
         } else {
             &request["oldObject"]
         };
-        let desired = self
-            .signals
-            .desired(request, &plan, resource, client, controller)
-            .await?;
+        let desired =
+            if resource.handler_output || ir.reactions.iter().any(|r| r.target == resource.id) {
+                self.signals
+                    .as_ref()
+                    .ok_or("missing signal enrollment")?
+                    .desired(request, &plan, resource, client, controller)
+                    .await?
+            } else {
+                resource.desired.clone()
+            };
         check_object(&desired, &request["object"], baseline)?;
         Ok(binding.clone())
     }
