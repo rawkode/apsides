@@ -50,6 +50,7 @@ pub struct TargetHistory {
     pub pending_age_seconds: Option<i64>,
     pub interrupted_phase: Option<deploy::Phase>,
     pub reviewed_generation: String,
+    pub reviewed_predecessor_generation: Option<String>,
     pub recorded_generation: Option<String>,
     pub reviewed_input: String,
     pub reviewed_candidate: String,
@@ -105,11 +106,17 @@ impl Book {
             .ok_or(super::Error::Invalid("missing reviewed release"))?;
         let health = progress.health.as_ref();
         let limit = progress.health_limit(policy);
+        let differences = health
+            .map(|h| progress.differences(h, target, review.revision))
+            .transpose()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         let observation = match health {
             None => Observation::Missing,
             Some(h) if !h.healthy => Observation::Unhealthy,
             Some(_) if limit.is_some_and(|end| now >= end) => Observation::Expired,
-            Some(_) if self.verified(policy, id, now).is_ok() => Observation::Matched,
+            Some(_) if differences.is_empty() => Observation::Matched,
             Some(_) => Observation::Mismatched,
         };
         let lifecycle = progress.lifecycle();
@@ -145,32 +152,13 @@ impl Book {
                 .map(|p| now.saturating_sub(p.issued_at)),
             interrupted_phase: progress.interrupted.as_ref().map(|p| p.point.phase),
             reviewed_generation: release.generation.clone(),
+            reviewed_predecessor_generation: release.expected_generation.clone(),
             recorded_generation: recorded.map(|r| r.generation.clone()),
             reviewed_input: target.input_digest.clone(),
             reviewed_candidate: target.candidate_digest.clone(),
             reviewed_enrollment: target.enrollment_digest.clone(),
             reviewed_target: digest(target)?,
-            // Failed observations can contain arbitrary strings. Emit only field names.
-            observation_differences: health
-                .into_iter()
-                .flat_map(|h| {
-                    [
-                        ("input", h.observed_input != target.input_digest),
-                        ("candidate", h.observed_candidate != target.candidate_digest),
-                        ("generation", h.observed_generation != release.generation),
-                        (
-                            "profile",
-                            h.observed_profile != target.input.profile.profile_digest,
-                        ),
-                        ("route", h.hostname != target.route.hostname),
-                        (
-                            "service",
-                            recorded.is_none_or(|r| h.service_uid != r.service_uid),
-                        ),
-                    ]
-                })
-                .filter_map(|(name, changed)| changed.then_some(name))
-                .collect(),
+            observation_differences: differences,
             unverified_predecessors: target
                 .requires
                 .iter()

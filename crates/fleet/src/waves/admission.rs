@@ -6,6 +6,38 @@ use super::{
 };
 
 impl Progress {
+    /// Keep observation identity separate from the deadline on a review or
+    /// preview. Diagnostics expose field names only, including for failed probes.
+    pub(super) fn differences(
+        &self,
+        h: &super::Health,
+        current: &Resolved,
+        revision: u64,
+    ) -> Result<impl Iterator<Item = &'static str> + use<>> {
+        let (active, subject, observed_at) = self.active()?;
+        Ok([
+            (
+                "subject",
+                h.subject != *subject || h.subject.revision != revision,
+            ),
+            ("observedAt", h.observed_at < observed_at),
+            ("input", h.observed_input != current.input_digest),
+            (
+                "candidate",
+                h.observed_candidate != current.candidate_digest,
+            ),
+            ("generation", h.observed_generation != active.generation),
+            (
+                "profile",
+                h.observed_profile != current.input.profile.profile_digest,
+            ),
+            ("route", h.hostname != current.route.hostname),
+            ("service", h.service_uid != active.service_uid),
+        ]
+        .into_iter()
+        .filter_map(|(name, changed)| changed.then_some(name)))
+    }
+
     fn active(&self) -> Result<(&Receipt, &super::Subject, i64)> {
         let receipt = self
             .committed
@@ -131,27 +163,25 @@ impl Book {
             .progress
             .get(id)
             .ok_or(Error::Invalid("missing predecessor"))?;
+        let review = self.current(now)?;
+        let current = review.resolution.checked_target(id)?;
+        require(
+            current.preview.as_ref().is_none_or(|p| p.expires_at > now),
+            "preview expired",
+        )?;
         let h = peer
             .health
             .as_ref()
             .ok_or(Error::Invalid("no predecessor health"))?;
-        let current = self.current(now)?.resolution.checked_target(id)?;
-        let (active, subject, observed_at) = peer.active()?;
         require(
-            current.preview.as_ref().is_none_or(|p| p.expires_at > now)
-                && h.healthy
-                && h.subject == *subject
-                && h.subject.revision == self.current(now)?.revision
-                && h.observed_at >= observed_at
+            h.healthy
                 && timely(h.observed_at, now, policy.health_ttl_seconds)
                 && h.expires_at > now
                 && h.tls_valid_until > now
-                && h.hostname == current.route.hostname
-                && h.service_uid == active.service_uid
-                && h.observed_generation == active.generation
-                && h.observed_candidate == current.candidate_digest
-                && h.observed_input == current.input_digest
-                && h.observed_profile == current.input.profile.profile_digest,
+                && peer
+                    .differences(h, current, review.revision)?
+                    .next()
+                    .is_none(),
             "predecessor evidence stale, unhealthy or for another target configuration",
         )
     }

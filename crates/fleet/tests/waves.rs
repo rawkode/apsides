@@ -40,6 +40,7 @@ fn target(n: &str) -> Test<&'static str> {
         "3" => "stg-us",
         "4" => "pre",
         "5" => "prod",
+        "6" => "142",
         _ => return Err("unknown target".into()),
     })
 }
@@ -75,6 +76,14 @@ impl Lab {
     }
 
     fn with_custodian(with_previews: bool, retention_key: String) -> Test<Self> {
+        Self::with_deadline(with_previews, retention_key, None)
+    }
+
+    fn with_deadline(
+        with_previews: bool,
+        retention_key: String,
+        deadline: Option<i64>,
+    ) -> Test<Self> {
         let owner = signer()?;
         let operator = signer()?;
         let probe = signer()?;
@@ -94,6 +103,13 @@ impl Lab {
             }
             p.clusters.remove("preview");
             s.remove("preview");
+        }
+        if with_previews && let Some(deadline) = deadline {
+            p.targets
+                .get_mut("142")
+                .and_then(|target| target.preview.as_mut())
+                .ok_or("missing preview")?
+                .expires_at = deadline;
         }
         let resolution = c.resolve(&p, &s, NOW)?;
         let policy = Policy {
@@ -139,7 +155,7 @@ impl Lab {
             fleet_id: policy.fleet_id.clone(),
             revision: 1,
             issued_at: now,
-            expires_at: now + 3600,
+            expires_at: deadline.filter(|_| !with_previews).unwrap_or(now + 3600),
             retain_until: now + 7200,
             resolution,
             releases,
