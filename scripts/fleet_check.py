@@ -9,7 +9,7 @@ import tempfile
 
 from fleet_replay import check_replay
 from fleet_traffic import check_routing, check_traffic
-from fleet_drills import (check_argo, check_claim, check_continuous, check_edge, check_flux, check_flux_staging,
+from fleet_drills import (check_argo, check_claim, check_continuous, check_edge, check_flux, check_flux_staging, check_guestbook,
                           check_handoff, check_release_custody, check_restore, check_scheduling,
                           check_signals, check_source_custody)
 
@@ -90,6 +90,8 @@ def contracts(work):
 def api(work):
     # Prebuild the test binaries before creating short-lived fixture credentials.
     run("cargo", "test", "--locked", "-p", "cli", "--bin", "aps", "--test", "reactive_api", "--no-run")
+    check_guestbook(run(PY, "-B", "compatibility/guestbook_api.py", "--cache", CACHE, "--aps", APS,
+                        report=work / "guestbook.json"))
     staging = run(PY, "examples/fleet/lab/exercise.py", report=work / "staging.json")
     if {item["cluster"]: item["overgrantsRejected"] for item in staging["staging"]} != {
             "stg-us": 4, "stg-eu": 4}:

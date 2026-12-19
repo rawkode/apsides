@@ -39,7 +39,6 @@ def normalize(docs, namespace):
         seen.add((kind, name))
         if kind == "Deployment":
             spec = doc["spec"]
-            require("revisionHistoryLimit" not in spec, f"{path}/spec/revisionHistoryLimit")
             for c in spec["template"]["spec"]["containers"]:
                 require(re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", c["image"]),
                         f"{path}/spec/template/spec/containers/image: mutable reference")

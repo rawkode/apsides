@@ -8,7 +8,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "compatibility"))
-from pins import FLUX, LIVE, OFFLINE, PODINFO, pinned
+from pins import ARGO, FLUX, LIVE, OFFLINE, PODINFO, pinned
 from fleet_traffic import check_sites
 
 
@@ -74,6 +74,19 @@ def check_signals(report):
             or len(report["holds"]) != len(expected) or set(report["holds"]) != expected
             or report["podReadiness"] != "not measured" or report["staging"] != "held"):
         raise RuntimeError("incomplete fleet signal evidence")
+
+
+def check_guestbook(report):
+    expected = {"stg-eu": 2, "stg-us": 3, "production": 6}
+    profiles = report["profiles"]
+    if (report["kubernetes"] != "v1.34.3" or report["chartRevision"] != ARGO
+            or set(profiles) != set(expected)
+            or any(type(item["replicas"]) is not int or item["replicas"] != expected[name]
+                   or item["dryRunAndAbsent"] != ["Deployment", "Service"]
+                   or not isinstance(item["irDigest"], str) or not re.fullmatch("[a-f0-9]{64}", item["irDigest"])
+                   for name, item in profiles.items())
+            or len({item["irDigest"] for item in profiles.values()}) != len(expected)):
+        raise RuntimeError("incomplete native Guestbook API evidence")
 
 
 def check_argo(report):

@@ -10,7 +10,7 @@ import yaml
 from contracts import reviewed_values, sources
 from lab import Hold, canonical, digest, documents, guestbook_values, lab, podinfo_values, require, run, select
 from native import compile_native, normalize
-from pins import ARGO, FLUX, KUBE, OFFLINE, PODINFO, TENANTS
+from pins import ARGO, FLUX, KUBE, OFFLINE, PODINFO, TENANTS, pinned
 
 UNTESTED = ("sync", "upgrade", "drift", "conflict", "restart", "rollback", "teardown")
 REJECTED = "rejected by design"
@@ -47,6 +47,54 @@ def test_render(rows, name, render, *, stable=True, namespace="compat-import", a
     return one
 
 
+GUESTBOOK = "helm-guestbook"
+
+
+def check_guestbook(docs, replicas):
+    """Check the linkage that a lossless but misconfigured render could still get wrong."""
+    require(len(docs) == 2, "unexpected guestbook resources")
+    service = select(docs, "Service", GUESTBOOK)["spec"]
+    deployment = select(docs, "Deployment", GUESTBOOK)["spec"]
+    pod = deployment["template"]
+    require(canonical([deployment["replicas"], deployment["revisionHistoryLimit"]]) == canonical([replicas, 3]),
+            "guestbook replicas or history")
+    require(service["selector"] == deployment["selector"]["matchLabels"] == pod["metadata"]["labels"]
+            == {"app": GUESTBOOK, "release": GUESTBOOK}, "guestbook selectors")
+    containers = pod["spec"]["containers"]
+    require(len(containers) == 1 and containers[0]["image"] == pinned("gcr.io/google-samples/gb-frontend:v5"),
+            "guestbook image")
+    app = containers[0]
+    require(app.get("resources") == {} and app["imagePullPolicy"] == "IfNotPresent", "guestbook settings")
+    expected = [{"port": 80, "protocol": "TCP", "targetPort": "http", "name": "http"}]
+    backend = [{"name": "http", "protocol": "TCP", "containerPort": 80}]
+    require(service["type"] == "ClusterIP" and canonical(service["ports"]) == canonical(expected)
+            and canonical(app["ports"]) == canonical(backend), "guestbook named Service target")
+    require(app["livenessProbe"] == app["readinessProbe"] == {"httpGet": {"path": "/", "port": "http"}},
+            "guestbook named HTTP probes")
+
+
+def guestbook_profiles(l, rows, aps, output):
+    """Render each complete upstream chart twice and compile it before any API exercise."""
+    imports = {}
+    for profile, (_, replicas) in PROFILES.items():
+        overlay = guestbook_values(replicas)
+        destination = output / ("guestbook-" + profile)
+
+        def render():
+            docs = l.render(l.argo / GUESTBOOK, GUESTBOOK, overlay, namespace=GUESTBOOK)
+            check_guestbook(docs, replicas)
+            return docs
+
+        test_render(rows, "argo/helm-guestbook " + profile, render, namespace=GUESTBOOK,
+                    aps=aps, output=destination)
+        rows[-1].update(valuesDigest=digest(overlay), profile=profile, namespace=GUESTBOOK,
+                        replicas=replicas, chartRevision=ARGO)
+        imports[profile] = (destination, rows[-1]["irDigest"])
+    require(len({ir_digest for _, ir_digest in imports.values()}) == len(PROFILES),
+            "distinct guestbook replicas must change the compiled plan")
+    return imports
+
+
 def argo_checks(l, rows, aps, output):
     # The full upstream chart has a Helm nil dereference. Failure must be this specific one.
     for _ in range(2):
@@ -59,8 +107,9 @@ def argo_checks(l, rows, aps, output):
                  **dict.fromkeys(UNTESTED, "untested")})
     app, = test_render(rows, "argo/apps isolated + explicit destination", lambda: [l.argo_application()])
     require(app["spec"]["source"]["targetRevision"] == ARGO, "wrong app revision")
-    chart = l.argo / "helm-guestbook"
-    test_render(rows, "argo/helm-guestbook upstream", lambda: l.render(chart, "helm-guestbook"))
+    test_render(rows, "argo/helm-guestbook upstream", lambda: l.render(l.argo / GUESTBOOK, GUESTBOOK),
+                namespace=GUESTBOOK)
+    require(rows[-1]["reason"].endswith("mutable reference"), "mutable guestbook image not rejected")
     test_render(rows, "argo/helm-hooks upstream", lambda: documents((l.argo / "helm-hooks/manifests.yaml").read_bytes()))
     require("hook" in rows[-1]["reason"], "hook not detected")
     # Independent positive controls. Never carve a successful subset out of the failed release.
@@ -68,12 +117,7 @@ def argo_checks(l, rows, aps, output):
         path = l.argo / "lightweight" / app_id / "configmap.yaml"
         test_render(rows, f"argo/lightweight/{app_id}", lambda: documents(path.read_bytes()),
                     aps=aps, output=output / app_id)
-    for profile, (_, replicas) in PROFILES.items():
-        overlay = guestbook_values(replicas)
-        rendered = test_render(rows, "argo/helm-guestbook " + profile,
-                               lambda: l.render(chart, "helm-guestbook", overlay))
-        require(select(rendered, "Deployment")["spec"]["replicas"] == replicas, "guestbook replica override")
-        rows[-1].update(valuesDigest=digest(overlay), profile=profile)
+    guestbook_profiles(l, rows, aps, output)
 
 
 def flux_checks(l, rows):
