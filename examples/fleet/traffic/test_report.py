@@ -5,30 +5,47 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
-from fleet_check import check_routing, check_traffic
+from fleet_check import TRAFFIC_IMAGES, check_routing, check_traffic
 
 
 class ReportTest(unittest.TestCase):
     def test_routing_evidence(self):
+        def sample(count, errors):
+            return {"requests": count, "errors": errors, "p95Micros": 152, "p95BucketMs": 10}
+
         def window(weight, decision, errors):
             live = (100 - weight) * 1000 // weight
             return {"weight": weight, "decision": decision, "liveStableRequests": live,
-                    "stable": {"requests": live or 1000, "errors": 0},
-                    "candidate": {"requests": 1000, "errors": errors}}
+                    "reason": {"advance": "stable-window", "complete": "verified-full-traffic",
+                               "abort": "regression"}.get(decision),
+                    "stable": sample(live or 1000, 0), "candidate": sample(1000, errors)}
 
         measured = [window(weight, "advance", 0) for weight in (5, 25, 50)]
         measured.extend([window(100, "complete", 0), window(100, "abort", 20)])
-        report = {"productionTouched": False, "routing": "client-side loopback",
+        report = {"productionTouched": False, "routing": "client-side loopback", "images": TRAFFIC_IMAGES,
                   "blueGreen": {"switches": ["blue", "green", "blue"],
                                 "inFlightProbes": [{"blue": 10, "green": 10}] * 2,
                                 "mirrored": [window(50, "switch-green", 0), window(50, "rollback-blue", 20)]},
                   "canary": {"weights": [5, 25, 50, 100, 0], "dwell": "simulated",
                              "measurements": measured, "abort": "regression",
-                             "recovery": {"liveStableRequests": 1000, "candidate": None,
-                                          "stable": {"errors": 0}}}}
+                             "backendDrift": "held", "routeDrift": "held",
+                             "recovery": {"weight": 0, "liveStableRequests": 1000, "candidate": None,
+                                          "stable": sample(1000, 0)}}}
         check_routing(report)
         for path, value in ((["productionTouched"], True), (["canary", "dwell"], "actual"),
+                            (["images", "blue"], "wrong"),
+                            (["canary", "routeDrift"], "missing"),
+                            (["canary", "backendDrift"], "missing"),
                             (["canary", "measurements", 0, "liveStableRequests"], 5),
+                            (["canary", "measurements", 0, "stable", "requests"], 1000),
+                            (["canary", "measurements", 3, "stable", "requests"], 0),
+                            (["canary", "measurements", -1, "liveStableRequests"], 1),
+                            (["canary", "recovery", "weight"], 100),
+                            (["canary", "recovery", "stable", "requests"], 0),
+                            (["canary", "recovery", "candidate"], {}),
+                            (["canary", "recovery", "stable", "p95BucketMs"], 20),
+                            (["blueGreen", "mirrored", 0, "candidate", "requests"], 0),
+                            (["blueGreen", "mirrored", 1, "stable", "errors"], 3000),
                             (["canary", "measurements", -1, "candidate", "errors"], 0),
                             (["canary", "recovery", "candidate"], {"requests": 1}),
                             (["blueGreen", "inFlightProbes", 1, "green"], 0)):

@@ -123,24 +123,56 @@ def traffic(work):
     check_routing(reactive_test(work / "routing.json", "routing_with_local_application_traffic"))
 
 
+TRAFFIC_IMAGES = {
+    "blue": "ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0",
+    "green": "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83",
+}
+
+
+def check_window(row, weight, stable, errors):
+    def sample(actual, count, failures):
+        if (not isinstance(actual, dict) or type(actual["requests"]) is not int
+                or type(actual["errors"]) is not int or actual["requests"] != count
+                or actual["errors"] != failures or type(actual["p95Micros"]) is not int
+                or not 0 < actual["p95Micros"] <= 60_000_000
+                or actual["p95BucketMs"] != 10 * ((actual["p95Micros"] + 9999) // 10000)):
+            raise RuntimeError("inconsistent measured response evidence")
+
+    if (type(row["weight"]) is not int or type(row["liveStableRequests"]) is not int
+            or row["weight"] != weight or row["liveStableRequests"] != stable):
+        raise RuntimeError("inconsistent live traffic counts")
+    # At full weight compare the candidate with a separate 1,000-request
+    # reference. The recovery window has no remaining candidate traffic.
+    sample(row["stable"], stable or 1000, 0)
+    if weight:
+        sample(row["candidate"], 1000, errors)
+    elif row["candidate"] is not None:
+        raise RuntimeError("unexpected traffic after recovery")
+
+
 def check_routing(report):
     blue, canary = report["blueGreen"], report["canary"]
     if (report["productionTouched"] is not False or report["routing"] != "client-side loopback"
+            or report["images"] != TRAFFIC_IMAGES
             or blue["switches"] != ["blue", "green", "blue"] or len(blue["inFlightProbes"]) != 2
-            or any(min(p["blue"], p["green"]) <= 0 for p in blue["inFlightProbes"])
-            or [r["candidate"]["errors"] for r in blue["mirrored"]] != [0, 20]
-            or canary["weights"] != [5, 25, 50, 100, 0] or canary["dwell"] != "simulated"
-            or canary["recovery"]["liveStableRequests"] != 1000 or canary["recovery"]["candidate"]
-            or canary["recovery"]["stable"]["errors"] != 0 or canary["abort"] != "regression"
-            or [(m["weight"], m["decision"], m["candidate"]["errors"])
-                for m in canary["measurements"]] != [(5, "advance", 0), (25, "advance", 0),
-                   (50, "advance", 0), (100, "complete", 0), (100, "abort", 20)]):
+            or any(type(p[key]) is not int or not 1 <= p[key] <= 20_000
+                   for p in blue["inFlightProbes"] for key in ("blue", "green"))
+            or len(blue["mirrored"]) != 2 or canary["weights"] != [5, 25, 50, 100, 0]
+            or canary["dwell"] != "simulated" or canary["routeDrift"] != "held"
+            or canary["backendDrift"] != "held" or canary["abort"] != "regression"
+            or [(m["decision"], m["reason"]) for m in canary["measurements"]]
+            != [("advance", "stable-window")] * 3 + [
+                ("complete", "verified-full-traffic"), ("abort", "regression")]):
         raise RuntimeError("incomplete routing evidence")
-    for row in canary["measurements"]:
-        count = row["candidate"]["requests"]
-        if (count < 1000 or row["stable"]["requests"] < 1000 or row["stable"]["errors"] != 0
-                or count * 100 != row["weight"] * (count + row["liveStableRequests"])):
-            raise RuntimeError("inconsistent measured request counts")
+    for mirror, errors in zip(blue["mirrored"], (0, 20), strict=True):
+        check_window(mirror, 50, 1000, errors)
+    expected = [(5, 19_000, 0), (25, 3000, 0), (50, 1000, 0), (100, 0, 0), (100, 0, 20)]
+    for row, counts in zip(canary["measurements"], expected, strict=True):
+        check_window(row, *counts)
+        if (row["decision"] != "abort"
+                and row["candidate"]["p95BucketMs"] * 4 > row["stable"]["p95BucketMs"] * 5):
+            raise RuntimeError("missing latency regression")
+    check_window(canary["recovery"], 0, 1000, 0)
 
 
 def check_traffic(summary):
