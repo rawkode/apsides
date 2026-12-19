@@ -86,7 +86,10 @@ checks the live ownership chain and compares the specs with server
 dry-runs. The application probe launches one digest-pinned local
 container per admitted replica with the verified chart command and
 environment. It tests TLS, Host and the message bytes reported by each
-instance, then checks Flux again before signing health. The drill must
+instance, with a consistent Flux read before and after the HTTP probes.
+An inconclusive read discards the entire sample. The observer allows
+up to ten seconds to obtain a complete new sample. A different receipt
+or failed HTTP probe rejects the observation immediately. The drill must
 reject pre-production after EU alone, retain the exact EU receipt
 through US activation, and verify fresh health from both sites under
 one review. Only eligibility is tested. No downstream site is deployed.

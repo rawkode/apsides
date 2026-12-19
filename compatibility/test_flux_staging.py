@@ -61,6 +61,24 @@ class AuthorityTests(unittest.TestCase):
                 exercise(delay, [SOURCE_URL] if delay == SOURCE_URL else [])
 
 
+class ProbeTests(unittest.TestCase):
+    def test_discard_a_sample_when_status_changes_during_a_read(self):
+        check = staging_wave.stable_probe
+        read = Mock(side_effect=[None, 1, None, 1, 1])
+        request = Mock(side_effect=["discarded", "fresh"])
+        self.assertIsNone(check(1, read, request))
+        request.assert_not_called()
+        self.assertIsNone(check(1, read, request))
+        self.assertEqual(check(1, read, request), "fresh")
+
+    def test_do_not_retry_changed_identity_or_failed_traffic(self):
+        for sequence in ([2], [1, 2]):
+            with self.subTest(sequence=sequence), self.assertRaises(Hold):
+                staging_wave.stable_probe(1, Mock(side_effect=sequence), Mock())
+        with self.assertRaises(ValueError):
+            staging_wave.stable_probe(1, Mock(return_value=1), Mock(side_effect=ValueError))
+
+
 class WorkloadTests(unittest.TestCase):
     def setUp(self):
         self.site = staging_wave.EU

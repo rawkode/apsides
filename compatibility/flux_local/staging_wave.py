@@ -119,6 +119,20 @@ class Admission:
         repo.git("update-ref", MAIN, self.drill.commit, repo.base)
 
 
+def stable_probe(receipt, readback, request):
+    """Discard an entire sample on an inconclusive read. Never retry a changed identity."""
+    before = readback()
+    if before is None:
+        return None
+    require(before == receipt, "controller identity changed before the probe")
+    observed = request()
+    after = readback()
+    if after is None:
+        return None
+    require(after == receipt, "controller identity changed during the probe")
+    return observed
+
+
 @contextmanager
 def serving(drill, site, url, running, admission):
     api = drill.servers[site]
@@ -158,11 +172,13 @@ def serving(drill, site, url, running, admission):
         require(len(pool) == receipt["replicas"], "duplicate replica")
         port = stack.enter_context(ingress(drill.secrets, host, pool))
 
+        def request():
+            return verify(drill.secrets, port, site, host, pool, other)
+
         def probe():
-            running()
-            observed = verify(drill.secrets, port, site, host, pool, other)
-            require(flux_readback() == receipt and drill.approved(site)[0] == review_data,
-                    "controller or review changed during the probe")
+            observed = until(running, lambda: stable_probe(receipt, flux_readback, request),
+                             "inconclusive Flux observations", timeout=10)
+            require(drill.approved(site)[0] == review_data, "review changed during the probe")
             running()
             return {**observed, "overlay": review_data, "flux": receipt}
 
