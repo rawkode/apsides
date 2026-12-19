@@ -3,6 +3,7 @@
 //! All four decisions (review, production, read-back and recovery) have
 //! independent trust roots. A controller commit does not establish health.
 mod admission;
+mod recovery;
 mod storage;
 
 use crate::{
@@ -13,6 +14,7 @@ use crate::{
     uid,
 };
 use compiler_core::digest;
+pub use recovery::{Action, INTERRUPT, Interruption, OBSERVE_RECOVERY, RECOVERY, Recovery};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -108,6 +110,9 @@ pub struct Review {
     /// Deliberate opt-in per unchanged target, bound to its original receipt.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub retained_receipts: BTreeMap<String, String>,
+    /// A new review must explicitly acknowledge every stopped allocation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub interruptions: BTreeMap<String, String>,
 }
 
 /// Commitments include target membership, every source, approval generation,
@@ -140,6 +145,19 @@ pub struct Ticket {
     pub executor: String,
     pub issued_at: i64,
     pub nonce: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<Box<Recovery>>,
+}
+
+impl Ticket {
+    /// The immutable transition identity stays fixed across runs. The
+    /// external OIDC exchange always authenticates the current executor.
+    #[must_use]
+    pub fn logical_executor(&self) -> &str {
+        self.recovery
+            .as_ref()
+            .map_or(&self.executor, |r| &r.point.logical_executor)
+    }
 }
 
 /// Independent read-back required. Neither a lost response nor a success
@@ -239,6 +257,13 @@ pub enum Command {
         executor: String,
         revision: u64,
     },
+    Interrupt {
+        interruption: Box<Signed<Interruption>>,
+    },
+    Resume {
+        observation: Box<Signed<Recovery>>,
+        approval: Box<Signed<Recovery>>,
+    },
     Complete {
         receipt: Box<Signed<Receipt>>,
     },
@@ -267,6 +292,10 @@ pub struct Progress {
     pub recovered: Option<Receipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<Ticket>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<Interruption>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub retired_executors: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub committed: Option<Receipt>,
     /// A physical activation awaiting independent read-back. No write ticket

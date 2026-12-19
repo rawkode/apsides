@@ -160,6 +160,40 @@ pub enum Phase {
     Blocked,
 }
 
+/// Exact protected read-back for resuming an interrupted deployment.
+///
+/// The digest covers the entire stored transition including approvals, executor
+/// binding, capacity, retirement evidence and all within-phase progress.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryPoint {
+    pub registry_uid: String,
+    pub resource_version: String,
+    pub transition: String,
+    pub generation: String,
+    pub logical_executor: String,
+    pub revision: u64,
+    pub phase: Phase,
+    pub stored_digest: String,
+    pub upgrade: bool,
+    pub drain_started: bool,
+}
+
+impl RecoveryPoint {
+    #[must_use]
+    pub const fn resumable(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Planned | Phase::Staged | Phase::Quiesced | Phase::Activated | Phase::Cleaning
+        )
+    }
+
+    #[must_use]
+    pub const fn can_resize(&self) -> bool {
+        self.upgrade && !self.drain_started && matches!(self.phase, Phase::Planned | Phase::Staged)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EventReceipt {

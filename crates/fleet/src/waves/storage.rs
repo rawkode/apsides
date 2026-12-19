@@ -304,6 +304,7 @@ impl Journal {
                 .iter()
                 .filter(|(id, p)| {
                     p.pending.is_none()
+                        && p.interrupted.is_none()
                         && p.retained.is_none()
                         && record.book.gate(&self.policy, id, now).is_ok()
                 })

@@ -2,6 +2,8 @@
 mod common;
 #[path = "common/matrix.rs"]
 mod matrix;
+#[path = "waves/recovery.rs"]
+mod recovery;
 
 use common::{NOW, Test, signer};
 use compiler_core::digest;
@@ -124,6 +126,7 @@ impl Lab {
         let now = now()?;
         let review = Review {
             retained_receipts: BTreeMap::new(),
+            interruptions: BTreeMap::new(),
             fleet_id: policy.fleet_id.clone(),
             revision: 1,
             issued_at: now,

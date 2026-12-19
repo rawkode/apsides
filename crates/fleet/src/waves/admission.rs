@@ -43,6 +43,7 @@ impl Book {
         r.verify_graph(policy)?;
         // Membership changes require explicit retirement in the independent
         // namespace lifecycle journal. Never discard outstanding reservations.
+        self.check_interruptions(r)?;
         let mut keep = std::collections::BTreeMap::new();
         if let Some(old) = &self.review {
             let a = &old.payload;
@@ -155,7 +156,7 @@ impl Book {
         )
     }
 
-    fn predecessor_digest(&self, entry: &Resolved) -> Result<String> {
+    pub(super) fn predecessor_digest(&self, entry: &Resolved) -> Result<String> {
         let inputs = entry
             .requires
             .iter()
@@ -257,7 +258,7 @@ impl Book {
         Ok(status)
     }
 
-    fn status_mut(&mut self, target: &str) -> Result<&mut Progress> {
+    pub(super) fn status_mut(&mut self, target: &str) -> Result<&mut Progress> {
         self.progress
             .get_mut(target)
             .ok_or(Error::Invalid("target not in reviewed graph"))
@@ -282,6 +283,8 @@ impl Book {
         let status = self.gate(policy, target, now)?;
         require(
             status.pending.is_none()
+                && status.interrupted.is_none()
+                && !status.retired_executors.contains(executor)
                 && status.retained.is_none()
                 && self.available(policy)
                 && label(executor),
@@ -292,6 +295,7 @@ impl Book {
             executor: executor.into(),
             issued_at: now,
             nonce: digest(&(head, target, executor, now))?,
+            recovery: None,
         };
         self.status_mut(target)?.pending = Some(ticket);
         Ok(())
@@ -301,6 +305,7 @@ impl Book {
         let receipt = signed.verify(RECEIPT, &policy.observer_key)?;
         let key = &receipt.ticket.subject.target;
         let status = self.gate(policy, key, now)?;
+        self.recovery_deadline(&receipt.ticket, now)?;
         require(
             status.pending.as_ref() == Some(&receipt.ticket)
                 && receipt.observed_at >= receipt.ticket.issued_at
@@ -316,6 +321,7 @@ impl Book {
         let state = self.status_mut(key)?;
         state.pending = None;
         state.drained_sequence = None;
+        state.retired_executors.clear();
         state.committed = Some(receipt.clone());
         Ok(())
     }
@@ -439,6 +445,7 @@ impl Book {
         let state = self.status_mut(&drain.ticket.subject.target)?;
         require(
             state.pending.as_ref() == Some(&drain.ticket)
+                && drain.ticket.recovery.is_none()
                 && drain.stopped
                 && drain.no_pending_writes
                 && drain.observed_at >= drain.ticket.issued_at
@@ -476,6 +483,11 @@ impl Book {
                 )?;
                 self.start(policy, target, executor, now, head)?;
             }
+            Command::Interrupt { interruption } => self.interrupt(policy, interruption, now)?,
+            Command::Resume {
+                observation,
+                approval,
+            } => self.resume(policy, observation, approval, now, head)?,
             Command::Complete { receipt } => self.complete(policy, receipt, now)?,
             Command::Revalidate { revalidation } => self.revalidate(policy, revalidation, now)?,
             Command::Observe { health } => self.observe(policy, health, now)?,
@@ -499,7 +511,7 @@ impl Book {
         )?;
         let review = self.current(now)?;
         let entry = review.resolution.checked_target(&ticket.subject.target)?;
-        let mut until = review.expires_at;
+        let mut until = self.recovery_deadline(ticket, now)?.min(review.expires_at);
         if let Some(preview) = &entry.preview {
             until = until.min(preview.expires_at);
         }
