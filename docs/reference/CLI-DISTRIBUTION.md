@@ -29,6 +29,15 @@ build profile's pinned SBOM tool remain external prerequisites for their
 respective commands. Python runs the packaging and verification scripts.
 The installed CLI itself does not require Python.
 
+On isolated Linux CI runners, give the build user writable `/tmp` space.
+The CLI clears `TMPDIR` when starting Deno. For a numeric UID without a
+home directory, set an absolute `DENO_DIR` for the outer compiler and
+`CARGO_HOME` for Cargo with its prepared dependencies. Keep these directories
+private to the build job and discard them on teardown. The
+[compiler subprocesses](TOOLCHAIN.md) start with fresh caches and receive
+no caller environment. Recompile older artifacts after updating the compiler.
+The recorded source and cache policy both contribute to the compiler digest.
+
 Packaging and the relocation check use the checkout's
 [compiler wrapper](../../scripts/release/rustc.sh) for their Cargo subprocesses.
 They replace `RUSTC_WRAPPER` and clear `RUSTC_WORKSPACE_WRAPPER` for those
