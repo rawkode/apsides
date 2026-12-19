@@ -350,10 +350,46 @@ async fn overgrant() -> Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "requires independent recovery approval from examples/fleet/drill/activation.py"]
+async fn recovery() -> Result<()> {
+    let lab = Lab::read()?;
+    let old = Provider::deployment("unused".into(), "1").await?;
+    let reservation = Reservation::load(lab.context(&old)?)?;
+    refused(
+        Authority::authenticate(reservation, None).await,
+        "OIDC executor",
+    )?;
+    assert_eq!(old.calls.load(Ordering::SeqCst), 0);
+
+    let provider = Provider::deployment(lab.credential.clone(), "2").await?;
+    let reservation = Reservation::load(lab.context(&provider)?)?;
+    let auth = Authority::authenticate(reservation, None).await?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(auth.actor.run_attempt, "2");
+    validate_release(&auth).await?;
+    let issued = auth.issue_deployment().await?;
+    auth.check_deployment_access(issued.platform()).await?;
+    let args = super::deploy_arguments(
+        &auth.reservation.ticket,
+        auth.reservation.descriptor.release.clone(),
+    );
+    assert_eq!(args.executor.as_deref(), Some("github-812-1"));
+    assert_eq!(args.capacity, Some(crate::cli::Capacity::Resize));
+    let registry = previous_registry(&auth, &lab.predecessor)?;
+    refused(
+        auth.check_entry(
+            &registry,
+            &auth.reservation.ticket.subject.release.policy_digest,
+        ),
+        "missing interrupted transition",
+    )
+}
+
+#[tokio::test]
 #[ignore = "requires the changed local source in examples/fleet/drill/activation.py"]
 async fn changed_source() -> Result<()> {
     let lab = Lab::read()?;
-    let provider = Provider::deployment(lab.credential.clone(), "1").await?;
+    let provider = Provider::deployment(lab.credential.clone(), "2").await?;
     let reservation = Reservation::load(lab.context(&provider)?)?;
     refused(
         Authority::authenticate(reservation, None).await,
@@ -367,7 +403,7 @@ async fn changed_source() -> Result<()> {
 #[ignore = "requires a frozen profile in examples/fleet/drill/activation.py"]
 async fn frozen() -> Result<()> {
     let lab = Lab::read()?;
-    let provider = Provider::deployment("unused".into(), "1").await?;
+    let provider = Provider::deployment("unused".into(), "2").await?;
     let context = lab.context(&provider)?;
     refused(Reservation::load(context.clone()), "profile frozen")?;
     // Model a job that finished reading the signed wave before the freeze.

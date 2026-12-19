@@ -106,6 +106,11 @@ def api(work):
             or boot["issuedOvergrant"] != "denied" or boot["executor"] != "bound"
             or boot["protectedWrites"] != 0):
         raise RuntimeError("missing bootstrap permission checks")
+    if boot["recovery"] != {
+            "external": "github-812-2", "logical": "github-812-1", "action": "resize",
+            "oldPermit": "denied", "oldTicket": "denied", "oldPlacement": "denied",
+            "missingTransition": "held", "drain": "simulated", "checkpoint": "simulated"}:
+        raise RuntimeError("missing fresh-run recovery checks")
     if boot["placement"] != {
             "fit": True, "sameIR": True, "sameNodeCount": True, "fragmented": "held",
             "taintsAndQueue": "held", "quota": "held", "topology": "held",

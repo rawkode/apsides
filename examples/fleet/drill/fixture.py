@@ -222,9 +222,11 @@ class Fixture:
         return {"command": "start", "target": target, "executor": "test-job", "revision": self.revision}
 
     def reserve(self, target):
-        lane = self.fence(target)
         wave = self.waves.submit(self.start_command(target))
-        ticket = wave["progress"][target]["pending"]
+        return self.permit(target, wave["progress"][target]["pending"])
+
+    def permit(self, target, ticket):
+        lane = self.fence(target)
         subject = ticket["subject"]
         require(subject["reviewDigest"] == self.review_digest, "unexpected reservation review")
         release = subject["release"]

@@ -159,6 +159,7 @@ class ProtectedFixture(Fixture):
         signed = self.waves.sign("review", "delivery-review", review)
         self.waves.submit({"command": "review", "review": signed})
         self.review_digest = digest(review)
+        self.approved = review
         return self.reserve("qa")
 
 
@@ -216,6 +217,10 @@ def exercise(binary, aps, api, output):
         require(prior == config_versions(api), "issued grant failure changed protected state")
         probe(binary, "authorized", {**data, "credential": token(api)})
         require(prior == config_versions(api), "access probes changed protected state")
+        from recovery import resume
+        recovery = resume(drill, pending, invocation)
+        probe(binary, "recovery", {**data, "credential": token(api)})
+        require(prior == config_versions(api), "recovery with no native transition changed protected state")
         # Keep the still-valid projection but change the canonical observation.
         source = api.request(SOURCE)
         sample = json.loads(source["data"]["observations.json"])
@@ -228,7 +233,7 @@ def exercise(binary, aps, api, output):
         return {"kubernetes": api.request("/version")["gitVersion"],
                 "target": "qa", "bootstrap": "verified", "overgrant": "denied", "projectionWrite": 403,
                 "issuedOvergrant": "denied", "executor": "bound", "protectedWrites": 0,
-                "placement": placement,
+                "placement": placement, "recovery": recovery,
                 "release": "test-signed", "issuer": "synthetic", "provider": "loopback TLS",
                 "registry": "simulated predecessor", "sourceDrift": "denied", "freeze": "denied",
                 "workloadDeployed": False, "deliveryAudit": drill.waves.audit()["replayed"]}
