@@ -121,3 +121,78 @@ class ArchiveTest(unittest.TestCase):
         self.assertNotEqual(plan["platformDigest"], self.fixture.plan["platformDigest"])
         self.assertEqual(plan["targets"]["qa"], self.fixture.plan["targets"]["qa"])
         self.assertNotEqual(plan["targets"]["stg-eu"], self.fixture.plan["targets"]["stg-eu"])
+
+    def enroll(self, platform):
+        write(self.platform, platform)
+        policy = self.root / "policy.json"
+        write(policy, {**self.fixture.waves.pins, "targets": platform["targets"]})
+        self.arguments["--policy"] = policy
+
+    def catalog(self, current):
+        path = self.root / "catalog.json"
+        write(path, current)
+        self.arguments["--catalog"] = path
+        self.arguments["--catalog-digest"] = digest(current)
+
+    def test_storage_key_must_not_be_any_cluster_publisher(self):
+        policy = self.root / "policy.json"
+        self.arguments["--policy"] = policy
+        publisher = self.fixture.registry["clusters"]["stg-eu"]["publisherKey"]
+        write(policy, {**self.fixture.waves.pins, "retentionKey": publisher})
+        from journal import attestation
+        write(self.pin, attestation(self.fixture.secrets / "stg-eu.der", "rollback-archive",
+                                    self.receipt["payload"]))
+        self.reject("publishers cannot attest")
+
+    def test_production_restores_across_abandoned_preview(self):
+        selected = preserve(self.fixture, "prod", "prod")
+        self.arguments.update({"--target": "prod", "--manifest-digest": selected["manifest"],
+                               "--pin": selected["receipt"], "--store": self.fixture.output / "objects"})
+        current = deepcopy(self.fixture.registry)
+        del current["targets"]["pr-142"]
+        self.enroll(current)
+        self.reject("target set")
+        catalog = load(self.fixture.catalog)
+        del catalog["targets"]["pr-142"]
+        self.catalog(catalog)
+        self.arguments["--catalog-digest"] = digest("other")
+        self.reject("reviewed catalog")
+        self.catalog(catalog)
+        run(self.fixture.aps, *self.command())
+        updated = load(self.output / "resolution.json")
+        self.assertNotIn("pr-142", updated["targets"])
+        self.assertEqual(updated["targets"]["prod"], self.fixture.plan["targets"]["prod"])
+
+    def test_added_preview_and_forged_source(self):
+        current = deepcopy(self.fixture.registry)
+        preview = deepcopy(current["targets"]["pr-142"])
+        suffix = digest(["example/shop", 144, 1])[7:19]
+        name = "shop-pr-144-" + suffix
+        preview.update({"domain": name, "namespace": name, "dnsLabel": name,
+                        "namespaceUid": "ns-pr-144", "projectionUid": "projection-pr-144"})
+        preview["preview"]["pullRequest"] = 144
+        current["targets"]["pr-144"] = preview
+        self.enroll(current)
+        catalog = load(self.fixture.catalog)
+        catalog["targets"]["pr-144"] = {}
+        forged = deepcopy(catalog)
+        forged["sources"]["application"]["revision"] = "2" * 40
+        self.catalog(forged)
+        self.reject("archived source vector")
+        self.catalog(catalog)
+        run(self.fixture.aps, *self.command())
+        result = load(self.output / "resolution.json")
+        self.assertIn("pr-144", result["targets"])
+        self.assertEqual(result["targets"]["qa"], self.fixture.plan["targets"]["qa"])
+
+    def test_rotated_transport_requires_explicit_source_only_rebuild(self):
+        current = deepcopy(self.fixture.registry)
+        current["clusters"]["qa-01"]["caSha256"] = digest("new TLS policy")
+        self.enroll(current)
+        self.catalog(load(self.fixture.catalog))
+        self.reject("differs from retained input")
+        result = run(self.fixture.aps, *self.command(), "--for-rebuild")
+        self.assertTrue(result["forRebuild"])
+        self.assertFalse(result["releaseRestored"])
+        self.assertNotEqual(load(self.output / "resolution.json")["targets"]["qa"]["enrollmentDigest"],
+                            self.fixture.plan["targets"]["qa"]["enrollmentDigest"])

@@ -214,7 +214,41 @@ pub(super) fn create(args: &Archive) -> Result<Reference> {
     Ok(reference)
 }
 
-pub(super) fn restore(args: &Restore) -> Result<Reference> {
+fn selected_catalog(args: &Restore, index: &Manifest) -> Result<Catalog> {
+    let (Some(path), Some(approved)) = (&args.catalog, &args.catalog_digest) else {
+        if args.catalog.is_some() || args.catalog_digest.is_some() || args.for_rebuild {
+            return Err("a reviewed catalog and digest are required".into());
+        }
+        return Ok(index.catalog.clone());
+    };
+    let catalog: Catalog = document(path, "reviewed rollback catalog")?;
+    if digest(&catalog)? != *approved {
+        return Err("reviewed catalog digest mismatch".into());
+    }
+    if catalog.application != index.catalog.application
+        || catalog.sources != index.catalog.sources
+        || catalog.image != index.catalog.image
+    {
+        return Err("rollback catalog changed the archived source vector or image".into());
+    }
+    Ok(catalog)
+}
+
+fn same_destination(old: &Resolved, new: &Resolved) -> bool {
+    let before = &old.input.profile;
+    let after = &new.input.profile;
+    old.stage == new.stage
+        && old.candidate_digest == new.candidate_digest
+        && old.requires == new.requires
+        && old.preview == new.preview
+        && before.target == after.target
+        && before.domain == after.domain
+        && before.cluster_binding == after.cluster_binding
+        && before.namespace == after.namespace
+        && before.namespace_uid == after.namespace_uid
+}
+
+pub(super) fn restore(args: &Restore) -> Result<serde_json::Value> {
     store::fresh(&args.output)?;
     let policy: Policy = document(&args.policy, "delivery policy")?;
     let pin: Signed<Pin> = document(&args.pin, "retention receipt")?;
@@ -237,23 +271,31 @@ pub(super) fn restore(args: &Restore) -> Result<Reference> {
     let tmp = tempfile::tempdir_in(parent)?;
     let root = tmp.path();
     index.recover_source(&store, &root.join("source"))?;
-    index.recover_release(&store, &root.join("release"), args.trust_policy.as_deref())?;
+    if !args.for_rebuild {
+        index.recover_release(&store, &root.join("release"), args.trust_policy.as_deref())?;
+    }
 
     // Re-resolve after the expensive checks. Current trust and snapshots
     // must come from outside storage. Peer-only plan changes are allowed.
     let platform: Platform = document(&args.platform, "platform")?;
-    let plan = resolve_catalog(&platform, &index.catalog, &args.snapshots)?;
-    if policy.repository != platform.repository
-        || policy.application != platform.application
-        || policy.targets != platform.targets
-        || plan.checked_target(&args.target)? != &index.selected
+    policy.check_custody(&platform)?;
+    let catalog = selected_catalog(args, &index)?;
+    let plan = resolve_catalog(&platform, &catalog, &args.snapshots)?;
+    let selected = plan.checked_target(&args.target)?;
+    if !same_destination(&index.selected, selected)
+        || (!args.for_rebuild && selected != &index.selected)
     {
         return Err("current enrollment or target differs from retained input".into());
     }
-    write(root, "catalog.json", &canonical_bytes(&index.catalog)?)?;
+    let result = serde_json::json!({
+        "archive": reference, "forRebuild": args.for_rebuild,
+        "releaseRestored": index.release.is_some() && !args.for_rebuild,
+        "resolutionDigest": digest(&plan)?,
+    });
+    write(root, "catalog.json", &canonical_bytes(&catalog)?)?;
     write(root, "resolution.json", &canonical_bytes(&plan)?)?;
     pin.archive(&policy, &args.target, now()?)?;
     store::fresh(&args.output)?;
     fs::rename(root, &args.output)?;
-    Ok(reference.clone())
+    Ok(result)
 }

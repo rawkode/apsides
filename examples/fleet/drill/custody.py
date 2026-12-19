@@ -28,11 +28,14 @@ def preserve(drill, target, label, *, release=None, trust=None):
 
 def restore(drill, selection, output, *, trust=None):
     options = ["--trust-policy", trust] if trust else []
-    reference = run(drill.aps, "restore", "--target", selection["target"],
+    result = run(drill.aps, "restore", "--target", selection["target"],
                     "--manifest-digest", selection["manifest"], "--pin", selection["receipt"],
                     "--policy", drill.waves.policy, "--store", drill.output / "objects",
                     "--platform", drill.platform, "--snapshots", drill.output / "snapshots",
                     "--output", Path(output), *options)
-    require(reference == load(selection["receipt"])["payload"]["archive"],
+    reference = result["archive"]
+    require(not result["forRebuild"] and result["releaseRestored"] == bool(trust)
+            and result["resolutionDigest"] == digest(load(Path(output) / "resolution.json"))
+            and reference == load(selection["receipt"])["payload"]["archive"],
             "restored bytes differ from independent receipt")
     return reference

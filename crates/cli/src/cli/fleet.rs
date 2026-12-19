@@ -134,6 +134,15 @@ pub struct Restore {
     pub snapshots: PathBuf,
     #[arg(long)]
     pub store: PathBuf,
+    /// Current inventory overrides for peer additions or removals.
+    #[arg(long, requires = "catalog_digest")]
+    pub catalog: Option<PathBuf>,
+    /// Independently approved digest of the current rollback catalog.
+    #[arg(long, requires = "catalog")]
+    pub catalog_digest: Option<String>,
+    /// Recover only source for a new build after trust or profile rotation.
+    #[arg(long, requires = "catalog", conflicts_with = "trust_policy")]
+    pub for_rebuild: bool,
     /// Required to restore a release. Never recovered from storage.
     #[arg(long)]
     pub trust_policy: Option<PathBuf>,
