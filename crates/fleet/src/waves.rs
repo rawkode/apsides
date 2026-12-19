@@ -164,6 +164,7 @@ pub struct Revalidation {
     /// Exact placement under the new review, including the unchanged release.
     pub subject: Subject,
     pub prior_receipt_digest: String,
+    pub predecessor_digest: String,
     pub observed_at: i64,
     pub generation: String,
     pub artifact_digest: String,

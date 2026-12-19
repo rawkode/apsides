@@ -111,7 +111,8 @@ class Fixture:
         previous = self.waves.read()["progress"] if retain else {}
         for target, artifact in reviews.items():
             if target in retain:
-                receipt = previous[target]["committed"]
+                receipt = previous[target].get("committed") or previous[target].get("retained")
+                require(receipt is not None, "retention requires prior activation")
                 release = receipt["ticket"]["subject"]["release"]
                 require(release["irDigest"] == artifact["irDigest"]
                         and release["surfaceDigest"] == artifact["surfaceDigest"],
@@ -192,7 +193,9 @@ class Fixture:
         subject = state["requestedSubject"]
         observed = load(self._effect(target))
         fields = {k: observed[k] for k in ("generation", "artifactDigest", "registryRevision")}
+        health = {p: state["progress"][p]["health"] for p in self.plan["targets"][target]["requires"]}
         proof = {"subject": subject, "priorReceiptDigest": digest(prior),
+                 "predecessorDigest": digest(health),
                  "observedAt": now(), "serviceUid": self.service_identity(target), **fields}
         signed = self.waves.sign("observer", "generation-revalidation",
                                  {**proof, "evidenceDigest": self.evidence(proof)})

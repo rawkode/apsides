@@ -315,7 +315,18 @@ impl Lab {
             .as_ref()
             .ok_or("no retained receipt")?;
         let subject = self.review.subject(id)?;
+        let predecessor_digest = digest(
+            &self
+                .review
+                .resolution
+                .checked_target(id)?
+                .requires
+                .iter()
+                .map(|key| (key, &self.state.progress[key].health))
+                .collect::<BTreeMap<_, _>>(),
+        )?;
         Ok(Revalidation {
+            predecessor_digest,
             evidence_digest: digest(&("independent read", &subject))?,
             subject,
             observed_at: now()?,
@@ -552,6 +563,36 @@ fn retained_activations_require_a_matching_identity_and_fresh_readback() -> Test
     assert!(lab.step("start 2 3").is_err());
     lab.step("health 1 3")?;
     lab.step("start 2 3")?;
+    Ok(())
+}
+
+#[test]
+fn peer_observation_must_follow_the_current_predecessor_proof() -> Test {
+    let mut lab = Lab::new()?;
+    for op in [
+        "start 1 1",
+        "finish 1 1",
+        "health 1 1",
+        "start 3 1",
+        "finish 3 1",
+        "health 3 1",
+    ] {
+        lab.step(op)?;
+    }
+    lab.retain_all()?;
+    lab.submit()?;
+    lab.step("revalidate 1 2")?;
+    let before = lab.read_back("stg-us")?;
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    lab.step("health 1 2")?;
+    let first = lab.read_back("stg-us")?;
+    let mut predating = first.clone();
+    predating.observed_at = before.observed_at;
+    assert!(lab.confirm(predating).is_err());
+    lab.step("health 1 2")?;
+    // Even a same-second replacement has a new health sequence.
+    assert!(lab.confirm(first).is_err());
+    lab.step("revalidate 3 2")?;
     Ok(())
 }
 

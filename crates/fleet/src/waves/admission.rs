@@ -331,6 +331,7 @@ impl Book {
         let proof = signed.verify(REVALIDATION, &policy.observer_key)?;
         let id = &proof.subject.target;
         let review = self.current(now)?;
+        let entry = review.resolution.checked_target(id)?;
         let status = self.gate(policy, id, now)?;
         let previous = status
             .retained
@@ -341,6 +342,13 @@ impl Book {
                 && proof.subject == review.subject(id)?
                 && proof.subject.release == previous.ticket.subject.release
                 && proof.prior_receipt_digest == digest(previous)?
+                && proof.predecessor_digest == self.predecessor_digest(entry)?
+                && entry.requires.iter().all(|peer| {
+                    self.progress
+                        .get(peer)
+                        .and_then(|p| p.health.as_ref())
+                        .is_some_and(|h| h.observed_at <= proof.observed_at)
+                })
                 && proof.observed_at >= review.issued_at
                 && proof.observed_at >= previous.observed_at
                 && status
