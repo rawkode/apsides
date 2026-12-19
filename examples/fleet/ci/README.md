@@ -145,6 +145,8 @@ existing recovery protocol. Do not delete a marker to retry, extend a grant, sub
 run for a pending executor or infer success from a CLI exit status. Re-enroll a new attempt
 only after the old reservation has been resolved.
 
+When a native transition is unfinished, follow the [interrupted activation procedure](../drill/RECOVERY.md). The replacement attempt requires an independently authorized ticket, permit and placement report. A new job cannot simply copy its predecessor's files.
+
 ## Offline checks
 
 Run from the repository root with Python 3.11+, PyYAML and actionlint 1.7.10.

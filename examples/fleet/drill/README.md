@@ -59,6 +59,10 @@ The protected activation path validates the independent review, wave reservation
 
 The compiled QA plan is real. The local test signs two releases under a temporary Sigstore trust root. An empty base layer, a non-runnable architecture header and the release crate's test compiler closure exercise image and provenance verification. The previous registry allocation is simulated and hydrated through the platform model. No registry push, workload deployment, production issuer or external token exchange occurs. The test runs only against loopback and discards the temporary keys and cluster on exit.
 
+## Interrupted activation
+
+See the [recovery procedure and registry race](RECOVERY.md) for a fresh CI attempt, a reviewed capacity resize, and the distinction between an unfinished transition and an acknowledgement lost after commit.
+
 ## Shared preview profile
 
 `cuenv task fleetApiTest` runs [the cohort exercise](../lab/cohort.py) on
