@@ -72,6 +72,11 @@ try {
   assert.equal(inputs.evaluationSourceSha256, digest(await readFile(join(first.output,"evaluate.mjs"),"utf8")));
   assert.notEqual(inputs.evaluationBundleSha256, digest(await readFile(join(first.output,"program.mjs"),"utf8")), "evaluation identity must not alias the emitted ESM bundle");
   assert.equal(inputs.evaluation.entryIdentity, "file:///$deno$stdin.mts");
+  assert.deepEqual(inputs.evaluation.environment, { TZ: "UTC", LANG: "C", LC_ALL: "C" });
+  assert.deepEqual(inputs.toolchain.deno.cachePolicy, { variable: "DENO_DIR", lifetime: "per-process", shared: false });
+  assert.deepEqual(inputs.compilerClosure.authoringCompiler.toolchain.deno, inputs.toolchain.deno);
+  assert.ok(inputs.toolchain.compilerFiles.some((f: { path: string }) => f.path === "@apsides/compiler/deno-child.ts"));
+  assert.ok(!JSON.stringify(inputs).includes("apsides-deno-"));
   assert.equal(inputs.typecheck.status, "passed");
   assert.match(inputs.toolchain.deno.executableSha256, /^[0-9a-f]{64}$/);
   assert.match(inputs.sdk.sha256, /^[0-9a-f]{64}$/);
