@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       stage: ${{ steps.build.outputs.stage }}
+      controller: ${{ steps.build.outputs.controller }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -53,6 +54,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       stage: ${{ steps.build.outputs.stage }}
+      controller: ${{ steps.build.outputs.controller }}
     steps:
       # Exercise a different absolute checkout path on the independent builder.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -66,11 +68,19 @@ jobs:
       - id: build
         working-directory: rebuild
         run: bash scripts/release/build.sh
-      - name: Require byte-identical distribution and SBOM
+      - name: Compare the distribution, SBOM and standalone controller
         env:
           EXPECTED_STAGE: ${{ needs.stage.outputs.stage }}
           REBUILT: ${{ steps.build.outputs.stage }}
-        run: test -n "$REBUILT" && test "$REBUILT" = "$EXPECTED_STAGE"
+          EXPECTED_CONTROLLER: ${{ needs.stage.outputs.controller }}
+          REBUILT_CONTROLLER: ${{ steps.build.outputs.controller }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_STAGE" =~ ^[a-f0-9]{64}$ ]]
+          test "$REBUILT" = "$EXPECTED_STAGE"
+          [[ "$EXPECTED_CONTROLLER" =~ ^[a-f0-9]{64}$ ]]
+          test "$REBUILT_CONTROLLER" = "$EXPECTED_CONTROLLER"
 
   acceptance:
     needs: stage
@@ -122,6 +132,7 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected == true &&
       github.workflow_sha == github.sha &&
       needs.stage.outputs.stage != '' && needs.stage.outputs.stage == needs.reproduce.outputs.stage &&
+      needs.stage.outputs.controller != '' && needs.stage.outputs.controller == needs.reproduce.outputs.controller &&
       needs.acceptance.outputs.receipt != ''
     environment: cli-release
     runs-on: ubuntu-24.04

@@ -14,6 +14,9 @@ python3 scripts/package_cli.py --profile release --output "$RUNNER_TEMP/prefix" 
     --target-dir "$RUNNER_TEMP/build-target"
 python3 scripts/release/relocate.py --prefix "$RUNNER_TEMP/prefix" \
     --target-dir "$RUNNER_TEMP/controller-target"
+controller=$(sha256sum "$RUNNER_TEMP/controller-target/release/controller" | cut -d ' ' -f1)
 stage=$(python3 scripts/release/gate.py stage --dist dist --prefix "$RUNNER_TEMP/prefix")
+echo "controller=$controller" >> "$GITHUB_OUTPUT"
 echo "stage=$stage" >> "$GITHUB_OUTPUT"
+echo "Standalone test controller SHA-256 $controller" >> "$GITHUB_STEP_SUMMARY"
 echo "Staged manifest SHA-256 $stage" >> "$GITHUB_STEP_SUMMARY"

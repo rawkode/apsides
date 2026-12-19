@@ -419,6 +419,29 @@ class ReleaseTests(unittest.TestCase):
         self.assertLess(script.index("python3 scripts/package_cli.py"), check)
         self.assertLess(check, script.index("python3 scripts/release/gate.py stage"))
 
+    def test_real_workflow_comparison_rejects_changed_or_missing_outputs(self):
+        script = (ROOT / "scripts/release/build.sh").read_text()
+        self.assertIn('sha256sum "$RUNNER_TEMP/controller-target/release/controller"', script)
+        self.assertIn('echo "controller=$controller" >> "$GITHUB_OUTPUT"', script)
+        self.assertEqual(WORKFLOW.count("controller: ${{ steps.build.outputs.controller }}"), 2)
+        self.assertIn("needs.stage.outputs.controller == needs.reproduce.outputs.controller", WORKFLOW)
+        rebuild = WORKFLOW.split("\n  reproduce:\n")[1].split("\n  acceptance:\n")[0]
+        self.assertIn("EXPECTED_CONTROLLER: ${{ needs.stage.outputs.controller }}", rebuild)
+        self.assertIn("REBUILT_CONTROLLER: ${{ steps.build.outputs.controller }}", rebuild)
+        comparison = textwrap.dedent(rebuild.split("        run: |\n")[1])
+        valid = {"EXPECTED_STAGE": "1" * 64, "REBUILT": "1" * 64,
+                 "EXPECTED_CONTROLLER": "a" * 64, "REBUILT_CONTROLLER": "a" * 64}
+
+        def matches(values):
+            return subprocess.run(["bash", "-c", comparison], env=values, capture_output=True).returncode == 0
+
+        self.assertTrue(matches(valid))
+        for key in valid:
+            for bad in ("", "f" * 64):
+                self.assertFalse(matches({**valid, key: bad}), key)
+        for bad in ("", "c" * 63, "x" * 64):
+            self.assertFalse(matches(dict.fromkeys(valid, bad)))
+
     def test_manual_isolated_signer_and_pinned_actions(self):
         build, sign = WORKFLOW.split("\n  sign:\n")
         self.assertIn("on:\n  workflow_dispatch:", build)
