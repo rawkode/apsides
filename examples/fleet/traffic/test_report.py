@@ -102,7 +102,7 @@ class ReportTest(unittest.TestCase):
             "audit": {"anchored": True, "replayed": True}, "productionTouched": False,
             "mode": "local-containers-and-isolated-apis", "approval": "test keys",
             "qa": "simulated", "registry": "simulated",
-            "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",
+            "sharedCertificate": "refused", "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",
             "editedIR": "rejected", "sameInput": "unchanged", "equivalentEdit": "unchanged",
             "restart": "unchanged", "staging": before,
             "retarget": {"changed": ["stg-eu"], "retained": ["qa", "stg-us"], "candidate": "unchanged",
@@ -110,6 +110,21 @@ class ReportTest(unittest.TestCase):
                          "usObjects": "unchanged", "oldListener": "refused",
                          "preprodBeforeReadback": "held", "preprod": "eligible", "newEvidence": after}}
         check_traffic(report)
+        for phase in ("before", "stale", "after"):
+            for substitution in ("us-peer", "peer-certificate", "expiry"):
+                changed = deepcopy(report)
+                row = changed["mixedReplicas"][phase]
+                if substitution == "us-peer":
+                    members = row["replicaConfigSha256"]
+                    members[next(iter(before["stg-eu"]["replicaConfigSha256"]))] = members.pop(
+                        next(k for k in members if k.startswith("d")))
+                elif substitution == "peer-certificate":
+                    row["certificateSha256"] = before["stg-eu"]["certificateSha256"]
+                else:
+                    row["tlsValidUntil"] += 1
+                row["evidenceDigest"] = probe_digest(row)
+                with self.subTest(phase=phase, change=substitution), self.assertRaises(RuntimeError):
+                    check_traffic(changed)
         for field, key, value in (("stale", "failure", "probe"), ("stale", "observationSequence", 2),
                                   ("after", "replicaConfigSha256", trial["before"]["replicaConfigSha256"]),
                                   ("after", "serviceUid", before["stg-eu"]["serviceUid"]),
@@ -151,7 +166,7 @@ class ReportTest(unittest.TestCase):
             row["evidenceDigest"] = probe_digest(row)
             with self.subTest(delay=delta), self.assertRaisesRegex(RuntimeError, "common validity"):
                 check_traffic(changed)
-        for key in ("qa", "registry", "approval", "mode"):
+        for key in ("qa", "registry", "approval", "mode", "sharedCertificate"):
             with self.subTest(scope=key), self.assertRaises(RuntimeError):
                 check_traffic({**report, key: "real"})
         copied = deepcopy(report)

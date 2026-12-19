@@ -291,7 +291,8 @@ def check_probes(old, new):
             raise RuntimeError("staging observations have no common validity window")
         if len({r[k] for r in observations.values() for k in ("serviceUid", "deploymentUid")}) != 4:
             raise RuntimeError("ambiguous object identities")
-        if (eu["reviewDigest"] != us["reviewDigest"] or eu["candidateDigest"] != us["candidateDigest"]
+        if (eu["replicaConfigSha256"].keys() & us["replicaConfigSha256"].keys()
+                or eu["reviewDigest"] != us["reviewDigest"] or eu["candidateDigest"] != us["candidateDigest"]
                 or any(eu[k] == us[k] for k in ("serviceUid", "deploymentUid", "certificateSha256",
                                                 "inputDigest", "irDigest"))):
             raise RuntimeError("staging sites were not independently verified under one review")
@@ -312,10 +313,12 @@ def check_probes(old, new):
 def check_replacement(trial, staging):
     before, stale, after = (trial[name] for name in ("before", "stale", "after"))
     us, eu = staging["stg-us"], staging["stg-eu"]
-    stable = ("candidateDigest", "reviewDigest", "inputDigest", "irDigest", "deploymentUid", "serviceUid")
+    stable = ("candidateDigest", "reviewDigest", "inputDigest", "irDigest", "deploymentUid", "serviceUid",
+              "certificateSha256", "tlsValidUntil")
     for row in (before, stale, after):
         check_probe(row, "stg-us", False, mixed=row is stale)
-        if any(row[k] != us[k] for k in stable):
+        if (row["replicaConfigSha256"].keys() & eu["replicaConfigSha256"].keys()
+                or any(row[k] != us[k] for k in stable)):
             raise RuntimeError("replacement changed the reviewed workload")
     current = stale["expectedConfigSha256"]
     retained = {k for k, v in stale["replicaConfigSha256"].items() if v == current}
@@ -337,6 +340,7 @@ def check_traffic(summary):
             or summary["audit"]["replayed"] is not True or summary["audit"]["anchored"] is not True
             or summary["productionTouched"] is not False or summary["editedIR"] != "rejected"
             or any(summary[key] != "unchanged" for key in ("sameInput", "equivalentEdit", "restart"))
+            or summary["sharedCertificate"] != "refused"
             or summary["partialPromotion"] != "held" or summary["outage"] != "held"
             or summary["completePromotion"] != "eligible"
             or {k: v["replicasVerified"] for k, v in summary["staging"].items()} != {"stg-eu": 2, "stg-us": 3}):
