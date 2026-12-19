@@ -98,6 +98,35 @@ def install(api, active, writer, user, command, status_port, capabilities):
         f.write(api.identities[user])
 
 
+def release_field(api, command):
+    """Exercise SSA ownership without granting any extra rights to the signal runtime."""
+    api.request("/api/v1/namespaces", "POST",
+                {"kind": "Namespace", "apiVersion": "v1", "metadata": {"name": "workload"}})
+    user, _ = account(api, "check-release", "workload", [{
+        "apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["config"],
+        "verbs": ["list", "patch"]}])
+    url = NS + "workload/configmaps/config"
+    item = {"kind": "ConfigMap", "apiVersion": "v1", "metadata": {"name": "config", "namespace": "workload"}}
+    apply(api, url, {**item, "data": {"value": "approved", "shared": "A"}}, "lab-admin", "apsides-example")
+    initial = apply(api, url, {**item, "data": {"shared": "A"}}, "lab-admin", "peer")
+
+    def owners(obj):
+        return {m["manager"] for m in obj["metadata"]["managedFields"]
+                if "f:shared" in m["fieldsV1"].get("f:data", {})}
+    require(owners(initial) == {"peer", "apsides-example"}, "expected a co-owned field")
+    with (api.folder / "shared.token").open("x") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(api.identities[user])
+    subprocess.run(command, cwd=api.folder, env=environment(api, "release-field"),
+                   stdout=subprocess.DEVNULL, check=True, timeout=15)
+    released = api.request(url)
+    require(owners(released) == {"peer"} and released["data"] == initial["data"],
+            "unchanged payload hid a field ownership transfer")
+    final = apply(api, url, {**item, "data": {"shared": "B"}}, "lab-admin", "peer")
+    require(final["data"] == {"value": "approved", "shared": "B"} and owners(final) == {"peer"},
+            "peer could not change released field without force")
+
+
 def environment(api, mode):
     return {"APSIDES_SIGNAL_LAB": str(api.folder), "APSIDES_SIGNAL_MODE": mode,
             "HOME": str(api.folder), "PATH": os.defpath}
@@ -221,6 +250,7 @@ def exercise(api, publisher, user, command, port):
         require(recovered == changed and checkpoint(api) == previous
                 and api.request(OUTPUT)["metadata"]["resourceVersion"] != last,
                 "relist did not commit the missed input without rollout")
+    require(snapshot(api, user) == changed, "Deployment changed during shutdown")
     require(changed["replicaRevisions"] == sorted([initial["revision"], changed["revision"]]),
             "ReplicaSet revision did not follow effective data")
     require(initial["revision"] != changed["revision"] and initial["writes"] == [201]
@@ -251,7 +281,9 @@ def run():
                 drill.apply_effect(active)
                 drill.finish(active, True)
                 install(api, active, writer, user, command, diagnostics, capabilities)
+                release_field(api, command)
                 result = exercise(api, publisher, user, command, diagnostics)
+                result["sharedOwnership"] = "released"
                 drill.waves.submit(drill.start_command("stg-eu"), reject="no predecessor health")
                 return result
             finally:

@@ -84,11 +84,11 @@ fn documents(
 
 // All sockets and the explicit test credential belong to a disposable local
 // control plane. There is no kubeconfig lookup or production startup switch.
-fn client(root: &Path, port: u16) -> TestResult<Client> {
+fn client(root: &Path, port: u16, token: &str) -> TestResult<Client> {
     crate::install_rustls_provider()?;
     let mut config = Config::new(format!("https://127.0.0.1:{port}").parse()?);
     config.root_cert = Some(parse_ca_der(&fs::read(root.join("api.crt"))?)?);
-    config.auth_info.token = Some(fs::read_to_string(root.join("writer.token"))?.into());
+    config.auth_info.token = Some(fs::read_to_string(root.join(token))?.into());
     config.default_retry = false;
     Ok(Client::try_from(config)?)
 }
@@ -98,6 +98,14 @@ fn client(root: &Path, port: u16) -> TestResult<Client> {
 async fn reconcile_signals() -> TestResult {
     let root = std::path::PathBuf::from(std::env::var("APSIDES_SIGNAL_LAB")?);
     let lab: Lab = serde_json::from_slice(&fs::read(root.join("lab.json"))?)?;
+    if std::env::var("APSIDES_SIGNAL_MODE")? == "release-field" {
+        let example = plan()?;
+        let api = client(&root, lab.api_port, "shared.token")?;
+        let kube = KubeRuntimeClient::from_client(api, 2, &example.ir.domain.id);
+        let resource = &example.ir.resources[0];
+        kube.apply_ssa(resource, &resource.desired).await?;
+        return Ok(());
+    }
     let plan = parse_and_validate(&fs::read_to_string(lab.artifact.join("ir.json"))?)?;
     assert_eq!(plan.ir_digest, lab.ir_digest);
     assert_eq!(plan.ir.handlers.len(), 1);
@@ -126,7 +134,7 @@ async fn reconcile_signals() -> TestResult {
         return documents(&root, &plan, &policy, &active);
     }
     assert_eq!(std::env::var("APSIDES_SIGNAL_MODE")?, "run");
-    let api = client(&root, lab.api_port)?;
+    let api = client(&root, lab.api_port, "writer.token")?;
     engine::ensure_platform_initialized();
     run_production_with_client(&plan, config, api, "", handlers, LockdownState::NoneFixture)
         .await?;

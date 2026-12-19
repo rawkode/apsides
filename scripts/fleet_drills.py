@@ -53,7 +53,8 @@ def check_claim(report):
 def check_continuous(report):
     expected = {"generations": [1, 2, 2, 2, 2], "replicaSets": 2, "writes": [201, 200],
                 "failedDeploymentRequests": 0, "restart": "quiet", "handler": "checkpointed",
-                "invalidInput": "held", "missedEdit": "relisted", "promotion": "held"}
+                "invalidInput": "held", "missedEdit": "relisted", "promotion": "held",
+                "sharedOwnership": "released"}
     if json.dumps(report, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise RuntimeError("incomplete continuous signal evidence")
 

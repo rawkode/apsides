@@ -78,9 +78,13 @@ with its own V8 instance, signed profile, inventory and exact compiled RBAC.
 The Kubernetes 1.34.3 Deployment and ReplicaSet controllers act on the results.
 A metadata-only audit policy counts every Deployment mutation request from
 the runtime, including a no-op PATCH. A rejected dry run also fails the test.
-The initial release creates one ReplicaSet. A new catalogue digest must yield
+The audit includes the final shutdown. The initial release creates one ReplicaSet. A new catalogue digest must yield
 exactly one more. Replaying that digest, changing its hexadecimal case and
 restarting the process must keep the same two ReplicaSets and template.
+
+A separate namespaced check starts with two managers co-owning a ConfigMap
+key. Apsides must give up that field even though the stored data will stay
+the same. The peer must then be able to edit it without force.
 
 The handler checkpoint can advance for equivalent input. Rollouts wait for
 a fresh observation after every handler commit. While a dependency is

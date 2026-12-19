@@ -23,10 +23,12 @@ class Evidence(unittest.TestCase):
     def test_continuous_loop_requires_audited_quiescence_and_recovery(self):
         report = {"generations": [1, 2, 2, 2, 2], "replicaSets": 2, "writes": [201, 200],
                   "failedDeploymentRequests": 0, "restart": "quiet", "handler": "checkpointed",
-                  "invalidInput": "held", "missedEdit": "relisted", "promotion": "held"}
+                  "invalidInput": "held", "missedEdit": "relisted", "promotion": "held",
+                  "sharedOwnership": "released"}
         check_continuous(report)
         for field, value in [("writes", [201, 200, 200]), ("failedDeploymentRequests", 1),
-                             ("replicaSets", 1), ("missedEdit", "skipped"), ("promotion", "allowed")]:
+                             ("replicaSets", 1), ("missedEdit", "skipped"), ("promotion", "allowed"),
+                             ("sharedOwnership", "conflict")]:
             with self.subTest(field=field), self.assertRaises(RuntimeError):
                 check_continuous({**report, field: value})
 
