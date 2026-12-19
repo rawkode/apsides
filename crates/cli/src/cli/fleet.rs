@@ -10,6 +10,8 @@ pub enum Action {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Sign the platform collector's local placement evidence for one ticket.
+    AttestPlacement(Collector),
     /// Assess signed scheduling evidence for a pending activation, without exchange.
     Preflight {
         /// The protected activation descriptor used for deployment.
@@ -86,6 +88,29 @@ pub enum Action {
         #[arg(long)]
         output: PathBuf,
     },
+}
+
+#[derive(Args, Debug)]
+pub struct Collector {
+    /// Protected platform enrollment, never an application-supplied file.
+    #[arg(long)]
+    pub platform: PathBuf,
+    #[arg(long)]
+    pub cluster: String,
+    #[arg(long)]
+    pub target: String,
+    /// Reserved ticket from the protected coordinator.
+    #[arg(long)]
+    pub ticket: PathBuf,
+    /// Signed cluster snapshot with the inventory observed by the collector.
+    #[arg(long)]
+    pub snapshot: PathBuf,
+    /// Trusted collector output, including ticket and observation digests.
+    #[arg(long)]
+    pub sample: PathBuf,
+    /// Protected collector Ed25519 key in PKCS#8 DER form.
+    #[arg(long)]
+    pub signing_key: PathBuf,
 }
 
 #[derive(Args, Debug)]

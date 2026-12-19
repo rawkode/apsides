@@ -1,12 +1,17 @@
 //! Reader identity and API endpoint originate outside the source closure.
 use super::{bytes, document, now};
-use crate::{Result, cli::fleet::Reader};
+use crate::{
+    Result,
+    cli::fleet::{Collector, Reader},
+};
 use fleet::{
     catalog::Binding,
     catalog::Platform,
+    placement::Sample,
     profile::{Cluster, PROFILE_NAME, Profile, Read, Snapshot},
     projection::{PROJECTION_KEY, Projection},
     signature::{Signed, Signer},
+    waves::Ticket,
 };
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace};
 use kube::{Api, Client, Config};
@@ -50,6 +55,27 @@ pub(super) fn inspect(path: &Path) -> Result<Value> {
         json!({"trusted":false,"sourceUid":obj.source_uid,"profileRevision":profile.profile_revision,
         "profileDigest":compiler_core::digest(&profile)?}),
     )
+}
+
+/// The platform collector has no dependency on CI credentials, release
+/// payloads or writable delivery journals. This path never contacts a cluster.
+pub(super) fn attest_placement(args: &Collector) -> Result<Signed<Sample>> {
+    let platform: Platform = document(&args.platform, "platform")?;
+    let source = document(&args.snapshot, "signed cluster snapshot")?;
+    let ticket: Ticket = document(&args.ticket, "delivery ticket")?;
+    let sample: Sample = document(&args.sample, "placement sample")?;
+    let signer = Signer::from_pkcs8(&bytes(&args.signing_key, 4096)?)?;
+    let at = now()?;
+    platform.validate(at)?;
+    let binding = platform.binding(&args.target)?;
+    if binding.cluster_binding != args.cluster || ticket.subject.target != args.target {
+        return Err("wrong placement ticket or cluster".into());
+    }
+    let cluster = platform
+        .clusters
+        .get(&args.cluster)
+        .ok_or("unknown placement cluster")?;
+    Ok(sample.attest(&ticket, &args.cluster, cluster, &source, &signer, at)?)
 }
 
 pub(super) fn authenticated_config(policy: &Cluster, reader: &Reader) -> Result<Config> {

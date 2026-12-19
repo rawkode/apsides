@@ -7,7 +7,7 @@ use crate::{
     Error, Result, label,
     profile::{Cluster, Snapshot},
     require, sha256,
-    signature::Signed,
+    signature::{Signed, Signer},
     waves::Ticket,
 };
 use compiler_core::{CompiledPlan, digest};
@@ -182,16 +182,53 @@ impl Demand {
 }
 
 impl Sample {
-    fn assess(
-        &self,
-        demand: Demand,
-        snapshot: &Snapshot,
-        evidence_digest: String,
-    ) -> Result<Assessment> {
+    /// Authenticate collector measurements. Signing a negative observation
+    /// preserves the reason for a hold. It never authorizes an activation.
+    ///
+    /// # Errors
+    /// Rejects invalid measurements or mismatched publisher, cluster and ticket.
+    pub fn attest(
+        self,
+        ticket: &Ticket,
+        cluster_binding: &str,
+        cluster: &Cluster,
+        source: &Signed<Snapshot>,
+        signer: &Signer,
+        now: i64,
+    ) -> Result<Signed<Self>> {
+        require(
+            signer.public_key() == cluster.publisher_key,
+            "untrusted placement collector",
+        )?;
+        Snapshot::verified(source, cluster_binding, cluster, now)?;
+        self.validate(ticket, &source.payload, now)?;
+        signer.sign(PURPOSE, self)
+    }
+
+    fn validate(&self, ticket: &Ticket, snapshot: &Snapshot, now: i64) -> Result<()> {
+        require(
+            self.schema_version == 1
+                && self.nodes.len() <= MAX_NODES
+                && usize::try_from(snapshot.observation.nodes_total).ok() == Some(self.nodes.len())
+                && self.min_zones > 0
+                && self.min_zones <= 10_000
+                && self.ticket_digest == digest(ticket)?
+                && self.source_version == snapshot.resource_version
+                && self.observation_digest == digest(&snapshot.observation)?,
+            "placement evidence does not match ticket, plan or snapshot",
+        )?;
+        require(
+            self.observed_at >= ticket.issued_at
+                && self.observed_at >= snapshot.captured_at
+                && self.observed_at > 0
+                && self.observed_at <= now
+                && now < self.expires_at
+                && self.expires_at <= self.observed_at.saturating_add(MAX_AGE),
+            "expired or invalid placement evidence",
+        )?;
+        snapshot.validate_evidence(now)?;
         let mut ids = BTreeSet::new();
-        let mut zones = BTreeSet::new();
         let mut ready = 0_u32;
-        let mut slots = 0_u64;
         for node in &self.nodes {
             require(
                 sha256(&node.id) && ids.insert(&node.id) && label(&node.zone),
@@ -199,19 +236,31 @@ impl Sample {
             )?;
             if node.ready_schedulable {
                 ready += 1;
-                if !node.blocking_taint && node.eligible {
-                    let fit = node.resources.slots(demand.requests);
-                    if fit > 0 {
-                        slots += u64::from(fit);
-                        zones.insert(&node.zone);
-                    }
-                }
             }
         }
         require(
             ready == snapshot.observation.nodes_ready_schedulable,
             "placement readiness differs from cluster sample",
-        )?;
+        )
+    }
+
+    fn assess(
+        &self,
+        demand: Demand,
+        snapshot: &Snapshot,
+        evidence_digest: String,
+    ) -> Result<Assessment> {
+        let mut zones = BTreeSet::new();
+        let mut slots = 0_u64;
+        for node in &self.nodes {
+            if node.ready_schedulable && !node.blocking_taint && node.eligible {
+                let fit = node.resources.slots(demand.requests);
+                if fit > 0 {
+                    slots += u64::from(fit);
+                    zones.insert(&node.zone);
+                }
+            }
+        }
         // Reserve a full replacement plus maxSurge without credit for reclaiming
         // the old rollout. This intentionally overestimates incremental demand.
         let surge = demand.replicas.div_ceil(4);
@@ -265,28 +314,10 @@ impl Sample {
         let snapshot = &source.payload;
         let sample = signed.verify(PURPOSE, &cluster.publisher_key)?;
         require(
-            sample.schema_version == 1
-                && sample.nodes.len() <= MAX_NODES
-                && usize::try_from(snapshot.observation.nodes_total).ok()
-                    == Some(sample.nodes.len())
-                && sample.min_zones > 0
-                && sample.min_zones <= 10_000
-                && sample.ticket_digest == digest(ticket)?
-                && ticket.subject.release.ir_digest == plan.ir_digest
-                && sample.source_version == snapshot.resource_version
-                && sample.observation_digest == digest(&snapshot.observation)?,
-            "placement evidence does not match ticket, plan or snapshot",
+            ticket.subject.release.ir_digest == plan.ir_digest,
+            "placement ticket and release differ",
         )?;
-        require(
-            sample.observed_at >= ticket.issued_at
-                && sample.observed_at >= snapshot.captured_at
-                && sample.observed_at > 0
-                && sample.observed_at <= now
-                && now < sample.expires_at
-                && sample.expires_at <= sample.observed_at.saturating_add(MAX_AGE),
-            "expired or invalid placement evidence",
-        )?;
-        snapshot.validate_evidence(now)?;
+        sample.validate(ticket, snapshot, now)?;
         let mut deployments = plan.ir.resources.iter().filter(|r| r.kind == "Deployment");
         let resource = deployments
             .next()

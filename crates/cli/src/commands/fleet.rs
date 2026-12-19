@@ -73,6 +73,7 @@ pub fn command(action: &Action) -> Result<()> {
         Action::Admission { config } => {
             tokio::runtime::Runtime::new()?.block_on(admission::run(config))
         }
+        Action::AttestPlacement(args) => report::emit(&discovery::attest_placement(args)?),
         Action::Preflight { context } => activation::preflight(context),
         Action::Deploy {
             context,
