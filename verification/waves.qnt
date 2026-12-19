@@ -3,7 +3,7 @@
 module waves {
   pure val targets = Set(1, 2, 3, 4, 5)
   pure val graph = Map(1 -> Set(), 2 -> Set(1), 3 -> Set(1), 4 -> Set(2, 3), 5 -> Set(4))
-  type Slot = { active: int, pending: int, observed: int, config: bool, fresh: bool }
+  type Slot = { active: int, pending: int, observed: int, config: bool, service: bool, fresh: bool }
   type Witness = {
     target: int, request: int, selected: int, approval: int,
     evidence: int, approvedEvidence: int, unexpired: bool,
@@ -20,7 +20,7 @@ module waves {
   action checkpoint(n) = s' = {
     slots: targets.mapBy(t => {
       val c = if (t <= n) 1 else 0
-      { active: c, pending: 0, observed: c, config: c != 0, fresh: c != 0 }
+      { active: c, pending: 0, observed: c, config: c != 0, service: c != 0, fresh: c != 0 }
     }),
     candidate: 1, approval: 0, up: true,
     evidence: if (n == 4) 1 else 0, approvedEvidence: 0, unexpired: false,
@@ -37,7 +37,7 @@ module waves {
   def slot(t) = s.slots.get(t)
   def healthy(t, c) = {
     val x = slot(t)
-    x.active == c and x.observed == c and x.config and x.fresh
+    x.active == c and x.observed == c and x.config and x.service and x.fresh
   }
   def prerequisites(t, c) = graph.get(t).forall(p => healthy(p, c))
   def ready(t, c) = all {
@@ -50,7 +50,7 @@ module waves {
   action transition(t, c, completing, bypassGate) = {
     val x = slot(t)
     val revised = if (completing)
-      { active: c, pending: 0, observed: 0, config: false, fresh: false }
+      { active: c, pending: 0, observed: 0, config: false, service: false, fresh: false }
     else { ...x, pending: c }
     all {
       x.active != c, x.pending == (if (completing) c else 0),
@@ -77,14 +77,15 @@ module waves {
 
   // A valid report may concern an old deployment. An incorrect target digest
   // or an expired report is retained for diagnostics and cannot open an edge.
-  action observe(t, c, matches) = all {
+  action observe(t, c, matches, sameService) = all {
     slot(t).active != 0,
     s' = { ...s, evidence: if (t == 4) s.evidence + 1 else s.evidence,
            slots: s.slots.set(t,
-      { ...slot(t), observed: c, fresh: true, config: matches }) }
+      { ...slot(t), observed: c, fresh: true, config: matches, service: sameService }) }
   }
-  action health(t, c) = observe(t, c, true)
-  action wrongConfig(t, c) = observe(t, c, false)
+  action health(t, c) = observe(t, c, true, true)
+  action wrongConfig(t, c) = observe(t, c, false, true)
+  action replacedService(t, c) = observe(t, c, true, false)
   action expire(t) = s' = { ...s, slots: s.slots.set(t, { ...slot(t), fresh: false }) }
   action supersede = all {
     s.up, s.candidate == 1,
@@ -102,7 +103,7 @@ module waves {
     nondet t = targets.oneOf()
     nondet c = Set(1, 2).oneOf()
     any {
-      start(t, c), finish(t, c), approve(c), health(t, c), wrongConfig(t, c),
+      start(t, c), finish(t, c), approve(c), health(t, c), wrongConfig(t, c), replacedService(t, c),
       expire(t), expireApproval, supersede, abandon(t), crash, recover
     }
   }
@@ -127,12 +128,20 @@ module waves {
     approve(1), health(4, 1),
     all { s.approval == 1, s.unexpired, healthy(4, 1), transition(5, 1, false, true) }
   }
+  // Admit only when the EU Service UID is the sole missing prerequisite.
+  action mutantService = any {
+    replacedService(2, 1),
+    all { healthy(3, 1), slot(2).observed == 1, slot(2).config, slot(2).fresh,
+          not(slot(2).service), transition(4, 1, false, true) }
+  }
   action mutantExpiry = any {
     approve(1), start(5, 1), expireApproval,
     all { s.approval == 1, s.approvedEvidence == s.evidence, healthy(4, 1),
           transition(5, 1, true, true) }
   }
 
+  run replacedServiceTest = checkpoint(3).then(replacedService(2, 1))
+    .then(transition(4, 1, false, true)).expect(not(ordered))
   run replacedApprovalTest = checkpoint(4).then(approve(1)).then(health(4, 1))
     .then(transition(5, 1, false, true)).expect(ordered and not(exactApproval))
   run expiredAtCommitTest = checkpoint(4).then(approve(1)).then(start(5, 1)).then(expireApproval)

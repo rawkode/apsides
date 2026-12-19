@@ -148,6 +148,9 @@ pub struct Receipt {
     pub generation: String,
     pub artifact_digest: String,
     pub registry_revision: String,
+    /// UID read from the applied workload inventory by the independent observer.
+    /// A DNS name and a TLS certificate alone do not identify the Service.
+    pub service_uid: String,
     pub evidence_digest: String,
 }
 

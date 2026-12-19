@@ -287,6 +287,7 @@ impl Lab {
                     generation: ticket.subject.release.generation.clone(),
                     artifact_digest: ticket.subject.release.release_digest.clone(),
                     registry_revision: "rv-1".into(),
+                    service_uid: format!("service-{}", ticket.subject.target),
                     evidence_digest: digest(&ticket)?,
                     ticket,
                 };
@@ -296,6 +297,19 @@ impl Lab {
             }
             ["health" | "wrongConfig", t, c] => {
                 self.health(target(t)?, c.parse()?, args[0] == "health", true)
+            }
+            ["replacedService", t, c] => {
+                let mut health = self.state.progress[target(t)?]
+                    .health
+                    .clone()
+                    .ok_or("missing prior health")?;
+                assert_eq!(health.subject.revision, c.parse::<u64>()?);
+                self.sequence += 1;
+                health.sequence = self.sequence;
+                "replacement-service".clone_into(&mut health.service_uid);
+                self.send(Command::Observe {
+                    health: Box::new(self.probe.sign(HEALTH, health)?),
+                })
             }
             ["expire", t] => self.health(target(t)?, self.review.revision, true, false),
             ["expireApproval"] => self.expire_approval(),
@@ -349,7 +363,7 @@ impl Lab {
 fn replay_quint_waves_against_the_persistent_journal() -> Test {
     let traces: BTreeMap<String, Vec<String>> =
         serde_json::from_str(include_str!("../../../verification/traces/waves.json"))?;
-    assert_eq!(traces.len(), 6);
+    assert_eq!(traces.len(), 7);
     for (name, trace) in traces {
         let mut lab = Lab::new()?;
         for op in trace {
@@ -611,6 +625,42 @@ fn negative_host_or_profile_displaces_green_for_both_ci_and_promotion() -> Test 
 }
 
 #[test]
+fn same_name_service_replacement_displaces_staging_health() -> Test {
+    let mut lab = Lab::new()?;
+    for id in [1, 2, 3] {
+        for action in ["start", "finish", "health"] {
+            lab.step(&format!("{action} {id} 1"))?;
+        }
+    }
+    let current = lab.state.progress["stg-eu"]
+        .health
+        .clone()
+        .ok_or("staging health missing")?;
+    let mut replaced = current.clone();
+    replaced.sequence += 1;
+    "replacement-service".clone_into(&mut replaced.service_uid);
+    lab.send(Command::Observe {
+        health: Box::new(lab.probe.sign(HEALTH, replaced)?),
+    })?;
+    assert!(lab.step("start 4 1").is_err());
+    let status = lab
+        .journal
+        .as_mut()
+        .ok_or("offline")?
+        .execute_live(Command::Status)?;
+    assert!(status.verified.iter().any(|s| s == "stg-us"));
+    assert!(!status.verified.iter().any(|s| s == "stg-eu"));
+    assert!(
+        lab.send(Command::Observe {
+            health: Box::new(lab.probe.sign(HEALTH, current)?),
+        })
+        .is_err()
+    );
+    assert!(lab.step("start 4 1").is_err());
+    Ok(())
+}
+
+#[test]
 fn lost_external_success_needs_two_attestations_and_new_review() -> Test {
     let mut lab = Lab::new()?;
     lab.step("start 1 1")?;
@@ -624,6 +674,7 @@ fn lost_external_success_needs_two_attestations_and_new_review() -> Test {
         generation: generation.clone(),
         artifact_digest: old.subject.release.release_digest.clone(),
         registry_revision: "rv-4".into(),
+        service_uid: "service-qa".into(),
         evidence_digest: digest(&"observed")?,
     };
     let mut drain = Drain {

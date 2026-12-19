@@ -225,14 +225,18 @@ class Fixture:
                      "nextSequence": release["sequence"] + 1,
                      "registryRevision": str(int(observed.get("registryRevision", "0")) + 1)})
 
+    def service_identity(self, target):
+        return "service-" + target
+
     def readback(self, reservation):
         ticket = reservation["ticket"]
         target = ticket["subject"]["target"]
         observed = load(self._effect(target))
-        evidence = self.evidence({"registry": observed, "target": target, "ticket": ticket})
+        service = self.service_identity(target)
+        evidence = self.evidence({"registry": observed, "target": target, "ticket": ticket, "serviceUid": service})
         fields = {k: observed[k] for k in ("generation", "artifactDigest", "registryRevision")}
         return self.waves.sign("observer", "activation-receipt", {
-            "ticket": ticket, "observedAt": now(), "evidenceDigest": evidence, **fields})
+            "ticket": ticket, "observedAt": now(), "evidenceDigest": evidence, "serviceUid": service, **fields})
 
     def drained(self, reservation):
         ticket = reservation["ticket"]

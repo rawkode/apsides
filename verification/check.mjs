@@ -81,7 +81,7 @@ function verify(cwd, name, checker) {
   assert(valid.includes('The outcome is: NoError') &&
     valid.includes('Checker reports no error up to computation length ' + depth))
   const faults = [['mutantStep', faultDepth]]
-  if (name === 'waves') faults.push(['mutantRefresh', 3], ['mutantExpiry', 4])
+  if (name === 'waves') faults.push(['mutantRefresh', 3], ['mutantExpiry', 4], ['mutantService', 2])
   for (const [mutation, limit] of faults) {
     const broken = check(mutation, limit, 12)
     assert.match(broken, /state invariant [0-9]+ violated/)

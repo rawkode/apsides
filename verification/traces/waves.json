@@ -1,4 +1,9 @@
 {
+  "replacedServiceAfterIntent": [
+    "start 1 1", "finish 1 1", "health 1 1", "start 2 1", "finish 2 1", "health 2 1",
+    "start 3 1", "finish 3 1", "health 3 1", "start 4 1", "replacedService 2 1",
+    "crash", "recover", "!finish 4 1", "health 2 1", "finish 4 1"
+  ],
   "replacedBeforeIntent": [
     "start 1 1", "finish 1 1", "health 1 1", "start 2 1", "finish 2 1", "health 2 1",
     "start 3 1", "finish 3 1", "health 3 1", "start 4 1", "finish 4 1", "health 4 1",

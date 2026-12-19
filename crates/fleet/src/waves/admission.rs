@@ -112,6 +112,7 @@ impl Book {
                 && h.expires_at > now
                 && h.tls_valid_until > now
                 && h.hostname == current.route.hostname
+                && h.service_uid == active.service_uid
                 && h.observed_generation == active.generation
                 && h.observed_candidate == current.candidate_digest
                 && h.observed_input == current.input_digest
@@ -270,6 +271,7 @@ impl Book {
                 && receipt.generation == receipt.ticket.subject.release.generation
                 && receipt.artifact_digest == receipt.ticket.subject.release.release_digest
                 && sha256(&receipt.evidence_digest)
+                && super::uid(&receipt.service_uid)
                 && !receipt.registry_revision.is_empty()
                 && receipt.registry_revision.len() <= 256,
             "completion differs from reserved transition",
@@ -331,6 +333,7 @@ impl Book {
                 && drain.observed_next_sequence > ticket.subject.release.sequence
                 && seen.generation == ticket.subject.release.generation
                 && seen.artifact_digest == ticket.subject.release.release_digest
+                && super::uid(&seen.service_uid)
                 && !seen.registry_revision.is_empty()
                 && seen.registry_revision.len() <= 256
                 && seen.observed_at >= ticket.issued_at

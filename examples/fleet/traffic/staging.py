@@ -195,6 +195,13 @@ class Staging(Fixture):
         require(proof["profileDigest"] == self.plan["targets"][target]["input"]["profile"]["profileDigest"],
                 "canonical profile changed")
 
+    def service_identity(self, target):
+        if target not in self.servers:
+            return super().service_identity(target)
+        live = self.live(target, "Service")
+        require(live == self.stored[target]["Service"], "committed Service changed")
+        return live["metadata"]["uid"]
+
     def observe(self, reservation):
         subject = reservation["ticket"]["subject"]
         target = subject["target"]
