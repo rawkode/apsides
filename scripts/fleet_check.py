@@ -99,6 +99,11 @@ def api(work):
             or boot["issuedOvergrant"] != "denied" or boot["executor"] != "bound"
             or boot["protectedWrites"] != 0):
         raise RuntimeError("missing bootstrap permission checks")
+    if boot["placement"] != {
+            "fit": True, "sameIR": True, "sameNodeCount": True, "fragmented": "held",
+            "taintsAndQueue": "held", "quota": "held", "topology": "held",
+            "exchangeOnHold": 0, "scheduler": "unmeasured"}:
+        raise RuntimeError("missing placement preflight checks")
     run(PY, "examples/fleet/lab/admission.py")
     run(PY, "-m", "unittest", "discover", "-s", "examples/fleet/previews", "-v")
     reactive = reactive_test(work / "reactive-api.json", "locked_bundles_reach_the_kubernetes_api")

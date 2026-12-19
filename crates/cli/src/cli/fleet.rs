@@ -10,11 +10,20 @@ pub enum Action {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Assess signed scheduling evidence for a pending activation, without exchange.
+    Preflight {
+        /// The protected activation descriptor used for deployment.
+        #[arg(long)]
+        context: PathBuf,
+    },
     /// Verify and execute a scoped, independently witnessed activation.
     Deploy {
         /// Protected descriptor naming all evidence, identity and trust roots.
         #[arg(long)]
         context: PathBuf,
+        /// Pin the exact signed sample from a separate preflight invocation.
+        #[arg(long)]
+        placement_digest: Option<String>,
     },
     /// Use one protected durable occurrence lane. Commands carry signed receipts.
     Inbox(Lane),

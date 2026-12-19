@@ -69,7 +69,7 @@ def context(drill, ticket, permit, name):
              "platform": drill.platform, "snapshots": folder / "snapshots",
              "fenceDatabase": fence.database, "fencePolicy": fence.policy,
              "waveDatabase": drill.waves.database, "wavePolicy": drill.waves.policy,
-             "providerCa": stop, "idTokenFile": stop, "clusterCa": stop, "release": stop}
+             "providerCa": stop, "idTokenFile": stop, "clusterCa": stop, "release": stop, "placement": stop}
     write(path, {"activationPermit": permit, **{k: str(v) for k, v in files.items()}})
     return path
 

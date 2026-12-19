@@ -199,7 +199,7 @@ async fn authorized() -> Result<()> {
     let invocation = lab.context(&wrong_attempt)?;
     wrong_inputs(&invocation)?;
     let ticket = Reservation::load(invocation)?;
-    refused(Authority::authenticate(ticket).await, "OIDC executor")?;
+    refused(Authority::authenticate(ticket, None).await, "OIDC executor")?;
     assert_eq!(wrong_attempt.calls.load(Ordering::SeqCst), 0);
 
     let provider = Provider::deployment(lab.credential.clone(), "1").await?;
@@ -208,12 +208,19 @@ async fn authorized() -> Result<()> {
     let path = reservation.descriptor.release.join("sbom.json");
     let original = fs::read(&path)?;
     fs::write(&path, b"{}")?;
-    let altered = Authority::authenticate(reservation.clone()).await;
+    let altered = Authority::authenticate(reservation.clone(), None).await;
     fs::write(&path, original)?;
     refused(altered, "payload digest mismatch")?;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
 
-    let authorized = Authority::authenticate(reservation).await?;
+    refused(
+        Authority::authenticate(reservation.clone(), Some("superseded")).await,
+        "placement differs from preflight",
+    )?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    let report: fleet::signature::Signed<fleet::placement::Sample> =
+        document(&reservation.descriptor.placement, "placement evidence")?;
+    let authorized = Authority::authenticate(reservation, Some(&digest(&report)?)).await?;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     assert_eq!(authorized.actor.environment, "qa");
     assert_eq!(authorized.actor.run_attempt, "1");
@@ -221,7 +228,58 @@ async fn authorized() -> Result<()> {
     registry_checks(&authorized, &lab.predecessor)?;
     let issued = authorized.issue_deployment().await?;
     assert_eq!(issued.identity().service_account_name, "qa-issued");
-    authorized.check_deployment_access(issued.platform()).await
+    authorized
+        .check_deployment_access(issued.platform())
+        .await?;
+    // An otherwise valid preflight cannot survive a change in protected policy.
+    let paths = &authorized.reservation.descriptor;
+    for (file, field, error) in [
+        (
+            &paths.identity_policy,
+            "actor",
+            "deployment identity changed",
+        ),
+        (
+            &paths.wave_policy,
+            "fleetId",
+            "deployment authority inputs changed",
+        ),
+        (
+            &paths.fence_policy,
+            "clusterBinding",
+            "deployment authority inputs changed",
+        ),
+    ] {
+        let saved = fs::read(file)?;
+        let mut data: Value = serde_json::from_slice(&saved)?;
+        data[field] = json!("revoked");
+        fs::write(file, canonical_bytes(&data)?)?;
+        let changed = authorized.recheck().await;
+        fs::write(file, saved)?;
+        refused(changed, error)?;
+    }
+    let file = &authorized.reservation.descriptor.placement;
+    let saved = fs::read(file)?;
+    let mut report: Value = serde_json::from_slice(&saved)?;
+    report["payload"]["minZones"] = json!(2);
+    fs::write(file, canonical_bytes(&report)?)?;
+    let changed = authorized.recheck().await;
+    fs::write(file, saved)?;
+    refused(changed, "placement evidence expired or changed")
+}
+
+#[tokio::test]
+#[ignore = "requires fragmented headroom in examples/fleet/drill/activation.py"]
+async fn insufficient_capacity() -> Result<()> {
+    let lab = Lab::read()?;
+    let provider = Provider::deployment("unused".into(), "1").await?;
+    let reservation = Reservation::load(lab.context(&provider)?)?;
+    refused(
+        Authority::authenticate(reservation, None).await,
+        "placement preflight held activation",
+    )?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    Ok(())
 }
 
 #[tokio::test]
@@ -230,7 +288,7 @@ async fn issued_overgrant() -> Result<()> {
     let lab = Lab::read()?;
     let provider = Provider::deployment(lab.credential.clone(), "1").await?;
     let reservation = Reservation::load(lab.context(&provider)?)?;
-    let authority = Authority::authenticate(reservation).await?;
+    let authority = Authority::authenticate(reservation, None).await?;
     refused(
         authority.issue_deployment().await,
         "unexpected additive fleet permission",
@@ -246,7 +304,7 @@ async fn overgrant() -> Result<()> {
     let provider = Provider::deployment(lab.credential.clone(), "1").await?;
     let reservation = Reservation::load(lab.context(&provider)?)?;
     refused(
-        Authority::authenticate(reservation).await,
+        Authority::authenticate(reservation, None).await,
         "unexpected additive fleet permission",
     )?;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
@@ -260,7 +318,7 @@ async fn changed_source() -> Result<()> {
     let provider = Provider::deployment(lab.credential.clone(), "1").await?;
     let reservation = Reservation::load(lab.context(&provider)?)?;
     refused(
-        Authority::authenticate(reservation).await,
+        Authority::authenticate(reservation, None).await,
         "lags the canonical observation",
     )?;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
@@ -276,7 +334,10 @@ async fn frozen() -> Result<()> {
     refused(Reservation::load(context.clone()), "profile frozen")?;
     // Model a job that finished reading the signed wave before the freeze.
     let reservation = Reservation::read_wave(context)?;
-    refused(Authority::authenticate(reservation).await, "profile frozen")?;
+    refused(
+        Authority::authenticate(reservation, None).await,
+        "profile frozen",
+    )?;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
     Ok(())
 }

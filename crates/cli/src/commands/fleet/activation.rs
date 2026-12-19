@@ -11,7 +11,9 @@ use fleet::{
     catalog::{Binding, Platform, Resolved, Stage},
     fence::{Fence, Kind, Policy as BarrierPolicy},
     identity::{Actor, Policy as Identity},
+    placement::{Assessment, Sample},
     profile::Cluster,
+    signature::Signed,
     waves::{Journal, Policy, Review, Ticket},
 };
 use kube::{Client, Config};
@@ -38,6 +40,7 @@ struct Invocation {
     fence_policy: PathBuf,
     fence_database: PathBuf,
     activation_permit: String,
+    placement: PathBuf,
     identity_policy: PathBuf,
     provider_ca: PathBuf,
     id_token_file: PathBuf,
@@ -63,6 +66,8 @@ pub(crate) struct Authority {
     actor: Actor,
     expires_at: u64,
     deadline: Instant,
+    placement: Assessment,
+    identity_digest: String,
 }
 
 const fn environment(stage: Stage) -> &'static str {
@@ -111,7 +116,32 @@ impl Reservation {
         })
     }
 
-    fn check_authority(&self) -> Result<()> {
+    fn check_policies(&self) -> Result<()> {
+        let paths = &self.descriptor;
+        let waves: Policy = document(&paths.wave_policy, "delivery policy")?;
+        let fence: BarrierPolicy = document(&paths.fence_policy, "profile barrier policy")?;
+        let platform: Platform = document(&paths.platform, "platform")?;
+        if digest(&waves)? != digest(&self.wave_policy)?
+            || digest(&fence)? != digest(&self.fence_policy)?
+            || digest(&platform)? != self.reviewed.resolution.platform_digest
+        {
+            return Err("deployment authority inputs changed".into());
+        }
+        platform.validate(now()?)?;
+        Ok(())
+    }
+
+    fn check_identity(&self, expected: &str) -> Result<()> {
+        let live: Identity =
+            document(&self.descriptor.identity_policy, "workload identity policy")?;
+        if digest(&live)? != expected {
+            return Err("deployment identity changed".into());
+        }
+        Ok(())
+    }
+
+    fn check_authority(&self) -> Result<i64> {
+        self.check_policies()?;
         let current = Journal::open(&self.descriptor.wave_database, self.wave_policy.clone())?
             .authorize_live(&self.ticket)?;
         if current.review != self.reviewed {
@@ -123,7 +153,7 @@ impl Reservation {
         if time >= fence_until {
             return Err("writer permit expired".into());
         }
-        Ok(())
+        Ok(current.expires_at.min(fence_until))
     }
 
     fn selected(&self) -> Result<&Resolved> {
@@ -154,6 +184,26 @@ impl Reservation {
                     Kind::Activation,
                 )?,
         )
+    }
+
+    fn assess(&self, plan: &CompiledPlan, cluster: &Cluster) -> Result<Assessment> {
+        let name = &self.binding()?.cluster_binding;
+        let snapshot = self.descriptor.snapshots.join(format!("{name}.json"));
+        let sample: Signed<Sample> = document(&self.descriptor.placement, "placement evidence")?;
+        Ok(Sample::verify(
+            &sample,
+            &self.ticket,
+            plan,
+            cluster,
+            &document(&snapshot, "signed cluster snapshot")?,
+            now()?,
+        )?)
+    }
+
+    fn check_placement(&self, expected: &Assessment) -> Result<()> {
+        let current = document(&self.descriptor.placement, "placement evidence")?;
+        expected.check_current(&current, now()?)?;
+        Ok(())
     }
 
     fn check_plan(&self, plan: &CompiledPlan) -> Result<()> {
@@ -220,8 +270,30 @@ fn deployment_deadline(grant: u64, permit: i64, review: i64) -> Result<Instant> 
         .ok_or_else(|| "invalid activation deadline".into())
 }
 
+/// Inspect only the protected files. No Kubernetes token or provider request
+/// is needed to explain a placement hold. Deployment repeats this assessment.
+pub(super) fn preflight(path: &Path) -> Result<()> {
+    let reservation = Reservation::load(document(path, "trusted activation descriptor")?)?;
+    let platform: Platform = document(&reservation.descriptor.platform, "platform")?;
+    platform.validate(now()?)?;
+    if digest(&platform)? != reservation.reviewed.resolution.platform_digest {
+        return Err("deployment authority inputs changed".into());
+    }
+    let cluster = platform
+        .clusters
+        .get(&reservation.binding()?.cluster_binding)
+        .ok_or("missing cluster")?;
+    let (_, plan, _) = release::read_release(&reservation.descriptor.release)?;
+    reservation.check_plan(&plan)?;
+    let assessment = reservation.assess(&plan, cluster)?;
+    reservation.check_authority()?;
+    reservation.check_placement(&assessment)?;
+    crate::report::emit(&assessment)?;
+    Ok(assessment.allow()?)
+}
+
 impl Authority {
-    async fn authenticate(reservation: Reservation) -> Result<Self> {
+    async fn authenticate(reservation: Reservation, pin: Option<&str>) -> Result<Self> {
         let paths = &reservation.descriptor;
         let platform: Platform = document(&paths.platform, "platform")?;
         platform.validate(now()?)?;
@@ -229,12 +301,33 @@ impl Authority {
         let cluster = reservation.exchange_scope(&policy, &platform)?;
         let (_, plan, _) = release::read_release(&paths.release)?;
         reservation.check_plan(&plan)?;
+        let identity_digest = digest(&policy)?;
+        let placement = reservation.assess(&plan, &cluster)?;
+        placement.allow()?;
+        if pin.is_some_and(|digest| digest != placement.evidence_digest()) {
+            return Err("placement differs from preflight".into());
+        }
+        reservation.check_placement(&placement)?;
+        let placement_end = placement.valid_until();
+        let placement_deadline = deployment_deadline(
+            u64::try_from(placement_end)?,
+            reservation.check_authority()?,
+            reservation.reviewed.expires_at,
+        )?;
         let grant = exchange::grant(
             &policy,
             &paths.provider_ca,
             &paths.id_token_file,
             &reservation.ticket.executor,
-            || reservation.check_authority(),
+            || {
+                reservation.check_identity(&identity_digest)?;
+                reservation.check_authority()?;
+                reservation.check_placement(&placement)?;
+                if Instant::now() >= placement_deadline {
+                    return Err("expired placement deadline".into());
+                }
+                Ok(())
+            },
         )
         .await?;
         let config = discovery::config_for(&cluster, &paths.cluster_ca, grant.bearer())?;
@@ -247,7 +340,9 @@ impl Authority {
         )?;
         let result = Self {
             reservation,
-            deadline,
+            deadline: deadline.min(placement_deadline),
+            placement,
+            identity_digest,
             cluster,
             config,
             bootstrap,
@@ -402,9 +497,12 @@ impl Authority {
         let source = discovery::observe(&self.bootstrap, &self.cluster).await?;
         let input = discovery::read(&source, &self.cluster.kube_system_uid)?;
         let verified = discovery::verify_projection(&projected, b)?;
+        self.reservation.check_identity(&self.identity_digest)?;
         self.reservation.check_authority()?;
         let time = now()?;
         verified.check_source(&input, time)?;
+        self.reservation.check_placement(&self.placement)?;
+        self.placement.require_fit(&verified.snapshot, now()?)?;
         if u64::try_from(time)? >= self.expires_at {
             return Err("deployment grant expired".into());
         }
@@ -412,10 +510,10 @@ impl Authority {
     }
 }
 
-pub(super) async fn run(path: &Path) -> Result<Value> {
+pub(super) async fn run(path: &Path, pin: Option<&str>) -> Result<Value> {
     platform::install_rustls_ring_provider()?;
     let reservation = Reservation::load(document(path, "trusted activation descriptor")?)?;
-    let authority = Authority::authenticate(reservation).await?;
+    let authority = Authority::authenticate(reservation, pin).await?;
     let ticket = &authority.reservation.ticket;
     let args = Deploy {
         artifact: Some(authority.reservation.descriptor.release.clone()),
@@ -433,7 +531,7 @@ pub(super) async fn run(path: &Path) -> Result<Value> {
     .map_err(|_| "activation expired. Preserve the pending ticket until independent read-back")??;
     Ok(
         json!({"schemaVersion":"apsides.dev/fleet-attempt/v1","ticket":ticket,
-        "actor":authority.actor,"outcome":outcome,"requiresIndependentReceipt":true}),
+        "actor":authority.actor,"placement":authority.placement,"outcome":outcome,"requiresIndependentReceipt":true}),
     )
 }
 

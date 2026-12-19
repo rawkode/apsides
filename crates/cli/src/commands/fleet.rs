@@ -73,9 +73,14 @@ pub fn command(action: &Action) -> Result<()> {
         Action::Admission { config } => {
             tokio::runtime::Runtime::new()?.block_on(admission::run(config))
         }
-        Action::Deploy { context } => {
-            report::emit(&tokio::runtime::Runtime::new()?.block_on(activation::run(context))?)
-        }
+        Action::Preflight { context } => activation::preflight(context),
+        Action::Deploy {
+            context,
+            placement_digest,
+        } => report::emit(
+            &tokio::runtime::Runtime::new()?
+                .block_on(activation::run(context, placement_digest.as_deref()))?,
+        ),
         Action::Inbox(lane) => journal::inbox(lane),
         Action::Waves(lane) => journal::waves(lane),
         Action::Fence(lane) => journal::fence(lane),
