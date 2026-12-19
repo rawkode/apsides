@@ -218,6 +218,21 @@ def check_traffic(summary):
             or summary["completePromotion"] != "eligible"
             or {k: v["replicasVerified"] for k, v in summary["staging"].items()} != {"stg-eu": 2, "stg-us": 3}):
         raise RuntimeError("incomplete traffic evidence")
+    rotation = summary["retarget"]
+    old = summary["staging"]
+    new = rotation["newEvidence"]
+    before, after = old["stg-eu"], new["stg-eu"]
+    if (rotation["changed"] != ["stg-eu"] or rotation["retained"] != ["qa", "stg-us"]
+            or rotation["candidate"] != "unchanged" or rotation["euHost"] != "shop.next.eu.staging.example.com"
+            or rotation["euGeneration"] != 2 or rotation["usGeneration"] != 2
+            or rotation["usObjects"] != "unchanged" or rotation["preprodBeforeReadback"] != "held"
+            or rotation["preprod"] != "eligible"
+            or new["stg-us"] != old["stg-us"] or new["stg-us"]["deploymentGeneration"] != 2
+            or before["deploymentGeneration"] != 1 or after["deploymentGeneration"] != 2
+            or after["hostname"] != rotation["euHost"] or after["replicasVerified"] != 2
+            or any(before[k] != after[k] for k in ("serviceUid", "deploymentUid", "candidateDigest"))
+            or any(before[k] == after[k] for k in ("inputDigest", "irDigest", "hostname", "certificateSha256"))):
+        raise RuntimeError("incomplete staging revalidation")
 
 
 def partners(work):

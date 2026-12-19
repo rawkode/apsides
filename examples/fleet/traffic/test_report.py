@@ -58,13 +58,28 @@ class ReportTest(unittest.TestCase):
                 check_routing(changed)
 
     def test_require_each_check(self):
+        eu = {"hostname": "shop.eu.staging.example.com", "replicasVerified": 2, "deploymentGeneration": 1,
+              "deploymentUid": "eu", "serviceUid": "svc-eu", "candidateDigest": "c", "inputDigest": "i1",
+              "irDigest": "ir1", "certificateSha256": "c1"}
+        us = {"replicasVerified": 3, "deploymentGeneration": 2}
+        host = "shop.next.eu.staging.example.com"
+        rotated = {**eu, "hostname": host, "deploymentGeneration": 2, "inputDigest": "i2",
+                   "irDigest": "ir2", "certificateSha256": "c2"}
         report = {
             "audit": {"anchored": True, "replayed": True}, "productionTouched": False,
             "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",
             "editedIR": "rejected", "sameInput": "unchanged", "equivalentEdit": "unchanged",
-            "restart": "unchanged", "staging": {"stg-eu": {"replicasVerified": 2},
-                                                "stg-us": {"replicasVerified": 3}}}
+            "restart": "unchanged", "staging": {"stg-eu": eu, "stg-us": us},
+            "retarget": {"changed": ["stg-eu"], "retained": ["qa", "stg-us"], "candidate": "unchanged",
+                         "euHost": host, "euGeneration": 2, "usGeneration": 2, "usObjects": "unchanged",
+                         "preprodBeforeReadback": "held", "preprod": "eligible",
+                         "newEvidence": {"stg-eu": rotated, "stg-us": dict(us)}}}
         check_traffic(report)
+        for key in rotated:
+            changed = deepcopy(report)
+            changed["retarget"]["newEvidence"]["stg-eu"][key] = eu[key] if rotated[key] != eu[key] else "wrong"
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                check_traffic(changed)
         for key in report:
             with self.subTest(key=key):
                 partial = deepcopy(report)
