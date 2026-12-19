@@ -228,11 +228,11 @@ impl Reservation {
         {
             return Err("release manifest or source differs from approval".into());
         }
-        self.check_plan(&plan)?;
+        self.check_plan(&plan, &manifest.source.inputs_digest)?;
         Ok(plan)
     }
 
-    fn check_plan(&self, plan: &CompiledPlan) -> Result<()> {
+    fn check_plan(&self, plan: &CompiledPlan, signed_inputs: &str) -> Result<()> {
         let expected = &self.ticket.subject.release;
         self.selected()?.check(plan)?;
         let app = self
@@ -241,7 +241,12 @@ impl Reservation {
             .sources
             .get("application")
             .ok_or("missing source")?;
-        compile::check_provenance(plan, &app.lock_digest)?;
+        compile::check_provenance(
+            plan,
+            &app.lock_digest,
+            &self.descriptor.release,
+            Some(signed_inputs),
+        )?;
         if plan.ir_digest != expected.ir_digest
             || digest(&derive_surface(plan))? != expected.surface_digest
         {
@@ -459,7 +464,10 @@ impl Authority {
         {
             return Err("signed release or trust policy differs from approval".into());
         }
-        self.reservation.check_plan(verified.compiled())
+        self.reservation.check_plan(
+            verified.compiled(),
+            &verified.manifest().source.inputs_digest,
+        )
     }
 
     pub(crate) fn registry(

@@ -120,7 +120,12 @@ fn assemble(folder: &Path, name: &str, signer: &Authority, actor: &Workload) -> 
     binary[18] = 183;
     fs::write(root.join("apsides-controller"), binary)?;
     let base = tar(&[])?;
-    let (inputs, compiler) = closure::inputs(vec![], &runtime(&base)?)?;
+    let (mut inputs, compiler) = closure::inputs(vec![], &runtime(&base)?)?;
+    let build: Value =
+        serde_json::from_slice(&fs::read(artifact.join("source/build-inputs.json"))?)?;
+    for field in ["schemaVersion", "entry", "virtualRoot", "inputs", "lock"] {
+        inputs[field] = build[field].clone();
+    }
     fs::write(root.join("build-inputs.json"), canonical_bytes(&inputs)?)?;
     let image_digest = image(&root, &base, &binary, &plan.ir_digest)?;
     let mut files = BTreeMap::new();

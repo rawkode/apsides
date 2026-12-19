@@ -131,7 +131,7 @@ pub(super) fn command(plan: &Path, id: &str, source: &Path, output: &Path) -> Re
     let stage = compile::stage_source(&entry, &artifact)?;
     let compiled = source::plan(&stage, Mode::Production)?;
     selected.check(&compiled)?;
-    check_provenance(&compiled, lock_digest)?;
+    check_provenance(&compiled, lock_digest, &stage, None)?;
     compile::emit(&compiled, &artifact, &stage)?;
     let review = json!({
         "schemaVersion":"apsides.dev/fleet-review/v1","target":id,"planDigest":digest(&resolution)?,
@@ -146,36 +146,92 @@ pub(super) fn command(plan: &Path, id: &str, source: &Path, output: &Path) -> Re
     report::emit(&review)
 }
 
-/// The checked-in lock's entry must be one of the exact TSX input modules.
-/// Reconstruct its bytes from the verified IR, excluding only our generated input.
-pub(super) fn check_provenance(plan: &compiler_core::CompiledPlan, pin: &str) -> Result<()> {
-    let inputs: Vec<BuildInput> = plan
-        .ir
-        .provenance
-        .inputs
+/// The signed build record fixes which TSX file was executed. The IR alone
+/// only lists the set of reachable files.
+pub(super) fn check_provenance(
+    plan: &compiler_core::CompiledPlan,
+    pin: &str,
+    root: &Path,
+    signed_inputs: Option<&str>,
+) -> Result<()> {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let raw = bytes(&root.join("build-inputs.json"), LIMIT)?;
+    let build =
+        compiler_core::parse_bounded(std::str::from_utf8(&raw)?, LIMIT, "build-inputs.json")?;
+    if let Some(expected) = signed_inputs
+        && digest(&build)? != expected
+    {
+        return Err("release build record changed".into());
+    }
+    check_inputs(&plan.ir.provenance.inputs, pin, &build)
+}
+
+fn lock_hash(entry: &str, inputs: Vec<BuildInput>) -> Result<String> {
+    let lock = Lock {
+        entry: entry.into(),
+        inputs,
+        schema_version: "apsides.dev/source-lock/v1".into(),
+    };
+    let raw = format!("{}\n", serde_json::to_string_pretty(&lock)?);
+    Ok(format!("{:x}", Sha256::digest(raw.as_bytes())))
+}
+
+fn check_inputs(inputs: &[BuildInput], pin: &str, build: &serde_json::Value) -> Result<()> {
+    let entry = build["entry"].as_str().ok_or("missing build entry")?;
+    if !(2..=128).contains(&inputs.len())
+        || !inputs.windows(2).all(|pair| pair[0].path < pair[1].path)
+        || !inputs.iter().any(|i| i.path == MODULE)
+        || Path::new(entry).extension().and_then(|e| e.to_str()) != Some("tsx")
+        || !inputs.iter().any(|i| i.path == entry)
+        || build["schemaVersion"] != "apsides.dev/build-inputs/v1"
+        || build["virtualRoot"] != "apsides:/source"
+        || build["inputs"] != serde_json::to_value(inputs)?
+        || build["lock"]
+            != json!({
+                "schemaVersion": "apsides.dev/source-lock/v1", "path": "apsides.lock.json",
+                "sha256": lock_hash(entry, inputs.to_vec())?,
+            })
+    {
+        return Err("build record differs from compiler inputs or target lock".into());
+    }
+    let original = inputs
         .iter()
         .filter(|i| i.path != MODULE)
         .cloned()
         .collect();
-    if inputs.is_empty()
-        || inputs.len() >= 128
-        || !inputs.windows(2).all(|pair| pair[0].path < pair[1].path)
-    {
-        return Err("release lacks canonical application inputs".into());
+    if format!("sha256:{}", lock_hash(entry, original)?) != pin {
+        return Err("release provenance differs from application lock".into());
     }
-    for entry in inputs
-        .iter()
-        .filter(|i| Path::new(&i.path).extension().and_then(|e| e.to_str()) == Some("tsx"))
-    {
-        let original = Lock {
-            entry: entry.path.clone(),
-            inputs: inputs.clone(),
-            schema_version: "apsides.dev/source-lock/v1".into(),
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_reachable_tsx_is_not_the_signed_entry() -> Result<()> {
+        let files = [MODULE, "component.tsx", "program.tsx"].map(|name| BuildInput {
+            path: name.into(),
+            sha256: format!("{:x}", Sha256::digest(name.as_bytes())),
+        });
+        let pin = |name| -> Result<String> {
+            Ok(format!("sha256:{}", lock_hash(name, files[1..].to_vec())?))
         };
-        let raw = format!("{}\n", serde_json::to_string_pretty(&original)?);
-        if format!("sha256:{:x}", Sha256::digest(raw.as_bytes())) == pin {
-            return Ok(());
-        }
+        let mut build = json!({
+            "schemaVersion": "apsides.dev/build-inputs/v1", "virtualRoot": "apsides:/source",
+            "entry": "program.tsx", "inputs": files, "lock": {
+                "path": "apsides.lock.json", "schemaVersion": "apsides.dev/source-lock/v1",
+                "sha256": lock_hash("program.tsx", files.to_vec())?
+            }
+        });
+        check_inputs(&files, &pin("program.tsx")?, &build)?;
+        assert!(check_inputs(&files, &pin("component.tsx")?, &build).is_err());
+        build["entry"] = json!("component.tsx");
+        assert!(check_inputs(&files, &pin("component.tsx")?, &build).is_err());
+        build["entry"] = json!("program.tsx");
+        build["inputs"][1]["sha256"] = json!("0".repeat(64));
+        assert!(check_inputs(&files, &pin("program.tsx")?, &build).is_err());
+        Ok(())
     }
-    Err("release provenance differs from application lock".into())
 }

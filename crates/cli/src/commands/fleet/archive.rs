@@ -69,7 +69,12 @@ fn verify_release(
     }
     let compiled = candidate.compiled();
     selected.check(compiled)?;
-    compile::check_provenance(compiled, &app.lock_digest)?;
+    compile::check_provenance(
+        compiled,
+        &app.lock_digest,
+        root,
+        Some(&manifest.source.inputs_digest),
+    )?;
     let mut files = manifest.files.clone();
     if files
         .insert("release.json".into(), candidate.release_digest().into())
