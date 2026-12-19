@@ -30,10 +30,12 @@ def allocation(registry_uid, sequence):
 class Fixture:
     """Use as a context manager so the example's signing keys are always discarded."""
 
-    def __init__(self, aps, output, prepare=None):
+    def __init__(self, aps, output, prepare=None, *, source=EXAMPLE / "program.tsx", catalog=CATALOG):
         self.aps = Path(aps).resolve()
         self.output = Path(output).resolve()
         self.prepare = prepare
+        self.source = Path(source).resolve()
+        self.catalog = Path(catalog).resolve()
         self.fences = {}
         self.projections = {}
         self.baselines = {}
@@ -77,7 +79,7 @@ class Fixture:
             "application": self.registry["application"], "targets": self.registry["targets"],
             "maxParallel": 2, "healthTtlSeconds": 180, "rollbackWindowSeconds": 3600,
         }, WAVE_KEYS)
-        self.original = self.compile("original", load(CATALOG))
+        self.original = self.compile("original", load(self.catalog))
         self.review(self.original)
 
     def compile(self, name, catalog):
@@ -92,7 +94,7 @@ class Fixture:
         def compile_target(target):
             entry = plan["targets"][target]
             review = run(self.aps, "compile", "--plan", frozen, "--target", target,
-                         "--source", EXAMPLE / "program.tsx", "--output", folder / target)
+                         "--source", self.source, "--output", folder / target)
             require(review["inputDigest"] == entry["inputDigest"]
                     and review["candidateDigest"] == entry["candidateDigest"],
                     "compiled inputs differ from reviewed target")
