@@ -6,6 +6,32 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from fleet_traffic import TRAFFIC_IMAGES, check_routing, check_traffic, podinfo_config, probe_digest
+from fleet_drills import STAGING_OVERLAYS, FLUX, OFFLINE, check_flux_staging
+
+
+def site_receipt(target, rotated):
+    eu = target == "stg-eu"
+    host = ("shop.next." if eu and rotated else "shop.") + ("eu" if eu else "us") + ".staging.example.com"
+    uid = "11111111-2222-4333-8444-55555555555"
+    cohort = ("b" if rotated else "a") if eu else "c"
+    at = 140 if rotated else 100
+    row = {
+        "hostname": host, "replicasVerified": 2 if eu else 3,
+        "reported": {"target": target, "url": "https://" + host, "image": TRAFFIC_IMAGES["blue"]},
+        "version": "6.17.0", "ingressClass": "nginx-internal" if eu else "gateway-us",
+        "deploymentGeneration": 1 if eu and not rotated else 2,
+        "deploymentUid": uid + ("1" if eu else "2"), "serviceUid": uid + ("3" if eu else "4"),
+        "candidateDigest": "sha256:" + "d" * 64, "inputDigest": "sha256:" + cohort * 64,
+        "irDigest": "sha256:" + cohort * 63 + "f", "certificateSha256": cohort * 64,
+        "tlsValidUntil": 300, "observedAt": at, "expiresAt": at + 120,
+        "observationSequence": 7 if rotated else 6, "reviewRevision": 3 if rotated else 1,
+        "reviewDigest": "sha256:" + ("e" if rotated else "f") * 64,
+    }
+    row["expectedConfigSha256"] = podinfo_config(target, host)[1]
+    row["replicaConfigSha256"] = {cohort * 11 + str(i): row["expectedConfigSha256"]
+                                  for i in range(row["replicasVerified"])}
+    row["evidenceDigest"] = probe_digest(row)
+    return row
 
 
 class ReportTest(unittest.TestCase):
@@ -57,34 +83,51 @@ class ReportTest(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(RuntimeError):
                 check_routing(changed)
 
-    def test_require_each_check(self):
-        def sample(target, rotated):
-            eu = target == "stg-eu"
-            host = ("shop.next." if eu and rotated else "shop.") + ("eu" if eu else "us") + ".staging.example.com"
-            uid = "11111111-2222-4333-8444-55555555555"
-            cohort = ("b" if rotated else "a") if eu else "c"
-            at = 140 if rotated else 100
-            row = {
-                "hostname": host, "replicasVerified": 2 if eu else 3,
-                "reported": {"target": target, "url": "https://" + host, "image": TRAFFIC_IMAGES["blue"]},
-                "version": "6.17.0", "ingressClass": "nginx-internal" if eu else "gateway-us",
-                "deploymentGeneration": 1 if eu and not rotated else 2,
-                "deploymentUid": uid + ("1" if eu else "2"), "serviceUid": uid + ("3" if eu else "4"),
-                "candidateDigest": "sha256:" + "d" * 64, "inputDigest": "sha256:" + cohort * 64,
-                "irDigest": "sha256:" + cohort * 63 + "f", "certificateSha256": cohort * 64,
-                "tlsValidUntil": 300, "observedAt": at, "expiresAt": at + 120,
-                "observationSequence": 7 if rotated else 6, "reviewRevision": 3 if rotated else 1,
-                "reviewDigest": "sha256:" + ("e" if rotated else "f") * 64,
-            }
-            row["expectedConfigSha256"] = podinfo_config(target, host)[1]
-            row["replicaConfigSha256"] = {cohort * 11 + str(i): row["expectedConfigSha256"]
-                                          for i in range(row["replicasVerified"])}
+    def test_flux_receipts_require_matching_source_and_per_site_review(self):
+        commit = "a" * 40
+        sites = {}
+        for name, (values, config, rendered) in STAGING_OVERLAYS.items():
+            row = site_receipt(name, False)
+            row.update(observationSequence=2, deploymentGeneration=1)
+            route = row["serviceUid"][:-1] + ("5" if name == "stg-eu" else "6")
+            row["overlay"] = {"upstream": FLUX, "commit": commit, "path": f"reviewed/{name}/release.yaml",
+                              "values": values, "configDigest": config, "render": rendered,
+                              "chartDigest": "sha256:" + OFFLINE["podinfo.tgz"][1]}
+            row["flux"] = {"commit": commit, "replicas": row["replicasVerified"], "values": values,
+                           "configDigest": config, "version": 1, "marker": False, "generation": 1,
+                           "uids": [row["deploymentUid"], row["serviceUid"], route],
+                           "chart": "6.17.0+" + commit[:12], "sourceArtifact": "sha256:" + "e" * 64,
+                           "chartArtifact": "sha256:" + "c" * 64}
             row["evidenceDigest"] = probe_digest(row)
-            return row
+            sites[name] = row
+        report = {"mode": "flux-staging-loopback", "commit": commit, "staging": sites,
+                  "audit": {"head": {"fleetId": "shop-test", "sequence": 12, "checksum": "sha256:" + "c" * 64},
+                            "replayed": True, "anchored": True},
+                  "productionTouched": False, "qa": "simulated", "registry": "simulated",
+                  "approval": "test keys", "traffic": "local TLS containers", "orphan": "refused",
+                  "partial": "refused", "peerReceipt": "retained", "preprod": "eligible"}
+        check_flux_staging(report)
+        for part, field, replacement in (
+                ("flux", "commit", "9" * 40), ("flux", "marker", 0), ("flux", "replicas", 2),
+                ("flux", "uids", sites["stg-eu"]["flux"]["uids"]), ("flux", "generation", True),
+                ("flux", "chart", "6.17.0+" + "2" * 12), ("flux", "sourceArtifact", "sha256:" + "3" * 64),
+                ("flux", "configDigest", "sha256:" + "0" * 64), ("overlay", "path", "reviewed/stg-eu/release.yaml"),
+                ("overlay", "values", "sha256:" + "0" * 64), ("overlay", "upstream", "b" * 40),
+                ("overlay", "render", "sha256:" + "0" * 64)):
+            changed = deepcopy(report)
+            row = changed["staging"]["stg-us"]
+            row[part][field] = replacement
+            row["evidenceDigest"] = probe_digest(row)
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                check_flux_staging(changed)
+        for key in ("partial", "orphan", "preprod", "productionTouched", "traffic", "peerReceipt"):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                check_flux_staging({**report, key: "other"})
 
+    def test_require_each_check(self):
         sites = ("stg-eu", "stg-us")
-        before = {k: sample(k, False) for k in sites}
-        after = {k: sample(k, True) for k in sites}
+        before = {k: site_receipt(k, False) for k in sites}
+        after = {k: site_receipt(k, True) for k in sites}
         trial = {"whileStale": "refused", "afterReplacement": "eligible"}
         for index, field in enumerate(("before", "stale", "after"), 2):
             row = deepcopy(before["stg-us"])

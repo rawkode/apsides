@@ -8,7 +8,8 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "compatibility"))
-from pins import LIVE, PODINFO, pinned
+from pins import FLUX, LIVE, OFFLINE, PODINFO, pinned
+from fleet_traffic import check_sites
 
 
 # Local Git commits have a fixed author, timestamp and base. These are
@@ -136,6 +137,53 @@ def check_flux(report):
                 or not all(re.fullmatch(r"sha256:[0-9a-f]{64}", step[key])
                            for key in ("values", "sourceArtifact", "chartArtifact"))):
             raise RuntimeError("incorrect chart or source identity")
+
+
+# Independent pins of compiled JSON values, Flux YAML and the complete Helm
+# runtime render. The reviewed upstream source and chart are pinned separately.
+STAGING_OVERLAYS = {
+    "stg-eu": ("sha256:e3f105466d4b4f3e847c61b4683461310f25bc0f3efd07285555a37af97972b8",
+               "sha256:6e644a9e5053a792a11df347bcc93869503ae6725371547237f9b5a73fdfabda",
+               "sha256:29e8d1e852bf485e1bf859588581ff7dad74e2ae1a5aba026e2ff68818cd7c42"),
+    "stg-us": ("sha256:63d08fcebaee09d2df0b25f3805d67ec86f253d559295e2f97773bc037df5ed5",
+               "sha256:bdfdfa214090ec19541369677a628bf2f9e69d23bf3c8b5862349fc1f08e04c4",
+               "sha256:170da96490dff9fdf4c4becb8f7c6bbd4ca1d76423f15bff8911398b2233b0ba"),
+}
+
+
+def check_flux_staging(report):
+    sites, commit, audit = report["staging"], report["commit"], report["audit"]
+    head = audit["head"]
+    if (report["mode"] != "flux-staging-loopback" or report["productionTouched"] is not False
+            or report["qa"] != "simulated" or report["registry"] != "simulated"
+            or report["approval"] != "test keys" or report["traffic"] != "local TLS containers"
+            or report["orphan"] != "refused" or report["partial"] != "refused"
+            or report["peerReceipt"] != "retained" or report["preprod"] != "eligible"
+            or not re.fullmatch("[a-f0-9]{40}", commit)
+            or audit["anchored"] is not True or audit["replayed"] is not True
+            or head["fleetId"] != "shop-test" or type(head["sequence"]) is not int or head["sequence"] != 12
+            or not re.fullmatch("sha256:[a-f0-9]{64}", head["checksum"])):
+        raise RuntimeError("incomplete Flux staging rehearsal")
+    check_sites(sites, False, initial=True)
+    uids = set()
+    for site, row in sites.items():
+        live = row["flux"]
+        values, config, rendered = STAGING_OVERLAYS[site]
+        expected = {"upstream": FLUX, "commit": commit, "path": f"reviewed/{site}/release.yaml",
+                    "values": values, "configDigest": config, "render": rendered,
+                    "chartDigest": "sha256:" + OFFLINE["podinfo.tgz"][1]}
+        if (row["overlay"] != expected or row["observationSequence"] != 2
+                or live["commit"] != commit or live["chart"] != PODINFO + "+" + commit[:12]
+                or live["values"] != values or live["configDigest"] != config or live["marker"] is not False
+                or any(type(live[k]) is not int for k in ("generation", "version", "replicas"))
+                or live["generation"] != 1 or live["version"] != 1 or live["replicas"] != row["replicasVerified"]
+                or not all(re.fullmatch("sha256:[a-f0-9]{64}", live[k]) for k in ("sourceArtifact", "chartArtifact"))
+                or len(live["uids"]) != 3 or live["uids"][:2] != [row["deploymentUid"], row["serviceUid"]]
+                or not re.fullmatch("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}", live["uids"][2])):
+            raise RuntimeError("unverified Flux staging identity")
+        uids.update(live["uids"])
+    if len(uids) != 6 or len({s["flux"]["sourceArtifact"] for s in sites.values()}) != 1:
+        raise RuntimeError("ambiguous workload or source")
 
 
 def check_scheduling(report):

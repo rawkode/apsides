@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from fleet_traffic import check_routing, check_traffic
-from fleet_drills import (check_argo, check_claim, check_continuous, check_edge, check_flux,
+from fleet_drills import (check_argo, check_claim, check_continuous, check_edge, check_flux, check_flux_staging,
                           check_handoff, check_release_custody, check_restore, check_scheduling,
                           check_signals, check_source_custody)
 
@@ -171,8 +171,11 @@ def flux(work):
     with tempfile.TemporaryDirectory(prefix="aps-flux-") as folder:
         tools = Path(folder) / "bin"
         run(PY, "-B", "compatibility/flux_local/binaries.py", tools, "--pull")
+        binary_path = str(tools) + os.pathsep + os.environ["PATH"]
         check_flux(reactive_test(work / "flux.json", "promotion_reaches_flux_controllers",
-                                 binary_path=str(tools) + os.pathsep + os.environ["PATH"]))
+                                 binary_path=binary_path))
+        check_flux_staging(run(PY, "-B", "compatibility/flux_local/staging_wave.py", "--cache", CACHE,
+                               env={**os.environ, "PATH": binary_path}, report=work / "flux-staging.json"))
 
 
 def traffic(work):
