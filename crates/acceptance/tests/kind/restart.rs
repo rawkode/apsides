@@ -4,11 +4,11 @@ use acceptance::{
     Error, Result,
     bootstrap::Platform,
     ensure,
-    objects::{Objects, deleting, pod_ready, text},
+    objects::{Objects, controlled_by, deleting, pod_ready, text},
     pair::CONTROL_NAMESPACE,
     wait,
 };
-use platform::RuntimeBinding;
+use platform::{RuntimeBinding, WriterCheckpoint};
 use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
@@ -23,8 +23,12 @@ struct Process {
 pub(super) struct Restart {
     previous: Process,
     current: Process,
+    #[serde(rename = "deploymentUid")]
+    deployment_uid: String,
+    #[serde(rename = "replicaSetUid")]
+    set_uid: String,
     #[serde(skip)]
-    binding: RuntimeBinding,
+    checkpoint: WriterCheckpoint,
 }
 
 fn ready(pod: &Value, binding: &RuntimeBinding) -> Result<Process> {
@@ -66,21 +70,57 @@ fn stopped(pod: &Value, old: &Process) -> bool {
         && !text(exit, "/finishedAt").is_empty()
 }
 
+fn writer_set(deployment: &Value, sets: &[Value], expected: &str) -> Result<String> {
+    ensure(
+        !expected.is_empty()
+            && !deleting(deployment)
+            && text(deployment, "/metadata/uid") == expected
+            && deployment["spec"]["replicas"] == 1,
+        "active writer Deployment changed",
+    )?;
+    let mut live = sets
+        .iter()
+        .filter(|set| controlled_by(set, "Deployment", expected) && set["spec"]["replicas"] == 1);
+    let rs = live
+        .next()
+        .ok_or_else(|| Error::Check("no owned writer ReplicaSet".into()))?;
+    let uid = text(rs, "/metadata/uid");
+    ensure(
+        !uid.is_empty() && !deleting(rs) && live.next().is_none(),
+        "unexpected writer ReplicaSet",
+    )?;
+    Ok(uid.to_owned())
+}
+
 async fn writer(
     objects: &Objects,
     binding: &RuntimeBinding,
+    deployment_uid: &str,
     old: Option<&Process>,
-) -> Result<(Value, Process)> {
+) -> Result<(Value, Process, String)> {
     let account = format!("{}-process", binding.service_account_name);
+    let sets = objects
+        .list("apps/v1", "ReplicaSet", Some(CONTROL_NAMESPACE), None)
+        .await?;
+    let deployment = objects
+        .require(
+            "apps/v1",
+            "Deployment",
+            Some(CONTROL_NAMESPACE),
+            &binding.service_account_name,
+        )
+        .await?;
+    let set = writer_set(&deployment, &sets, deployment_uid)?;
     let pods = objects
         .list("v1", "Pod", Some(CONTROL_NAMESPACE), None)
         .await?;
-    let mut matches = pods
+    let matches = pods
         .iter()
         .filter(|p| text(p, "/spec/serviceAccountName") == account);
     let mut retired = false;
     let mut active = None;
-    for pod in &mut matches {
+    for pod in matches {
+        ensure(controlled_by(pod, "ReplicaSet", &set), "unowned writer Pod")?;
         if old.is_some_and(|previous| stopped(pod, previous)) {
             retired = true;
         } else {
@@ -103,10 +143,12 @@ async fn writer(
         .await?;
     let process = ready(&pod, binding)?;
     ensure(
-        text(&pod, "/spec/serviceAccountName") == account && process == ready(listed, binding)?,
+        controlled_by(&pod, "ReplicaSet", &set)
+            && text(&pod, "/spec/serviceAccountName") == account
+            && process == ready(listed, binding)?,
         "controller changed during restart observation",
     )?;
-    Ok((pod, process))
+    Ok((pod, process, set))
 }
 
 pub(super) async fn controller(
@@ -114,16 +156,22 @@ pub(super) async fn controller(
     platform: &Platform,
     domain: &str,
 ) -> Result<Restart> {
-    let binding = writer_checkpoint(&platform.registry().await?, domain)?
-        .runtime_binding
-        .clone();
-    let (pod, previous) = writer(objects, &binding, None).await?;
+    let checkpoint = writer_checkpoint(&platform.registry().await?, domain)?.clone();
+    let binding = &checkpoint.runtime_binding;
+    ensure(
+        binding.domain_id == domain && checkpoint.control_namespace == CONTROL_NAMESPACE,
+        "unexpected writer scope",
+    )?;
+    let deployment_uid = checkpoint.controller_deployment_uid.clone();
+    let (pod, previous, set_uid) = writer(objects, binding, &deployment_uid, None).await?;
     objects.delete(&pod).await?;
     let current = wait::until(
         "one replacement controller to become ready",
         Duration::from_secs(180),
         async || {
-            let (_, process) = writer(objects, &binding, Some(&previous)).await?;
+            let (_, process, rs) =
+                writer(objects, binding, &deployment_uid, Some(&previous)).await?;
+            ensure(rs == set_uid, "writer ReplicaSet changed")?;
             Ok(
                 (process.uid != previous.uid && process.container != previous.container)
                     .then_some(process),
@@ -134,7 +182,9 @@ pub(super) async fn controller(
     let evidence = Restart {
         previous,
         current,
-        binding,
+        deployment_uid,
+        set_uid,
+        checkpoint,
     };
     evidence.verify(objects, platform).await?;
     Ok(evidence)
@@ -142,12 +192,14 @@ pub(super) async fn controller(
 
 impl Restart {
     pub(super) async fn verify(&self, objects: &Objects, platform: &Platform) -> Result {
-        let (_, process) = writer(objects, &self.binding, Some(&self.previous)).await?;
+        let binding = &self.checkpoint.runtime_binding;
+        let (_, process, set) =
+            writer(objects, binding, &self.deployment_uid, Some(&self.previous)).await?;
         ensure(
             self.current == process
-                && writer_checkpoint(&platform.registry().await?, &self.binding.domain_id)?
-                    .runtime_binding
-                    == self.binding,
+                && self.set_uid == set
+                && writer_checkpoint(&platform.registry().await?, &binding.domain_id)?
+                    == &self.checkpoint,
             "writer binding or process changed during observation",
         )
     }
@@ -157,6 +209,27 @@ impl Restart {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn writer_requires_the_protected_deployment_and_an_owned_replica_set() -> Result {
+        let deploy = json!({"metadata":{"uid":"original"},"spec":{"replicas":1}});
+        let mut sets = [json!({"metadata":{"uid":"rs","ownerReferences":[{
+            "kind":"Deployment","uid":"original","controller":true
+        }]},"spec":{"replicas":1}})];
+        let owner = writer_set(&deploy, &sets, "original")?;
+        assert_eq!(owner, "rs");
+        assert!(!controlled_by(
+            &json!({"metadata":{"uid":"pod"}}),
+            "ReplicaSet",
+            &owner
+        ));
+        assert!(writer_set(&deploy, &sets, "different").is_err());
+        sets[0]["metadata"]["ownerReferences"][0]["uid"] = json!("other");
+        assert!(writer_set(&deploy, &sets, "original").is_err());
+        sets[0]["metadata"]["ownerReferences"] = json!([]);
+        assert!(writer_set(&deploy, &sets, "original").is_err());
+        Ok(())
+    }
 
     #[test]
     fn deleting_or_unknown_writers_are_not_evidence_of_a_restart() {
