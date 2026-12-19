@@ -10,6 +10,17 @@ The CLI repeats authorization and sample checks, including the exact canonical r
 
 The platform collector supplies a private regular file named by the descriptor's `placement` field. Keep the signing key outside CI and application namespaces. Use the cluster's enrolled Ed25519 publisher key and the [signed envelope](src/signature.rs) with purpose `apsides.dev/placement/v1`. Sign canonical bytes of the two-element array containing that purpose and the [payload](src/placement.rs). Hashes are `sha256:` followed by lowercase hex over canonical JSON. Do not send raw node or queue data to TypeScript.
 
+On the trusted collector, put the measured JSON payload in `measured.json` and run
+
+```sh
+umask 077
+aps fleet attest-placement --platform platform.json --target qa --cluster qa-01 \
+  --snapshot snapshots/qa-01.json --ticket ticket.json --sample measured.json \
+  --signing-key qa-01.der > placement.json
+```
+
+Only publish successful output to a new protected path. The collector must produce the sample itself using the protected target, independent observations and ticket handed off by the coordinator. It must never accept data, paths or commands from an application workflow. This command verifies enrollment, the signed source, ticket binding, node inventory and timestamps. It has no deployment authority and cannot establish that supplied measurements are truthful. A signed negative observation is useful for explaining a hold.
+
 | Payload | Required interpretation |
 | --- | --- |
 | `schemaVersion`, `ticketDigest` | Integer 1 and digest of the exact reserved ticket, including executor, target, revision, release and nonce. |
@@ -25,4 +36,4 @@ Subtract already committed requests, node and daemon overhead, other reservation
 
 One fixed-size Deployment with one container, explicit positive integer `m` CPU and `Mi` memory requests and limits, and Kubernetes' default rolling strategy is supported. Unsupported shapes or quantities fail closed. Count whole slots **per eligible node** after subtracting pending work, constrained by CPU, memory and pod count. Charge limits against namespace quota. Reserve all desired replicas plus rounded-up 25% surge, taking no credit for predecessor reclamation. The three holds are `insufficient-slots`, `insufficient-zones` and `insufficient-quota`. This conservative policy can reject a feasible rollout.
 
-[The test collector](../../examples/fleet/drill/placement.py) signs synthetic alternatives for a single QA ticket. Run `cuenv task fleetApiTest` to see fragmentation, taints, pending work, topology, quota and stale evidence stop an unchanged release. The report excludes node IDs and zone names. No placement is reserved. The scheduler, admission webhooks, actual readiness and independent traffic checks remain decisive.
+[The test collector](../../examples/fleet/drill/placement.py) signs synthetic alternatives for a single QA ticket. Run `cuenv task fleetApiTest` to see fragmentation, taints, pending work, topology, quota and stale evidence stop an unchanged release. The report excludes node IDs and zone names. [The scheduling comparison](../../examples/fleet/scheduling/README.md) independently exercises kube-scheduler and the Deployment and ReplicaSet controllers with known synthetic Nodes. No placement is reserved. The scheduler, admission webhooks, actual readiness and independent traffic checks remain decisive.

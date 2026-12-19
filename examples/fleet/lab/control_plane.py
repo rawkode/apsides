@@ -78,8 +78,8 @@ class Api:
                 raise AssertionError(f"{method} {path} got {response.code}, expected {expect}. {message}")
             return json.loads(body) if body.startswith(b"{") else body.decode()
 
-    def apply(self, filename):
-        # Only the throwaway credentials in this private directory enter kubectl.
+    def kubeconfig(self):
+        # For local components of this disposable control plane only.
         config = self.folder / "admin.json"
         config.write_text(json.dumps({
             "kind": "Config", "apiVersion": "v1", "current-context": "lab",
@@ -87,7 +87,11 @@ class Api:
                          "certificate-authority": str(self.ca)}}],
             "contexts": [{"name": "lab", "context": {"cluster": "lab", "user": "lab"}}],
             "users": [{"name": "lab", "user": {"token": self.identities["lab-admin"]}}]}))
-        subprocess.run(["kubectl", "--kubeconfig", config, "apply", "-f", filename],
+        config.chmod(0o600)
+        return config
+
+    def apply(self, filename):
+        subprocess.run(["kubectl", "--kubeconfig", self.kubeconfig(), "apply", "-f", filename],
                        check=True, stdout=subprocess.DEVNULL, timeout=45)
 
 
