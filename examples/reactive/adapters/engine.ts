@@ -15,8 +15,8 @@ function send(request: unknown) {
 
 // Keep the send and acknowledgement synchronous. Concurrent HTTP owners
 // cannot consume another worker's reply.
-export function compare(id: string, data: Data, result: Data | null) {
-  send({ op: "compare", id, data, result });
+export function compare(id: string, invocation: string, data: Data, result: Data | null) {
+  send({ op: "compare", id, invocation, data, result });
   const reply = new Uint8Array(5);
   for (let offset = 0; offset < reply.length;) {
     const count = Deno.stdin.readSync(reply.subarray(offset));

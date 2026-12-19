@@ -55,7 +55,7 @@ fn invoke(
     output_dir: &Path,
     id: &str,
     input: &Data,
-    invalid: bool,
+    worker: Option<(&str, &Value)>,
 ) -> Result<Value> {
     let handler = plan
         .ir
@@ -81,6 +81,9 @@ fn invoke(
     );
     let sink = Arc::new(Buffer::default());
     let invocation = compiler_core::digest(&(id, input))?;
+    if worker.is_some_and(|(expected, _)| expected != invocation) {
+        return Err("worker event identity disagrees with compiled invocation".into());
+    }
     let report = engine::invoke_handler_with_watchdog(
         HandlerInvocation {
             bundle: &bundle,
@@ -115,7 +118,7 @@ fn invoke(
     );
     assert!(report.logs.is_empty());
     let writes = sink.0.lock().map_err(|_| "buffer poisoned")?.clone();
-    if invalid {
+    if worker.is_some_and(|(_, result)| result.is_null()) {
         // The snapshot vectors include a single kind of malformed config.
         // Neither timeout nor a broken module is a valid policy rejection.
         let err = report
@@ -146,6 +149,7 @@ enum Request {
     },
     Compare {
         id: String,
+        invocation: String,
         data: Data,
         result: Value,
     },
@@ -189,7 +193,7 @@ fn read_request(input: &mut impl BufRead, compare: bool) -> Result<Request> {
 fn lab_pipe_is_bounded_and_separates_worker_comparisons_from_api_calls() {
     let invoke = br#"{"op":"invoke","id":"config","data":{}}
 "#;
-    let compare = br#"{"op":"compare","id":"config","data":{},"result":null}
+    let compare = br#"{"op":"compare","id":"config","invocation":"fixture","data":{},"result":null}
 "#;
     assert!(read_request(&mut invoke.as_slice(), true).is_err());
     assert!(read_request(&mut compare.as_slice(), false).is_err());
@@ -211,12 +215,17 @@ fn serve(plan: &CompiledPlan, output: &Path, owner: &mut Child, compare: bool) -
         let request = read_request(&mut input, compare)?;
         let answer = match request {
             Request::Invoke { id, data } => {
-                let answer = invoke(plan, output, &id, &data, false)?;
+                let answer = invoke(plan, output, &id, &data, None)?;
                 seen.insert(id);
                 answer
             }
-            Request::Compare { id, data, result } => {
-                let answer = invoke(plan, output, &id, &data, result.is_null())?;
+            Request::Compare {
+                id,
+                invocation,
+                data,
+                result,
+            } => {
+                let answer = invoke(plan, output, &id, &data, Some((&invocation, &result)))?;
                 if result != answer {
                     return Err("production engine and worker disagree".into());
                 }

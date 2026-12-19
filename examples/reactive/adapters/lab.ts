@@ -86,6 +86,9 @@ export class Handlers {
   async run(id: Scenario, input: Data): Promise<Data> {
     const code = this.#bundles.get(id);
     ok(code);
+    // Match compiler_core::digest((id, input)) for flat ConfigMap text.
+    // A key list also preserves lexical ordering for numeric-looking names.
+    const invocation = "sha256:" + hash(JSON.stringify([id, input], Object.keys(input).sort()));
     this.runs.set(id, (this.runs.get(id) ?? 0) + 1);
     const worker = new Worker(new URL("handler.worker.ts", import.meta.url).href, {
       type: "module",
@@ -100,9 +103,9 @@ export class Handlers {
           reject(new Error("isolated worker failed for " + id));
         };
         watchdog = setTimeout(() => reject(new Error("handler deadline")), 3000);
-        worker.postMessage({ id, code, input });
+        worker.postMessage({ id, invocation, code, input });
       });
-      this.crossCheck?.(id, input, actual);
+      this.crossCheck?.(id, invocation, input, actual);
       let expected: Data;
       try {
         expected = policies[id](input);

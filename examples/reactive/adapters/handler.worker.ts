@@ -6,6 +6,7 @@ import type { Data } from "../handlers/data.ts";
 
 interface Work {
   id: string;
+  invocation: string;
   code: string;
   input: Data;
 }
@@ -15,7 +16,7 @@ const channel = self as unknown as {
   postMessage: (reply: Data | null) => void;
 };
 
-channel.onmessage = async ({ data: { id, code, input } }) => {
+channel.onmessage = async ({ data: { id, invocation, code, input } }) => {
   const writes: Record<string, string> = Object.create(null);
   const source = id + "-input";
   let size = 0;
@@ -39,7 +40,7 @@ channel.onmessage = async ({ data: { id, code, input } }) => {
     Object.defineProperty(globalThis, "apsides", { value: api });
     const module = await import("data:text/javascript," + encodeURIComponent(code));
     const event: HandlerEvent = {
-      id: "loopback-replay",
+      id: invocation,
       inputs: { [source]: { data: Object.freeze(input) } },
       trigger: { input: source, kind: "input-changed" },
     };
