@@ -1,5 +1,6 @@
 """Offline release regressions with disposable Ed25519 keys and no network access."""
 import base64
+import hashlib
 import io
 import json
 import os
@@ -18,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/release"))
 import approval
 import gate
+import shop_evidence as shop
 
 COMMIT = "1" * 40
 ENV = {
@@ -45,6 +47,36 @@ def make_prefix(root):
     (share / "symlink").symlink_to("deno.lock")
     (root / "asset-manifest.json").write_bytes(
         gate.package_cli.manifest_bytes(gate.package_cli.asset_entries(share)))
+
+
+def shop_example():
+    def observe(index):
+        gen, flag = (1, "true") if index < 3 else (2, "false")
+        sets = {"set1": "sha256:" + "a" * 64}
+        if gen == 2:
+            sets["set2"] = "sha256:" + "b" * 64
+        current = f"set{gen}"
+        pods = {}
+        for uid in (f"pod{gen}a", f"pod{gen}b"):
+            body = f"{uid}\n1\n{flag}\nfalse\n".encode()
+            pods[uid] = {"name": uid, "container": "container-" + uid, "imageId": "image",
+                         "digest": "sha256:" + hashlib.sha256(body).hexdigest()}
+
+        def objects(suffix):
+            return {name + suffix: {"uid": name + suffix,
+                                    "resourceVersion": str(index if name == "config" else 1)}
+                    for name in shop.HANDLERS}
+        return {"inputs": objects("-input"), "outputs": objects("-result"),
+                "deploymentUid": "shop", "generation": gen, "revision": sets[current],
+                "currentSet": current, "sets": sets, "pods": pods}
+
+    def after_restart(index):
+        return {"writer": {"previous": {"uid": "before", "container": "old"},
+                           "current": {"uid": "after", "container": "new"},
+                           "deploymentUid": "deployment", "replicaSetUid": "rs"},
+                "shop": observe(index)}
+    return {shop.INITIAL: observe(1), shop.EQUIVALENT: observe(2), shop.CHANGED: observe(3),
+            shop.RESTARTED: after_restart(3), shop.RESUMED: after_restart(4)}
 
 
 class ReleaseTests(unittest.TestCase):
@@ -120,7 +152,8 @@ class ReleaseTests(unittest.TestCase):
         for name in gate.SCENARIOS:
             scenario = results / name
             scenario.mkdir(parents=True)
-            checks = [{"check": key, "passed": True, "evidence": {"result": "fixture"}}
+            samples = shop_example() if name == "reactive-shop" else {}
+            checks = [{"check": key, "passed": True, "evidence": samples.get(key, {"result": "fixture"})}
                       for key in sorted(gate.SCENARIOS[name] | {"cnpg-operator-installed"})]
             report = {"schemaVersion": "apsides.dev/acceptance-report/v1", "checks": checks,
                       "outcome": {"scenario": name, "passed": True, "error": None,
@@ -143,6 +176,34 @@ class ReleaseTests(unittest.TestCase):
             partial = [row for row in value["checks"] if row["check"] != name]
             report.write_bytes(gate.encoded({**value, "checks": partial}))
             with self.subTest(missing=name), self.assertRaises(ValueError):
+                gate.report_hashes(results)
+
+    def test_shop_receipt_rechecks_responses_membership_and_writer_identity(self):
+        results = self.reports()
+        report = results / "reactive-shop/report.json"
+        original = report.read_bytes()
+        for path, value in (
+            ((shop.INITIAL,), {"result": "fixture"}),
+            ((shop.INITIAL, "pods", "pod1a", "digest"), "sha256:" + "c" * 64),
+            ((shop.EQUIVALENT, "outputs", "slo-result", "uid"), "foreign"),
+            ((shop.EQUIVALENT, "outputs", "config-result", "resourceVersion"), "1"),
+            ((shop.CHANGED, "generation"), 3),
+            ((shop.CHANGED, "pods"), {}),
+            ((shop.RESTARTED, "writer", "current", "uid"), "before"),
+            ((shop.RESTARTED, "writer", "current", "container"), "old"),
+            ((shop.RESTARTED, "shop", "outputs", "config-result", "resourceVersion"), "4"),
+            ((shop.RESUMED, "writer", "deploymentUid"), "replacement"),
+            ((shop.RESUMED, "shop"), shop_example()[shop.CHANGED]),
+        ):
+            changed = json.loads(original)
+            row = next(c for c in changed["checks"] if c["check"] == path[0])
+            *parents, key = ("evidence", *path[1:])
+            target = row
+            for part in parents:
+                target = target[part]
+            target[key] = value
+            report.write_bytes(gate.encoded(changed))
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "reactive-shop"):
                 gate.report_hashes(results)
 
     def test_scenario_requires_all_named_checks_and_evidence(self):

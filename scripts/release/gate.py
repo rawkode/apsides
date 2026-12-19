@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import package_cli
+import shop_evidence
 
 ARCHIVE = "aps-linux-amd64.tar.gz"
 BOM = "aps.cdx.json"
@@ -62,13 +63,7 @@ SCENARIOS = {
         "3-chained-handler-reads-the-whole-output",
         "4-restart-seeds-and-rewrites-nothing",
     },
-    "reactive-shop": {
-        "twelve-decisions-and-two-serving-pods",
-        "equivalent-edit-keeps-both-pods",
-        "effective-edit-replaces-both-pods-once",
-        "restart-preserves-checkpoints-and-replicas",
-        "replacement-processes-fresh-input-without-rollout",
-    },
+    "reactive-shop": shop_evidence.CHECKS,
     "runtime-credentials": {
         "a-writers-carry-policy-image-pull-secrets", "b-projected-token-bound-to-the-proxy-pod",
         "c-declared-capabilities-gaps-and-denials", "d-subject-access-reviews-match",
@@ -235,6 +230,8 @@ def report_hashes(results):
                         and c["evidence"] for c in checks)
                 and {c["check"] for c in checks} == expected,
                 "failed or incomplete acceptance: " + scenario)
+        if scenario == "reactive-shop":
+            shop_evidence.verify({check["check"]: check["evidence"] for check in checks})
         reports[scenario] = hashlib.sha256(raw).hexdigest()
     return reports
 

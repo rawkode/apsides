@@ -12,6 +12,8 @@ Two clean runners build the distribution and generate normalized archives and Cy
 
 The acceptance job downloads only the candidate artifact ID from this run. It checks digests before extraction, validates the asset tree, regenerates the SBOM and passes the relocated executable to `acceptance-prepare --aps`. Nine native kind scenarios exercise this distribution with the suite's ephemeral **test** trust authority. Every scenario must report exactly its expected check names, a nonempty evidence object for each successful check and confirmed cluster removal. The job then compares the tested binary and assets with the pristine archive again. Optional GitOps integrations, other architectures and production identities need separate qualification.
 
+For the shop, [the receipt checker](shop_evidence.py) reconstructs both expected response digests from each Pod UID and the public flags. It checks all twelve input and output version pairs, the single rollout, stable replicas during restart and a fresh checkpoint from the same replacement writer. This checks report consistency. The producing job remains responsible for observing the cluster.
+
 The signing job takes no checkout and executes no candidate files. It checks main again, requires all nine receipt hashes and matches the tested binary digest to the staged SBOM, then verifies independent approval and generates GitHub Sigstore SLSA provenance over all five files and a CycloneDX attestation on the archive. It verifies both bundles before retaining the result. These are CLI distribution attestations. The separate `aps verify-release` command validates a controller's own `release.json`, compiler policy and signer trust.
 
 ## Approve one run
