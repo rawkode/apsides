@@ -5,7 +5,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
-from config_delivery import AFTER, BASE, BEFORE, IMAGE, Reading, check_source, observe, reader, retire, status
+from config_delivery import (AFTER, BASE, BEFORE, IMAGE, Reading, check_source, config_delivery,
+                             observe, reader, reader_spec, retire, status, verify_reader)
 from lab import Hold
 
 
@@ -13,14 +14,16 @@ UID = "31354f11-b2ac-40d1-a9d5-0337d04d6990"
 OTHER = "089dd1a0-a8a8-4ed0-9463-13a7cebd41e4"
 
 
-def pod(uid=UID, *, restarts=0, container="one", version="21", exit_code=None):
+def pod(uid=UID, *, restarts=0, container="one", version="21", exit_code=None, name="reader"):
     current = {"name": "reader", "restartCount": restarts, "containerID": container, "ready": True}
     state = {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}],
              "containerStatuses": [current]}
     if exit_code is not None:
+        name = "candidate"
         state["phase"] = "Failed"
         current.update(ready=False, state={"terminated": {"reason": "Error", "exitCode": exit_code}})
-    return {"metadata": {"uid": uid, "resourceVersion": version}, "status": state}
+    return {"metadata": {"name": name, "namespace": "compat", "uid": uid, "resourceVersion": version},
+            "spec": reader_spec(name), "status": state}
 
 
 def line(pattern, sequence, uid=UID):
@@ -63,6 +66,65 @@ class DeliveryTests(unittest.TestCase):
             with self.assertRaises(Hold):
                 observe(self.c, "reader", UID, "ABA", self.prior)
 
+    def test_every_coherent_sample_advances_the_floor(self):
+        def poll_twice(check, _):
+            self.assertIsNone(check())
+            return check()
+
+        with patch("config_delivery.until", side_effect=poll_twice):
+            for sequence in (4, 5):
+                self.c.k.side_effect = [line("AAA", 5), line("ABA", sequence)]
+                with self.assertRaises(Hold):
+                    observe(self.c, "reader", UID, "ABA", self.prior)
+            self.c.k.side_effect = [line("AAA", 5), line("ABA", 6)]
+            self.assertEqual(observe(self.c, "reader", UID, "ABA", self.prior).sequence, 6)
+
+    def test_frozen_stable_log_after_failure_prevents_deletion(self):
+        # Exercise the complete ordering up to the unsafe deletion boundary.
+        def poll(check, message):
+            result = check() or check()
+            if not result:
+                raise Hold(message)
+            return result
+
+        def get(_, resource):
+            name = resource.removeprefix("pod/")
+            return pod(name=name, exit_code=7 if name == "candidate" else None)
+
+        settings = {"metadata": {"uid": OTHER, "resourceVersion": "1"}}
+        updated = {"metadata": {"uid": OTHER, "resourceVersion": "2"}}
+        self.c.get.side_effect = get
+        self.c.k.side_effect = [line("AAA", 2), line("AAA", 3), line("ABA", 6), line("BBB", 1),
+                                line("AAA", 10), line("AAA", 10), line("AAA", 10)]
+        with (patch("config_delivery.config", return_value=settings),
+              patch("config_delivery.mutate", return_value=updated),
+              patch("config_delivery.reader", return_value=UID),
+              patch("config_delivery.check_source"), patch("config_delivery.retire") as retire_call,
+              patch("config_delivery.until", side_effect=poll),
+              self.assertRaisesRegex(Hold, "reader did not load")):
+            config_delivery(self.c)
+        retire_call.assert_not_called()
+        self.assertEqual(self.c.k.call_count, 7)
+
+    def test_reject_redirected_config_references_even_if_values_match(self):
+        for field in ("source", "both", "key", "mount", "subPath"):
+            stable = pod(name="stable")
+            spec = stable["spec"]
+            container = spec["containers"][0]
+            ref = container["env"][1]["valueFrom"]["configMapKeyRef"]
+            if field in ("source", "both"):
+                spec["volumes"][0]["configMap"]["name"] = "other-rollback"
+                if field == "both":
+                    ref["name"] = "other-rollback"
+            elif field == "key":
+                ref["key"] = "other"
+            elif field == "mount":
+                container["volumeMounts"][0]["mountPath"] = "/other"
+            else:
+                container["volumeMounts"][1]["subPath"] = "other"
+            with self.assertRaises(Hold):
+                verify_reader(stable, "stable")
+
     def test_reader_uses_the_reviewed_fixture_base_and_command(self):
         fixture = Path(__file__).resolve().parents[1] / "scripts/fixture-image/Dockerfile"
         self.assertIn("FROM " + IMAGE.removeprefix("docker.io/library/"), fixture.read_text().splitlines())
@@ -75,10 +137,10 @@ class DeliveryTests(unittest.TestCase):
 
         self.c.k.side_effect = create
         edit = {}
-        self.assertEqual(reader(self.c, "reader", "settings"), UID)
+        self.assertEqual(reader(self.c, "reader"), UID)
         for edit in ({"image": "unreviewed"}, {"command": ["/bin/false"]}):
             with self.assertRaises(Hold):
-                reader(self.c, "reader", "settings")
+                reader(self.c, "reader")
 
     def test_candidate_must_exit_for_the_injected_failure(self):
         for code in (137, 7.0):

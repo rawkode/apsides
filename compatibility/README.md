@@ -62,13 +62,14 @@ Both partner scenarios above run the same [configuration experiment](config_deli
 on their disposable cluster. The reader runs as UID 65532 using the digest-pinned
 Bash base. The application reports its Pod UID, sample number and SHA-256 digests
 of the environment variable, ordinary ConfigMap volume and `subPath` file, in
-that order. The test brackets each sample with live status reads. A restart,
+that order. The test brackets each sample with live status reads. It checks the
+admitted command, environment references, volumes and mount paths. A restart,
 unexpected replacement, conflicting sample or changed source fails the check.
 
 | Case | Expected application observations |
 | --- | --- |
 | B7 | Start with `AAA`. Edit the source in place and wait for `ABA` in the same container. Only the volume changes. Start a new Pod and require `BBB`. |
-| B8 | Keep the stable Pod on an immutable ConfigMap. Require the candidate to exit with code 7. Confirm a later stable sample, delete the stable Pod with UID and resource version preconditions, then recreate it. All three stable readings must be `AAA` from the same retained ConfigMap. |
+| B8 | Keep the stable Pod on an immutable ConfigMap. Require the candidate to exit with code 7. After observing the failure, record a stable sample and wait for a newer one from the same process. Delete the stable Pod with UID and resource version preconditions, then recreate it. All four stable readings must be `AAA` from the same retained ConfigMap. |
 
 An isolated single-node Kubernetes v1.34.3 run with a scheduler, kubelet and
 containerd reproduced both sequences. This checks the consumption modes and

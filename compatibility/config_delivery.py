@@ -63,34 +63,58 @@ def config(c, name, immutable=False):
     })
 
 
-def reader(c, name, cm, *, failing=False):
+def reader_spec(name):
+    cm = "rollback" if name == "stable" else "settings"
+    failing = name == "candidate"
     container = {
         "name": "reader", "image": IMAGE, "command": ["/bin/sh", "-c", "exit 7" if failing else READER],
         "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]},
                             "readOnlyRootFilesystem": True},
-        "env": [{"name": "POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}},
+        "env": [{"name": "POD_UID", "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}}},
                 {"name": "VERSION", "valueFrom": {"configMapKeyRef": {"name": cm, "key": "version"}}}],
         "volumeMounts": [{"name": "settings", "mountPath": "/settings", "readOnly": True},
                          {"name": "settings", "mountPath": "/tmp/snapshot", "subPath": "version",
                           "readOnly": True}],
     }
+    return {
+        "restartPolicy": "Never", "automountServiceAccountToken": False,
+        "enableServiceLinks": False, "terminationGracePeriodSeconds": 1,
+        "securityContext": {"runAsUser": 65532, "runAsGroup": 65532, "runAsNonRoot": True,
+                            "seccompProfile": {"type": "RuntimeDefault"}},
+        "containers": [container],
+        "volumes": [{"name": "settings", "configMap": {"name": cm, "defaultMode": 0o644}}],
+    }
+
+
+def verify_reader(pod, name):
+    expected = reader_spec(name)
+    spec = pod["spec"]
+    containers = spec["containers"]
+    require(pod["metadata"]["name"] == name and pod["metadata"]["namespace"] == NAMESPACE
+            and len(containers) == 1 and not spec.get("initContainers") and not spec.get("ephemeralContainers")
+            and all(canonical(spec.get(k)) == canonical(v) for k, v in expected.items() if k != "containers"),
+            "configuration Pod or volume changed")
+    # Kubelet can update status and the API defaults fields such as the pull
+    # policy. Bind all reader inputs, including the UID field and subPath.
+    actual = containers[0]
+    require(all(canonical(actual.get(k)) == canonical(v) for k, v in expected["containers"][0].items())
+            and not any(actual.get(k) for k in ("args", "envFrom", "lifecycle")),
+            "reader image, command or configuration references changed")
+
+
+def reader(c, name):
     pod = mutate(c, "create", "pods", {
         "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": NAMESPACE},
-        "spec": {"restartPolicy": "Never", "automountServiceAccountToken": False,
-                 "enableServiceLinks": False, "terminationGracePeriodSeconds": 1,
-                 "securityContext": {"runAsUser": 65532, "runAsGroup": 65532, "runAsNonRoot": True,
-                                     "seccompProfile": {"type": "RuntimeDefault"}},
-                 "containers": [container], "volumes": [{"name": "settings", "configMap": {"name": cm}}]},
+        "spec": reader_spec(name),
     })
-    containers = pod["spec"]["containers"]
-    require(len(containers) == 1 and containers[0]["image"] == IMAGE
-            and containers[0]["command"] == container["command"], "reader image or command changed")
+    verify_reader(pod, name)
     return identity(pod)
 
 
 def status(c, name, uid, *, failure=False):
     obj = c.get(NAMESPACE, "pod/" + name)
     require(obj and identity(obj) == uid, "replaced configuration Pod")
+    verify_reader(obj, name)
     state = obj.get("status", {})
     statuses = state.get("containerStatuses", [])
     if not statuses:
@@ -119,6 +143,7 @@ def observe(c, name, uid, expected, prior=None):
     revisions = {sha256(value.encode()).hexdigest(): label for value, label in ((BEFORE, "A"), (AFTER, "B"))}
 
     def sample():
+        nonlocal prior
         before = status(c, name, uid)
         if not before:
             return None
@@ -142,6 +167,7 @@ def observe(c, name, uid, expected, prior=None):
         if reading.pattern != expected:
             # Only the pre-edit state may persist while waiting for volume refresh.
             require(expected == "ABA" and reading.pattern == "AAA", "unexpected configuration state")
+            prior = reading
             return None
         return reading
 
@@ -176,8 +202,8 @@ def config_delivery(c):
     rollback = config(c, "rollback", immutable=True)
     check_source(c, "settings", settings, BEFORE)
     check_source(c, "rollback", rollback, BEFORE)
-    initial = reader(c, "reader", "settings")
-    stable = reader(c, "stable", "rollback")
+    initial = reader(c, "reader")
+    stable = reader(c, "stable")
     first = observe(c, "reader", initial, "AAA")
     original = observe(c, "stable", stable, "AAA")
 
@@ -186,16 +212,19 @@ def config_delivery(c):
             and updated["metadata"]["resourceVersion"] != settings["metadata"]["resourceVersion"],
             "source edit did not advance in place")
     live = observe(c, "reader", initial, "ABA", first)
-    replacement = reader(c, "replacement", "settings")
+    replacement = reader(c, "replacement")
     fresh = observe(c, "replacement", replacement, "BBB")
     check_source(c, "settings", updated, AFTER)
 
-    candidate = reader(c, "candidate", "settings", failing=True)
+    candidate = reader(c, "candidate")
     until(lambda: status(c, "candidate", candidate, failure=True), "candidate did not fail as expected")
-    retained = observe(c, "stable", stable, "AAA", original)
+    # The latest line might predate the failure. Sample once after observing
+    # exit 7, then require the same process to report another reading.
+    baseline = observe(c, "stable", stable, "AAA", original)
+    retained = observe(c, "stable", stable, "AAA", baseline)
     check_source(c, "rollback", rollback, BEFORE)
     retire(c, stable, retained.version)
-    recovered = reader(c, "stable", "rollback")
+    recovered = reader(c, "stable")
     require(len({initial, stable, replacement, candidate, recovered, identity(updated), identity(rollback)}) == 7,
             "configuration fixture identity reused")
     restored = observe(c, "stable", recovered, "AAA")
@@ -207,6 +236,6 @@ def config_delivery(c):
                "samePodSamples": [first.sequence, live.sequence], "restarts": 0},
         "B8": {"original": stable, "recovered": recovered, "rollback": identity(rollback),
                "candidate": candidate, "exitCode": 7,
-               "observed": [original.pattern, retained.pattern, restored.pattern],
-               "samePodSamples": [original.sequence, retained.sequence]},
+               "observed": [original.pattern, baseline.pattern, retained.pattern, restored.pattern],
+               "samePodSamples": [original.sequence, baseline.sequence, retained.sequence]},
     }

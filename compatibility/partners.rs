@@ -16,11 +16,13 @@ use tokio::{process::Command, time::timeout};
 // Check the configuration experiment independently of the partner's
 // success flag. A Ready Pod alone says nothing about its loaded values.
 fn verified_configuration(value: &Value) -> bool {
-    let fresh = |samples: &Value| {
-        let Some([first, next]) = samples.as_array().map(Vec::as_slice) else {
-            return false;
-        };
-        matches!((first.as_u64(), next.as_u64()), (Some(a), Some(b)) if 0 < a && a < b)
+    let fresh = |samples: &Value, count| {
+        samples.as_array().is_some_and(|seq| {
+            seq.len() == count
+                && seq.windows(2).all(|pair| {
+                    matches!((pair[0].as_u64(), pair[1].as_u64()), (Some(a), Some(b)) if 0 < a && a < b)
+                })
+        })
     };
     let delivery = &value["B7"];
     let recovery = &value["B8"];
@@ -51,10 +53,10 @@ fn verified_configuration(value: &Value) -> bool {
     delivery["order"] == json!(["environment", "volume", "subPath"])
         && delivery["observed"] == json!(["AAA", "ABA", "BBB"])
         && delivery["restarts"] == 0
-        && recovery["observed"] == json!(["AAA", "AAA", "AAA"])
+        && recovery["observed"] == json!(["AAA", "AAA", "AAA", "AAA"])
         && recovery["exitCode"] == 7
-        && fresh(&delivery["samePodSamples"])
-        && fresh(&recovery["samePodSamples"])
+        && fresh(&delivery["samePodSamples"], 2)
+        && fresh(&recovery["samePodSamples"], 3)
 }
 
 #[test]
@@ -68,7 +70,7 @@ fn configuration_requires_fresh_reports_from_the_original_and_recreated_pods() {
         },
         "B8": {
             "original": uid(4), "recovered": uid(5), "candidate": uid(6), "rollback": uid(7),
-            "observed": ["AAA", "AAA", "AAA"], "samePodSamples": [3, 70], "exitCode": 7
+            "observed": ["AAA", "AAA", "AAA", "AAA"], "samePodSamples": [3, 69, 70], "exitCode": 7
         },
     });
     assert!(verified_configuration(&report));
@@ -76,7 +78,12 @@ fn configuration_requires_fresh_reports_from_the_original_and_recreated_pods() {
         ("B7", "observed", json!(["AAA", "AAA", "BBB"])),
         ("B7", "samePodSamples", json!([41, 41])),
         ("B7", "restarts", json!(false)),
-        ("B8", "samePodSamples", json!([4, 3])),
+        ("B8", "samePodSamples", json!([3, 70])),
+        ("B8", "samePodSamples", json!([3, 70, 70])),
+        ("B8", "samePodSamples", json!([3, 70, 69])),
+        ("B8", "samePodSamples", json!([3, 2, 70])),
+        ("B8", "samePodSamples", json!([3, true, 70])),
+        ("B8", "observed", json!(["AAA", "AAA", "AAA"])),
         ("B8", "rollback", json!(uid(3))),
         ("B8", "recovered", json!(uid(4))),
         ("B8", "candidate", Value::Null),
