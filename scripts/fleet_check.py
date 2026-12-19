@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from fleet_drills import check_edge, check_handoff, check_restore
+
 ROOT = Path(__file__).resolve().parents[1]
 APS = ROOT / "target/debug/aps"
 PY = sys.executable
@@ -68,7 +70,8 @@ def contracts(work):
     run("cargo", "test", "--locked", "-p", "platform", "--features", "deployer", "fleet_access")
     run("cargo", "test", "--locked", "-p", "cli", "--bin", "aps", "--", "commands::fleet::")
     for folder in ("examples/fleet", "examples/fleet/ci", "examples/fleet/capacity",
-                   "examples/fleet/traffic", "examples/fleet/outage", "compatibility"):
+                   "examples/fleet/traffic", "examples/fleet/outage", "examples/fleet/restore",
+                   "compatibility"):
         run(PY, "-m", "unittest", "discover", "-s", folder, "-v")
     run(PY, "tests/test_release_workflow.py")
     with tempfile.TemporaryDirectory(prefix="aps-waves-") as folder:
@@ -83,6 +86,7 @@ def contracts(work):
                 not all(item["head"] == heads[0]["head"] for item in heads)):
             raise RuntimeError("delivery audit mismatch")
     check_outage(run(PY, "-B", "examples/fleet/outage/run.py", report=work / "outage.json"))
+    check_restore(run(PY, "-B", "examples/fleet/restore/run.py", report=work / "restore.json"))
     reactions(work)
 
 
@@ -105,6 +109,11 @@ def api(work):
             "exchangeOnHold": 0, "scheduler": "unmeasured"}:
         raise RuntimeError("missing placement preflight checks")
     run(PY, "examples/fleet/lab/admission.py")
+    inputs = {**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE)}
+    for name, check in (("handoff", check_handoff), ("routing", check_edge)):
+        folder = ROOT / "examples/fleet" / name
+        run(PY, "-B", "-m", "unittest", "discover", "-s", folder, "-v", env=inputs)
+        check(run(PY, "-B", folder / "run.py", env=inputs, report=work / f"{name}.json"))
     run(PY, "-m", "unittest", "discover", "-s", "examples/fleet/previews", "-v")
     reactive = reactive_test(work / "reactive-api.json", "locked_bundles_reach_the_kubernetes_api")
     if (reactive["fixtures"] != 12 or reactive["invocations"] < 70
