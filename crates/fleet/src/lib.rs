@@ -12,6 +12,8 @@ pub mod fence;
 pub mod identity;
 #[cfg(feature = "coordinator")]
 pub mod inbox;
+#[cfg(feature = "coordinator")]
+pub mod placement;
 pub mod profile;
 pub mod projection;
 pub mod signature;
