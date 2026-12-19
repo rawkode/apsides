@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from fleet_drills import check_edge, check_flux, check_handoff, check_restore, check_scheduling
+from fleet_drills import check_argo, check_edge, check_flux, check_handoff, check_restore, check_scheduling
 
 ROOT = Path(__file__).resolve().parents[1]
 APS = ROOT / "target/debug/aps"
@@ -74,6 +74,7 @@ def contracts(work):
                    "compatibility"):
         run(PY, "-m", "unittest", "discover", "-s", folder, "-v")
     run(PY, "tests/test_release_workflow.py")
+    run(PY, "-IB", "compatibility/argo_local/test_argo_local.py")
     with tempfile.TemporaryDirectory(prefix="aps-waves-") as folder:
         root = Path(folder)
         run(PY, "examples/fleet/demo.py", "--output", root / "matrix", report=work / "matrix.json")
@@ -126,12 +127,20 @@ def api(work):
     run(PY, "examples/fleet/capacity/run.py", "--aps", APS, report=work / "capacity.json")
 
 
-def reactive_test(report, name, *, binary_path=None):
+def reactive_test(report, name, *, binary_path=None, images=None):
     run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive_api", name,
         "--", "--ignored", "--exact", "--nocapture",
         env={**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE), "APSIDES_REACTIVE_REPORT": str(report),
+             **({"APSIDES_ARGO_CACHE": str(images)} if images else {}),
              "PATH": binary_path or os.environ["PATH"]})
     return json.loads(report.read_bytes())
+
+
+def argo(work):
+    images = Path(os.environ.get("APSIDES_ARGO_CACHE", ROOT / "work/compatibility/argo-cache")).resolve()
+    run(PY, "-IB", "compatibility/argo_local/images.py", "--cache", images)
+    run(PY, "-IB", "compatibility/argo_local/test_argo_local.py")
+    check_argo(reactive_test(work / "argo.json", "capacity_reaches_argo_cd", images=images))
 
 
 def flux(work):
@@ -220,7 +229,8 @@ def partners(work):
 
 
 if __name__ == "__main__":
-    checks = {"contracts": contracts, "api": api, "traffic": traffic, "partners": partners, "flux": flux}
+    checks = {"contracts": contracts, "api": api, "traffic": traffic, "partners": partners,
+              "flux": flux, "argo": argo}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", choices=checks)
     args = parser.parse_args()

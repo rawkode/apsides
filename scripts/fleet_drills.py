@@ -1,10 +1,34 @@
 """Acceptance checks for the rollback, ownership and routing evidence."""
+import json
 from pathlib import Path
 import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "compatibility"))
-from pins import LIVE, PODINFO
+from pins import LIVE, PODINFO, pinned
+
+
+# Local Git commits have a fixed author, timestamp and base. These are
+# overlay identities, separate from the upstream example repository pin.
+ARGO_COMMITS = [
+    "25cd5a34b977961c9be1b6a421fa331a03a3d770",
+    "d4c22d6b41d67f143b438a7cfc781e0e0951acd0",
+    "afd878bd16bca73a8509f816099646474360035d",
+]
+
+
+def check_argo(report):
+    expected = {
+        "passed": True, "argo": "v3.3.8", "kubernetes": "v1.34.3", "commits": ARGO_COMMITS,
+        "missingValues": "ComparisonError", "markerPruned": True, "generations": [1, 2, 3, 4],
+        "replicas": [2, 3, 1, 3], "stableUIDs": True, "selfHealed": True, "readiness": "simulated",
+        "fixtures": 12, "invocations": 26, "decision": {
+            "subject": pinned("gcr.io/google-samples/gb-frontend:v5").split("@")[1],
+            "scenario": "capacity", "reason": "scheduled-demand", "replicas": 3, "namespace": "helm-guestbook",
+            "hpa": "held", "stale": "held", "values": "8ef9861b6aa099f3c5a22fe09117c06f49b22c054c0a0fd1746da65131c7a58b",
+            "parent": ARGO_COMMITS[1], "commit": ARGO_COMMITS[2], "remote": False}}
+    if json.dumps(report, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise RuntimeError("unexpected Argo CD review, controller behavior or availability claim")
 
 
 # Pin both encodings against the reviewed pre-production Podinfo overlay.

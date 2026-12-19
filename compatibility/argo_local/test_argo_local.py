@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from argo_local.evidence import Drill, timestamp, tracked, verified
-from lab import Hold
+from lab import Hold, digest, guestbook_values
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from fleet_drills import ARGO_COMMITS, check_argo
 from argo_local.fixture import APP, NS
 from argo_local.images import checked
 from argo_local.sandbox import verify_private
@@ -61,6 +63,25 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(verified(manual, self.spec, False, "2025-01-01T00:00:00Z"))
         self.app["operation"] = {"sync": {}}
         self.assertFalse(verified(self.app, self.spec, False, "2025-01-01T00:00:00Z"))
+
+    def test_capacity_report_rejects_replayed_values_and_readiness(self):
+        values = guestbook_values(3)
+        decision = {"scenario": "capacity", "reason": "scheduled-demand", "replicas": 3, "namespace": NS,
+                    "subject": values["image"]["tag"].split("@")[1], "hpa": "held", "stale": "held",
+                    "values": digest(values), "parent": ARGO_COMMITS[1], "commit": ARGO_COMMITS[2],
+                    "remote": False}
+        report = {"passed": True, "argo": "v3.3.8", "kubernetes": "v1.34.3", "commits": ARGO_COMMITS.copy(),
+                  "missingValues": "ComparisonError", "markerPruned": True, "generations": [1, 2, 3, 4],
+                  "replicas": [2, 3, 1, 3], "stableUIDs": True, "selfHealed": True, "readiness": "simulated",
+                  "fixtures": 12, "invocations": 26, "decision": decision}
+        check_argo(report)
+        for change in ({"values": digest(guestbook_values(2))}, {"parent": ARGO_COMMITS[0]}, {"replicas": 2},
+                       {"commit": "a" * 40}, {"remote": True}, {"stale": "allowed"}):
+            with self.assertRaises(RuntimeError):
+                check_argo({**report, "decision": {**decision, **change}})
+        for change in ({"readiness": "ready"}, {"markerPruned": 1}, {"replicas": [2, 3, 3, 3]}):
+            with self.assertRaises(RuntimeError):
+                check_argo({**report, **change})
 
     def test_compared_source_is_bound_to_the_requested_chart(self):
         self.app["status"]["sync"]["comparedTo"]["source"]["path"] = "other"

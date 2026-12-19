@@ -7,6 +7,32 @@ It exercises real Git fetches, manifest generation, application comparison,
 automatic sync, pruning and self-healing. A separate test identity supplies
 Deployment status. **No Pods run.**
 
+## Triggering a change from TypeScript
+
+Run `cuenv task fleetArgoTest` from the repository root on a compatible
+worker. The task provisions both caches and runs the locked V8 bundles via
+[the reactive API harness](../../crates/cli/tests/reactive_api.rs). Its
+[capacity advisor](advisor.py) uses the observed guestbook image digest and
+two current replicas. A delegated autoscaling input must hold. For a fixed
+workload the [TypeScript policy](../../examples/reactive/handlers/capacity.ts)
+proposes three replicas for a scheduled 285 requests per second at a budget
+of 100 per replica. The input is synthetic. It exercises the warm-up
+decision without a benchmark.
+
+The private Git owner checks the source and output versions, deadline,
+target identity and absence of an HPA before publishing and selecting
+the next review. Only the local Git owner writes the chart. Argo owns the
+deployment. The handler cannot patch it and the sync identity cannot patch
+a handler output. After self-healing, the original proposal is stale. The
+[report gate](../../scripts/fleet_drills.py) checks the guestbook digest,
+review commit chain, values, decision and generation sequence. See
+`work/fleet-evidence/argo-*/argo.json` and the sibling `passed` marker.
+
+The standalone commands below run the same controller transitions with an
+explicit three-replica fixture. Only the integrated task exercises the
+TypeScript path. Normal CI includes the offline checks. The namespace
+requirement makes the live task opt-in on a suitable runner.
+
 ## Runner and commands
 
 Use a disposable, trusted, non-root Linux x86-64 worker with Python 3.12,
@@ -27,19 +53,19 @@ The first command below uses the existing [partner downloads](../README.md).
 Skip the corresponding fetch when a complete cache is already available.
 
 ```sh
-export APSIDES_COMPAT_CACHE="$PWD/work/compatibility-cache"
-export ARGO_IMAGES="$PWD/work/argo-local-images"
+export APSIDES_COMPAT_CACHE="$PWD/work/compatibility/cache"
+export APSIDES_ARGO_CACHE="$PWD/work/compatibility/argo-cache"
 python3 -B compatibility/fetch.py --cache "$APSIDES_COMPAT_CACHE" --live
-python3 -IB compatibility/argo_local/images.py --cache "$ARGO_IMAGES"
+python3 -IB compatibility/argo_local/images.py --cache "$APSIDES_ARGO_CACHE"
 ```
 
-Run the six offline controls and the API drill with no external network
+Run the offline controls and the API drill with no external network
 dependency. The live command returns one compact JSON document on success.
 
 ```sh
 python3 -IB compatibility/argo_local/test_argo_local.py
 python3 -IB compatibility/argo_local/run.py \
-  --cache "$APSIDES_COMPAT_CACHE" --images "$ARGO_IMAGES"
+  --cache "$APSIDES_COMPAT_CACHE" --images "$APSIDES_ARGO_CACHE"
 ```
 
 [The OCI reader](images.py) starts at the two [checked-in index digests](../pins.py).
@@ -92,8 +118,10 @@ in turn and keeps automated sync, self-healing and prune enabled.
 Each successful checkpoint requires the exact requested and compared
 source, destination, reported Git revision, successful operation revision,
 healthy sync, expected inventory and Argo tracking. The reader checks
-the live Deployment footprint, Service ports and selector, UIDs and current
-simulated readiness. The offline tests reject stale or manual operations,
+the full Deployment and Service specs against strict API dry-runs, with
+the allocated ClusterIP handled independently. It rechecks the read set
+and requires a newer automated operation at or after each trigger within
+the deadline. It also checks UIDs and current simulated readiness. The offline tests reject stale or manual operations,
 foreign inventory, modified source, shared networking and damaged blobs.
 
 Three local runs returned the same commit sequence, Deployment generations

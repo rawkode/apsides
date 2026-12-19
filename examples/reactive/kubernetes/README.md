@@ -136,6 +136,13 @@ three real reconcilers against a copy of the reviewed Git change. Use
 a prune, a field conflict, repair after restart and rollback. This API-only
 test leaves application health for the cluster suite.
 
+For Argo CD, use the [private guestbook drill](../../../compatibility/argo_local/README.md)
+on an isolated Linux runner that permits unprivileged network namespaces.
+`cuenv task fleetArgoTest` exercises the capacity handler, then runs
+the partner's repository server and application controller through a
+missing-values rejection, promotion, prune and automatic drift repair.
+A separate status writer simulates Pod readiness.
+
 ## Blue-green and canary probes with real application responses
 
 Use the [traffic prerequisites and pinned images](../../fleet/traffic/README.md)
