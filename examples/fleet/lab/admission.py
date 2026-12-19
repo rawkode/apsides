@@ -12,7 +12,7 @@ from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 from urllib.error import URLError
 
 from control_plane import control_plane, ports, stop
-from exercise import (CONTROL, HERE, NS, PROFILE, USERS, cm_url, create, identity, resources,
+from exercise import (CONTROL, HERE, NS, PROFILE, USERS, cli, cm_url, create, identity, resources,
                       role_label, wait_admission)
 from demo import ROOT, digest, write
 from drill.fixture import Fixture
@@ -64,32 +64,97 @@ def account(server, name, namespace, rules, home=CONTROL):
     return user, account["metadata"]["uid"]
 
 
-def bootstrap(server, port, active, output):
-    source = server.request(cm_url(APP))
-    source["data"] = {"projection.json": json.dumps(active["projection"], separators=(",", ":"))}
-    server.request(cm_url(APP), "PUT", source, identity("publisher"))
-    verbs = ["create", "update", "patch", "delete"]
-    user, uid = account(server, active["serviceAccount"], APP, [
+def put_projection(server, namespace, projection):
+    source = server.request(cm_url(namespace))
+    source["data"] = {"projection.json": json.dumps(projection, separators=(",", ":"))}
+    result = server.request(cm_url(namespace), "PUT", source, identity("publisher"))
+    if result["metadata"]["uid"] != projection["payload"]["binding"]["projectionUid"]:
+        raise AssertionError("replaced projection")
+
+
+def generation(server, active, original, *, probes=False):
+    """Make a real, generation-specific TokenRequest identity for this API."""
+    target = active["ticket"]["subject"]["target"]
+    namespace = active["binding"]["namespace"]
+    # Negative-control permissions for the static policy tests only.
+    verbs = ["create", "update", "patch", "delete"] if probes else ["get", "patch"]
+    workloads = ["deployments", "deployments/scale"] if probes else ["deployments"]
+    user, uid = account(server, active["serviceAccount"], namespace, [
         {"apiGroups": [""], "resources": ["services", "configmaps"], "verbs": verbs},
-        {"apiGroups": ["apps"], "resources": ["deployments", "deployments/scale"], "verbs": verbs}])
+        {"apiGroups": ["apps"], "resources": workloads, "verbs": verbs}])
+    writer = {"subject": active["ticket"]["subject"], "serviceAccountUid": uid,
+              "ir": str(original / target / "artifact/ir.json"),
+              "resolution": str(original / "resolution.json")}
+    return user, writer
+
+
+def replace_writer(path, writer):
+    temporary = path.with_suffix(".next")
+    write(temporary, writer)
+    temporary.replace(path)
+
+
+def configure(server, port, active, writers):
     server.request(NS + CONTROL + "/configmaps", "POST", {"kind": "ConfigMap", "apiVersion": "v1",
                                                           "metadata": {"name": "apsides-cutover-probe"}})
     cutover, cutover_uid = account(server, "profile-cutover", CONTROL, [
         {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": [PROFILE, "apsides-cutover-probe"],
          "verbs": ["update"]}])
-    original = output / "original"
-    writer = {"subject": active["ticket"]["subject"], "serviceAccountUid": uid,
-              "ir": str(original / "qa/artifact/ir.json"), "resolution": str(original / "resolution.json")}
     folder = server.folder
-    write(folder / "writer.json", writer)
     (folder / "token").write_text(server.identities[identity("verifier")])
     config = {"listen": f"127.0.0.1:{port}", "clusterCa": str(server.ca),
               "tokenFile": str(folder / "token"), "certificate": str(folder / "server.crt"),
               "privateKey": str(folder / "server.key"), "clientCa": str(folder / "client-ca.crt"),
               "fencePolicy": str(active["fencePolicy"]), "fenceDatabase": str(active["fenceDatabase"]),
-              "writers": {APP: str(folder / "writer.json")}, "cutoverAccountUid": cutover_uid}
+              "writers": {ns: str(path) for ns, path in writers.items()}, "cutoverAccountUid": cutover_uid}
     write(folder / "config.json", config)
+    return cutover
+
+
+def bootstrap(server, port, active, output):
+    namespace = active["binding"]["namespace"]
+    put_projection(server, namespace, active["projection"])
+    user, writer = generation(server, active, output / "original", probes=True)
+    path = server.folder / "writer.json"
+    replace_writer(path, writer)
+    cutover = configure(server, port, active, {namespace: path})
     return user, cutover, writer
+
+
+def publish_epoch(api, drill, target, applied):
+    """Witness only the source version actually admitted and read back."""
+    cluster = drill.registry["targets"][target]["clusterBinding"]
+    prior = drill.registry["clusters"][cluster]
+    profile = json.loads(applied["data"]["profile.json"])
+    drill.registry["clusters"][cluster] = {
+        **prior, "epoch": prior["epoch"] + 1, "profileRevision": profile["profileRevision"],
+        "profileDigest": digest(profile)}
+    write(drill.platform, drill.registry)
+    token = api.folder / "reader"
+    token.write_text(api.identities[identity("reader")])
+    captured = cli(drill.aps, api, drill.output, cluster, "capture", "reader",
+                   signing_key=drill.secrets / (cluster + ".der"))
+    if (captured["payload"]["resourceVersion"] != applied["metadata"]["resourceVersion"]
+            or captured["payload"]["profile"] != profile):
+        raise AssertionError("source moved during publication")
+    lane = drill.fence(target)
+    state = lane.apply("publisher", "publish", publicationId="drill-cutover", snapshot=captured)
+    if state["epoch"] != captured["payload"]["epoch"] or state.get("frozen") is not None:
+        raise AssertionError("publication did not advance the epoch")
+    drill.snapshots[cluster] = captured
+    write(drill.output / "snapshots" / (cluster + ".json"), captured)
+
+
+def refresh_projection(api, drill, target):
+    cluster = drill.registry["targets"][target]["clusterBinding"]
+    projected = drill.projection(target)
+    namespace = drill.registry["targets"][target]["namespace"]
+    put_projection(api, namespace, projected)
+    verified = cli(drill.aps, api, drill.output, target, "verify", "verifier",
+                   cluster=cluster, token=api.folder / "token")
+    if verified["profileDigest"] != projected["payload"]["binding"]["profileDigest"]:
+        raise AssertionError("live projection not verified against source")
+    drill.project(target, projected)
 
 
 def held(status):
@@ -97,7 +162,7 @@ def held(status):
         raise AssertionError(status.get("message", "expected webhook denial"))
 
 
-def register(api, port, proc):
+def register(api, port, proc, namespaces=(APP,)):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -116,7 +181,7 @@ def register(api, port, proc):
             raise AssertionError("unauthenticated client reached HTTP") from exc
     else:
         raise AssertionError("missing client certificate accepted")
-    api.request(API, "POST", registration(url, api.ca.read_bytes(), [APP]))
+    api.request(API, "POST", registration(url, api.ca.read_bytes(), list(namespaces)))
     # Do not grant a cutover exception before the fail-closed guard is serving.
     probe = NS + CONTROL + "/configmaps/apsides-cutover-probe"
     while time.monotonic() < deadline:
@@ -215,6 +280,69 @@ def check_ca(api, path, user):
     api.request(path + "/kube-root-ca.crt?dryRun=All", "PUT", obj, publisher)
 
 
+def confirm_service(api, drill, active):
+    # This lab can establish the Service UID and activation. It cannot
+    # observe Pod readiness or authorize the next promotion wave.
+    svc = NS + active["binding"]["namespace"] + "/services/shop"
+    uid = api.request(svc)["metadata"]["uid"]
+    receipt = drill.readback(active, service_uid=uid)
+    drill.record_activation(active, receipt)
+    if drill.waves.read()["verified"]:
+        raise AssertionError("activation replaced health")
+
+
+def deny_stale_projection(drill, target):
+    entry = drill.waves.read(command="preview", target=target)["requestedSubject"]
+    binding = drill.plan["targets"][target]["input"]["profile"]
+    plan = {"generation": entry["revision"], "planDigest": digest(entry), "bindingDigest": digest(binding)}
+    drill.fence(target).apply("review", "approve", target=target, plan=plan,
+                              reject="profile or projection stale")
+
+
+def patch_current(api, path, obj, user, *, deny=False):
+    url = path + "/" + obj["metadata"]["name"]
+    current = api.request(url)
+    meta = current["metadata"]
+    body = deepcopy(obj)
+    body["metadata"].update(uid=meta["uid"], resourceVersion=meta["resourceVersion"])
+    query = url + "?fieldManager=apsides-probe&fieldValidation=Strict"
+    options = {"content_type": "application/apply-patch+yaml"}
+    if deny:
+        held(api.request(query + "&dryRun=All", "PATCH", body, user, (403,), **options))
+        return
+    api.request(query + "&dryRun=All", "PATCH", body, user, **options)
+    updated = api.request(query, "PATCH", body, user, **options)
+    if updated != api.request(url) or updated["metadata"]["uid"] != meta["uid"]:
+        raise AssertionError("failed workload read-back")
+
+
+def restore_qa(api, drill, previous, applied, paths):
+    publish_epoch(api, drill, "qa", applied)
+    graph = drill.compile("rotated", json.loads(drill.catalog.read_bytes()))
+    drill.review(graph)
+    deny_stale_projection(drill, "qa")
+    refresh_projection(api, drill, "qa")
+    svc = paths["Service"] + "/shop"
+    held(api.request(svc, "PUT", api.request(svc), previous, expect=(403,)))
+    active = drill.reserve("qa")
+    user, writer = generation(api, active, drill.output / "rotated")
+    replace_writer(api.folder / "writer.json", writer)
+    resources = json.loads(Path(writer["ir"]).read_bytes())["resources"]
+    desired = next(r["desired"] for r in resources if r["kind"] == "Service")
+    patch_current(api, paths["Service"], desired, user, deny=True)
+    drill.apply_effect(active)
+    drill.finish(active, True)
+    for resource in resources:
+        patch_current(api, paths[resource["kind"]], resource["desired"], user)
+    held(api.request(svc, "PUT", api.request(svc), previous, expect=(403,)))
+    confirm_service(api, drill, active)
+    pod = api.request(paths["Deployment"] + "/shop")["spec"]["template"]["spec"]
+    if pod["containers"][0]["env"][0]["value"] != "https://shop.next.qa.example.com":
+        raise AssertionError("new QA profile did not reach the template")
+    drill.waves.audit()
+    return user
+
+
 def exercise(api, user, cutover, writer, active, drill):
     folder = api.folder
     resources = json.loads(Path(writer["ir"]).read_bytes())["resources"]
@@ -225,13 +353,14 @@ def exercise(api, user, cutover, writer, active, drill):
     # A pending activation has no authority to act as the active generation.
     held(api.request(paths["Service"] + "?dryRun=All", "POST", desired, user, expect=(403,)))
     drill.apply_effect(active)
-    drill.complete(active)
+    drill.finish(active, True)
     held(api.request(paths["Service"] + "?dryRun=All", "POST", desired, expect=(403,)))
     for field in ("serviceAccountUid", "ir"):
         write(folder / "writer.json", {**writer, field: "wrong"})
         held(api.request(paths["Service"] + "?dryRun=All", "POST", desired, user, expect=(403,)))
     write(folder / "writer.json", writer)
     check_writes(api, paths, resources, user)
+    confirm_service(api, drill, active)
     obj = api.request(svc)
     api.request(svc, "PUT", obj, user)
     held(api.request(svc, "PATCH", {"spec": {"selector": {"app": "peer"}}}, user, (403,), PATCH))
@@ -247,9 +376,10 @@ def exercise(api, user, cutover, writer, active, drill):
     next_source = api.request(source)
     profile = json.loads(next_source["data"]["profile.json"])
     profile["profileRevision"] += 1
+    profile["routing"]["dnsZone"] = "next.qa.example.com"
     next_source["data"]["profile.json"] = json.dumps(profile)
     held(api.request(source, "PUT", next_source, cutover, expect=(403,)))
-    drill.freeze("qa")
+    drill.freeze("qa", profile)
     check_ca(api, paths["ConfigMap"], user)
     held(api.request(svc, "PUT", api.request(svc), user, expect=(403,)))
     held(api.request(source, "PUT", next_source, cutover, expect=(403,)))
@@ -270,6 +400,7 @@ def exercise(api, user, cutover, writer, active, drill):
     held(api.request(svc, "PUT", api.request(svc), user, expect=(403,)))
     if api.request(svc)["spec"]["selector"] != {"app": "shop"}:
         raise AssertionError("unauthorized mutation reached storage")
+    return restore_qa(api, drill, user, applied, paths)
 
 
 def main(aps):
@@ -282,14 +413,14 @@ def main(aps):
             proc = subprocess.Popen([aps, "fleet", "admission", "--config", api.folder / "config.json"])
             try:
                 register(api, port, proc)
-                exercise(api, user, cutover, writer, active, drill)
+                user = exercise(api, user, cutover, writer, active, drill)
             finally:
                 stop(proc)
-            status = api.request(NS + APP + "/services/shop", "PUT",
-                                 api.request(NS + APP + "/services/shop"), user, expect=(500,))
+            status = api.request(NS + APP + "/services/shop", "PATCH",
+                                 {"spec": {"selector": {"app": "shop"}}}, user, (500,), PATCH)
             if "failed calling webhook" not in status["message"]:
                 raise AssertionError("absent guard did not hold")
-    print("PASS  Kubernetes mTLS admission, generation, scoped writes, projection, drain and source cutover")
+    print("PASS  Kubernetes mTLS admission, generation, scoped writes, projection, drain, witnessed cutover and reactivation")
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ def cli(aps, server, folder, target, action, user, error=None, **override):
     platform = override.get("platform", folder / "platform.json")
     ca = override.get("ca", server.ca)
     token = override.get("token", server.folder / user)
-    args = [aps, "fleet", action, "--platform", platform, "--cluster", target,
+    args = [aps, "fleet", action, "--platform", platform, "--cluster", override.get("cluster", target),
             "--ca", ca, "--token-file", token]
     if action in ("capture", "project"):
         args.extend(["--signing-key", override.get("signing_key", folder / (target + ".der"))])

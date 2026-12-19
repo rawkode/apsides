@@ -273,11 +273,11 @@ class Fixture:
     def service_identity(self, target):
         return "service-" + target
 
-    def readback(self, reservation):
+    def readback(self, reservation, *, service_uid=None):
         ticket = reservation["ticket"]
         target = ticket["subject"]["target"]
         observed = load(self._effect(target))
-        service = self.service_identity(target)
+        service = service_uid if service_uid is not None else self.service_identity(target)
         evidence = self.evidence({"registry": observed, "target": target, "ticket": ticket, "serviceUid": service})
         fields = {k: observed[k] for k in ("generation", "artifactDigest", "registryRevision")}
         return self.waves.sign("observer", "activation-receipt", {
@@ -317,14 +317,18 @@ class Fixture:
         self.waves.submit({"command": "observe", "health": signed})
 
     def complete(self, reservation, *, late=False):
-        target = reservation["ticket"]["subject"]["target"]
         receipt = self.readback(reservation)
         self.finish(reservation, True)
+        return self.record_activation(reservation, receipt, late=late, observe=True)
+
+    def record_activation(self, reservation, receipt, *, late=False, observe=False):
+        target = reservation["ticket"]["subject"]["target"]
         if late:
             self.waves.submit({"command": "reconcile", "receipt": receipt, "drain": self.drained(reservation)})
         else:
             self.waves.submit({"command": "complete", "receipt": receipt})
-            self.observe(reservation)
+            if observe:
+                self.observe(reservation)
         self.baselines[target] = receipt["payload"]["generation"]
         self.next_sequences[target] = load(self._effect(target))["nextSequence"]
         active = self.fence(target).read()["targets"][target]["active"]
