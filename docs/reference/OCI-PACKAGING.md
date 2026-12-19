@@ -204,15 +204,20 @@ image is re-inspected afterwards and must be unchanged. The argv is fixed in
   `--unsetenv-all` removes what podman would otherwise add.
 - **User.** The process runs as the invoking user's effective uid and gid
   (`--userns=keep-id` under rootless podman), so the outputs belong to that
-  user. Under rootless Docker it runs as uid 0, which the daemon maps to the
-  invoking user.
+  user. With rootless Docker, the pinned builder first runs
+  `/usr/bin/stat -c %u:%g /build/target /opt/apsides-cargo`. The two directories
+  are mounted read-only for this step. It has no source mounts. If both appear
+  owned by container root, the build uses `0:0` in the rootless namespace.
+  If both appear owned by the invoking user, the build preserves those IDs.
+  An unknown or mixed mapping stops the build before Cargo starts. This change
+  uses native compile recipe v2 and leaves older cached artifacts untouched.
 - **Probe.** Before the compile, a container with the same configuration
   prints its environment and the mounted `.cargo/config.toml`. Any variable
   added, missing or changed, for example by an engine or `containers.conf`
   default, fails the build. A cargo config that differs from the staged one
   means the engine cannot see the context, which happens with a remote
   daemon, and also fails the build.
-- **Network.** `--network=none` and `--pull=never` apply to the probe and the
+- **Network.** `--network=none` and `--pull=never` apply to all probes and the
   compile. They do not by themselves establish whole-process egress isolation
   of the host, which needs separate evidence.
 
