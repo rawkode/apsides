@@ -86,21 +86,26 @@ compile container sees, in five top-level directories:
 | Directory | Contents |
 | --- | --- |
 | `.cargo` | `config.toml`, which replaces crates.io with the vendored sources |
-| `controller` | the verified generated controller sources, with the artifact's exact `Cargo.lock` and a `Cargo.toml` whose single runtime path is relocated to `../workspace/crates/runtime` |
+| `controller` | the verified generated controller sources, with the artifact's exact `Cargo.lock` and the same `Cargo.toml` using `../workspace/crates/runtime` as the local artifact |
 | `workspace` | the workspace `Cargo.toml` and the `Cargo.toml` and `src/` of each trusted Apsides crate the controller depends on by path |
 | `vendor` | every locked crates.io crate, from `cargo vendor` |
 | `rusty-v8` | the pinned `rusty_v8` archive |
 
-Preparation first verifies the artifact with the existing artifact verifier.
-It requires the artifact's recorded `controller/Cargo.lock` and preserves its
-exact bytes, and it requires the generated `controller/Cargo.toml` to be
-exactly the supported runtime dependency contract. A locked offline `cargo
-metadata` of the artifact must name only path packages and crates.io: a path
-dependency outside the trusted crate set (`compiler-core`, `coordination`,
-`deploy`, `engine`, `inventory`, `platform`, `runtime`), a compiled target
-outside a crate's `src/` or a build script in a trusted crate fails
-preparation. No kubeconfig, credential store, JavaScript source evaluator,
-Cargo cache or unrelated workspace source is copied.
+Preparation checks the [portable workspace](CLI-DISTRIBUTION.md#moving-a-compiled-program)
+against installed sources and the recorded inventory before Cargo reads
+the package. It preserves the exact recorded `controller/Cargo.lock` and
+requires the generated `controller/Cargo.toml` to match the supported runtime
+dependency contract. Locked offline `cargo metadata` may name only crates.io
+and the controller with these local dependencies — `compiler-core`,
+`coordination`, `deploy`, `engine`, `fleet`, `inventory`, `platform` and
+`runtime`. A compiled target outside a crate's `src/` or a build script in
+a trusted crate fails preparation.
+
+The native context takes its selected runtime sources directly from the
+installation or development checkout. Every selected path and digest must
+match the artifact inventory in both directions. No kubeconfig, credential
+store, JavaScript source evaluator, Cargo cache or unrelated workspace
+source is copied.
 
 `cargo vendor --locked --offline --versioned-dirs` prepares the registry
 dependency closure from the existing local Cargo cache, and a second locked
@@ -122,8 +127,8 @@ SBOM generation and before writing `build-result.json`; any added, removed or
 changed file fails the build, naming the paths. These checks detect
 persistent accidental changes. They do not isolate the context from a
 malicious process running as the same user that changes files and restores
-them between checks. Runtime sources are the current checkout snapshot, so
-keep the trusted workspace stable during a build.
+them between checks. Keep both the artifact and the trusted installation
+or development checkout stable throughout the build.
 
 The context is kept after the build. Remove it with
 `chmod -R u+w dist/build.native-context && rm -rf dist/build.native-context`.

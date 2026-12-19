@@ -1,19 +1,19 @@
 # CLI distribution
 
-Build a relocatable, host-specific Apsides installation with:
+Run this command to build a relocatable installation for the current host.
 
 ```sh
 cuenv task packageCli
 ```
 
 The output is a fresh `work/aps-distribution` directory containing `bin/aps`,
-`asset-manifest.json`, and `share/apsides`. Move or archive the whole directory;
-add its `bin` directory to `PATH`. Copying only the executable is insufficient.
+`asset-manifest.json`, and `share/apsides`. Move or archive the whole directory
+and add its `bin` directory to `PATH`. Copying only the executable is insufficient.
 The task uses Cargo and the workspace-pinned Deno to install compiler dependencies
 and build the CLI from the same staged sources as its packaged SDK. Generated
 distributions and dependency files remain ignored.
 
-For a development-profile bundle or another output directory:
+Specify the output and target directories when building a development bundle.
 
 ```sh
 cuenv exec -- python3 scripts/package_cli.py \
@@ -26,8 +26,8 @@ The package supports macOS and Linux and includes platform-specific Oxc and
 Rolldown dependencies. Build it on the intended operating system and architecture.
 Deno, Cargo, podman or Docker, the prepared native dependency cache and the
 build profile's pinned SBOM tool remain external prerequisites for their
-respective commands; Python is needed only to run `scripts/package_cli.py`
-itself. This is not a self-contained executable.
+respective commands. Python runs the packaging and verification scripts.
+The installed CLI itself does not require Python.
 
 `share/apsides` holds the Rust sources `aps build` records as its packaging
 code, plus the manifest and sources of every other workspace member, because
@@ -43,11 +43,32 @@ assets, the CLI verifies the generated manifest against its embedded digest and
 checks the complete asset tree. Missing, additional or modified files and
 escaping symlinks fail verification. Asset traversal permits at most 20,000
 entries, depth 64, 128 MiB per file and 512 MiB in total. Restore a damaged
-installation from its original bundle rather than editing its manifest.
+installation from its original bundle.
 
-Development builds made with `cuenv task build` continue to use the source
-checkout. Neither packaging nor local compilation produces a deployable release;
-deployment still requires a release with signed provenance.
+Development builds made with `cuenv task build` use the source checkout.
+Deployment requires a separately verified release with signed provenance.
+
+## Moving a compiled program
+
+Move the **whole artifact directory**. `controller/Cargo.toml` refers to
+`../workspace/crates/runtime`. The local `workspace/` holds the root Cargo
+manifest and the manifests and Rust sources of eight trusted crates, about
+2.3 MiB in this version. It excludes registry crates, the V8 archive and compiler
+installation. Prepare the locked Cargo cache with `cargo fetch --locked` from
+the matching checkout before offline compilation. The sibling `.source`
+directory holds the separate compiler staging files. The generated controller
+can build without that directory.
+
+Use the same CLI distribution to run `aps verify --artifact <moved-directory>`.
+Verification compares the runtime sources to the installed assets and checks
+the entry point, embedded IR and every handler against the validated plan.
+Recorded files, the lock and the build-input record must be regular files.
+Symbolic links within their paths fail, even if the target has identical bytes.
+Regular hard links are permitted. The manifest is written only after offline
+lock resolution and source recording succeed. If compilation failed, choose a
+fresh output path. Recompile older artifacts with absolute runtime paths.
+Local verification checks integrity. Use `aps verify-release` to check release
+provenance.
 
 ## Verification
 
@@ -60,7 +81,34 @@ internal link, the runtime crate and the runtime base pin in turn, and checks
 that the restored tree passes again. `cuenv task packageCliTest` covers the
 packaging script.
 
-No test runs a relocated bundle with the source checkout unreadable, and no
-test runs a bundle on a Linux host. The optional [CLI release procedure](https://github.com/rawkode/apsides/blob/main/scripts/release/README.md) checks an independent signed approval over the build and acceptance receipt before issuing GitHub attestations. Hosted execution requires separately configured trust and environment controls.
-The embedded manifest checks asset integrity relative to the executable; it does
-not authenticate the executable's publisher.
+### Linux relocation test
+
+Run from a fresh checkout with Python 3.11+, the pinned Rust and Deno versions,
+`curl`, `jq`, `sha256sum` and room for two release builds. The task includes
+`packageCli`, so `work/aps-distribution` must be absent. On a supported Linux
+host, supply the matching [V8 archive](../../scripts/rusty-v8/README.md).
+
+```sh
+(
+  set -eu
+  host=$(rustc -vV | awk '/^host: / {print $2}')
+  pin=$(jq -ec --arg host "$host" '.archives[$host]' scripts/rusty-v8/pins.json)
+  archive_dir=$(mktemp -d)
+  export RUSTY_V8_ARCHIVE="$archive_dir/v8.a.gz"
+  curl -fsSL "$(echo "$pin" | jq -er .url)" -o "$RUSTY_V8_ARCHIVE"
+  echo "$(echo "$pin" | jq -er .sha256)  $RUSTY_V8_ARCHIVE" | sha256sum -c -
+  cuenv task packageCliRelocationTest
+)
+```
+
+The test compiles the reactive shop from two installation paths, compares
+every output and staging file and checks all twelve handler digests. It then
+moves both the installation and the artifact again, removes the other output
+and staging directories, verifies the artifact and builds the controller
+with frozen Cargo resolution. All local dependencies must resolve inside
+the moved artifact. The source checkout remains readable. This host build
+does not exercise the isolated [OCI build](OCI-PACKAGING.md).
+
+The [Linux release procedure](../../scripts/release/README.md) runs the test
+on both builders and requires independent signed approval before GitHub
+attestations. A matching asset manifest alone cannot authenticate the publisher.

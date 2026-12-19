@@ -25,8 +25,10 @@ its jobs complete on the candidate under review.
   changed or removed asset fails verification, including the compiler, SDK,
   lockfile, a linked dependency, the runtime crate and the runtime base pin,
   and that the restored tree passes again. `cuenv task packageCliTest` covers
-  the packaging script. No test runs a relocated bundle with checkout reads
-  denied.
+  the packaging script. The [Linux relocation test](CLI-DISTRIBUTION.md#linux-relocation-test)
+  moves a copy of the packaged CLI and verifies the moved project after
+  both compilation prefixes and output paths disappear. The test retains
+  the original distribution for comparison. The source checkout remains readable.
 - Imported namespaced resources retain their explicit plural, scope and schema
   digest through compilation and deployment review. Force apply remains a
   per-resource choice requiring explicit policy acceptance, including custom
@@ -296,19 +298,18 @@ row it answers. The main scenarios cover the following behaviors.
   holds and SIGKILL rather than a hook in the product. The acceptance reference
   lists exactly which interruption points each scenario proves.
 
-Reproducibility is checked twice: two `aps compile` runs of
-`examples/web-application` must give identical trees in the CLI tests on every
-change, and two cache-disabled `aps build` runs must give identical files,
-including the binary and OCI archive, in the nightly workflow. The compile
-check passes. The native check is re-baselining after the move to the Rust
-native build: it has not yet passed on the new pipeline, and an earlier
-statement here that it passed was not supported by a nightly run. The nightly
-`engine-parity` job compares a Docker build with a podman build; it has not
-passed yet either, so identical controllers from the two engines are a design
-goal, not an observed result. The packaging writes the final image layer and
-config itself, with every timestamp set to the build profile's
-`sourceDateEpoch`, so the OCI archive and image digest do not depend on the
-image store or on when the build ran.
+CLI tests compare two complete `aps compile` trees for
+`examples/web-application` and exercise interrupted lock resolution,
+symbolic links, missing records and rewritten reactive handlers. Each
+Linux release builder must also compare complete shop outputs at two
+installation paths and build the moved controller with frozen Cargo
+resolution.
+
+The nightly workflow separately requires two cache-disabled `aps build`
+runs to produce identical files, including the binary and OCI archive.
+Its `engine-parity` job compares Docker and Podman. Both hosted results
+remain unqualified. Packaging writes the final image layer and config
+itself, with every timestamp set to the build profile's `sourceDateEpoch`.
 
 `cuenv task authorCompilerTest` checks the declared-input and SES capability
 boundary on every CI run. A program importing a declared module compiles. An
