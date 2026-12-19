@@ -21,7 +21,11 @@ decision without a benchmark.
 
 The private Git owner checks the source and output versions, deadline,
 target identity and absence of an HPA before publishing and selecting
-the next review. Only the local Git owner writes the chart. Argo owns the
+the next review. It repeats the guard after each Application read,
+including every conflict retry, before submitting a conditional patch.
+These checks cannot make external state atomic with the API request.
+A refusal after the Git write leaves the Application on its old pin.
+Only the local Git owner writes the chart. Argo owns the
 deployment. The handler cannot patch it and the sync identity cannot patch
 a handler output. After self-healing, the original proposal is stale. The
 [report gate](../../scripts/fleet_drills.py) checks the guestbook digest,

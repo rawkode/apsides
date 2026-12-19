@@ -2,16 +2,19 @@
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from argo_local.evidence import Drill, timestamp, tracked, verified
+from argo_local.evidence import Drill, PATH, timestamp, tracked, verified
 from lab import Hold, digest, guestbook_values
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from fleet_drills import ARGO_COMMITS, check_argo
-from argo_local.fixture import APP, NS
+from argo_local.fixture import APP, DEPLOY, NS
+from argo_local.advisor import AUTOSCALERS, Capacity
+from objects import Hold as CapacityHold
 from argo_local.images import checked
 from argo_local.sandbox import verify_private
 
@@ -48,6 +51,46 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(verified(self.app, self.spec, False, previous, timestamp("2025-01-01T00:00:02Z")))
         self.app["status"]["resources"][0]["group"] = "foreign.example"
         self.assertFalse(verified(self.app, self.spec, False, previous))
+
+    def test_capacity_is_guarded_after_every_application_read(self):
+        for attempt in (1, 2):
+            for cause in ("expired", "autoscaler", "replaced", "output"):
+                reads, patches = [], []
+                before = {"metadata": {"uid": "workload", "resourceVersion": "2"}}
+
+                def invalid(reason):
+                    return cause == reason and len(reads) == attempt
+
+                def request(path, method="GET", *args, **kwargs):
+                    if path == PATH and method == "GET":
+                        reads.append(method)
+                        return {"metadata": {"uid": "app", "resourceVersion": str(len(reads))},
+                                "spec": self.spec}
+                    if path == PATH and method == "PATCH":
+                        patches.append(method)
+                        return {"code": 409}
+                    if path == DEPLOY:
+                        return ({"metadata": {"uid": "other", "resourceVersion": "2"}}
+                                if invalid("replaced") else before)
+                    self.assertEqual(path, AUTOSCALERS)
+                    hpa = {"spec": {"scaleTargetRef": {"name": NS}}}
+                    return {"metadata": {}, "items": [hpa] if invalid("autoscaler") else []}
+
+                def validate(record, *, subject):
+                    if invalid("output"):
+                        raise CapacityHold("output moved")
+
+                drill = Drill.__new__(Drill)
+                drill.api, drill.uid, drill.spec = SimpleNamespace(request=request), "app", self.spec
+                advisor = Capacity.__new__(Capacity)
+                advisor.lab = SimpleNamespace(api=drill.api, validate=validate, now=99)
+                advisor.before = before
+                advisor.record = SimpleNamespace(result={"expiresAt": "100"})
+                with (self.subTest(attempt=attempt, cause=cause), self.assertRaises(CapacityHold),
+                      patch("argo_local.advisor.time.time", lambda: 100 if invalid("expired") else 99)):
+                    drill.target("a" * 40, guard=advisor.guard)
+                self.assertEqual(len(reads), attempt)
+                self.assertEqual(len(patches), attempt - 1)
 
     def test_timeout_after_observation_does_not_count(self):
         drill = Drill.__new__(Drill)

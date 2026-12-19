@@ -89,10 +89,12 @@ class Drill:
                 "Application identity changed")
         return obj
 
-    def target(self, sha):
+    def target(self, sha, *, guard=None):
         source = self.spec["source"]
         if not self.uid:
             source["targetRevision"] = sha
+            if guard:
+                guard()
             obj = self.api.request(APPLICATIONS, "POST", self.app)
             self.uid = obj["metadata"]["uid"]
             return
@@ -100,6 +102,10 @@ class Drill:
             current = self.read()
             require(current["spec"] == self.spec, "spec changed")
             patch = conditional(current, {"source": {"targetRevision": sha}})
+            # Every read and retry can outlive the proposal. Recheck after
+            # the conditional patch has been built and before dispatch.
+            if guard:
+                guard()
             result = self.api.request(PATH, "PATCH", patch, content_type="application/merge-patch+json",
                                       expect=(200, 409))
             if result.get("code") != 409:
@@ -189,10 +195,8 @@ def exercise(api, renderer, url, commit, check, advisor=None):
     files, values, updated = prepare(renderer, "argo", "stg-eu", replicas, False)
     guard = advisor.guard if advisor else None
     second = commit(files, parent=failed, guard=guard)
-    if advisor:
-        advisor.guard()
     change_time = int(time.time())
-    drill.target(second)
+    drill.target(second, guard=guard)
     changed = drill.converge(updated, marker=False, earliest=change_time)
     # Argo records operation start times at second precision. Demand a new operation.
     time.sleep(1.1)
