@@ -1,13 +1,64 @@
 """Negative tests for the two-site fixture. No cluster, chart cache or container needed."""
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import json
 import unittest
 
 # The entrypoint sets the same isolated fixture imports as the lab.
 from flux_local import staging_wave
 from flux_local.overlay import CHART_IMAGE, IMAGE, check_workload, gateway
+from flux_local.reconcile import APPS, REVIEW, SOURCE_URL, SYNC, point
 from endpoint import PODINFO_CHART_COMMAND, expected
 from lab import Hold
+
+
+class AuthorityTests(unittest.TestCase):
+    def setUp(self):
+        self.wall, self.age = 99, 0
+        self.drill = Mock()
+        self.drill.pending_deadline.side_effect = lambda site, _: 100 if site == "stg-eu" else 110
+        pending = {site: {"ticket": {"issuedAt": 98}} for site in ("stg-eu", "stg-us")}
+        self.guard = staging_wave.Admission(self.drill, pending, lambda: self.wall, lambda: self.age)
+
+    def test_both_deadlines_apply_after_the_last_site_read(self):
+        def delayed(site, _):
+            if site == "stg-us":
+                self.wall = 100
+                return 110
+            return 100
+
+        self.drill.pending_deadline.side_effect = delayed
+        with self.assertRaisesRegex(Hold, "expired"):
+            self.guard.publish()
+        self.drill.repo.git.assert_not_called()
+
+    def test_frozen_or_regressing_wall_clock_cannot_extend_the_interval(self):
+        for wall, age in ((99, 1), (98, 0)):
+            self.wall, self.age = wall, age
+            with self.subTest(wall=wall), self.assertRaisesRegex(Hold, "expired"):
+                self.guard.publish()
+        self.drill.repo.git.assert_not_called()
+
+    def test_delay_after_reads_or_source_creation_cannot_activate_a_site(self):
+        def exercise(delay, expected):
+            writes = []
+            self.wall = 99
+            def request(path, method="GET", body=None, **kwargs):
+                if path == delay:
+                    self.wall = 100
+                if method == "GET":
+                    return {"kind": "Status"}
+                writes.append(path)
+                return {**body, "metadata": {"uid": "fixture"}}
+
+            api = Mock(request=request)
+            with self.assertRaisesRegex(Hold, "expired"):
+                point(api, "http://127.0.0.1:10000/review.git", "a" * 40, site="stg-eu",
+                      authorize=lambda: self.guard.require_current("stg-eu"))
+            self.assertEqual(writes, expected)
+            self.assertNotIn(SYNC, writes)
+        for delay in (REVIEW, APPS, SOURCE_URL):
+            with self.subTest(delay=delay):
+                exercise(delay, [SOURCE_URL] if delay == SOURCE_URL else [])
 
 
 class WorkloadTests(unittest.TestCase):

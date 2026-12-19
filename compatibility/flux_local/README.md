@@ -66,7 +66,13 @@ both directories and the pinned chart in one unreferenced Git object.
 
 Each target's signed release digest covers that commit, its directory,
 the chart pin, rendered objects, JSON values and the controller's YAML
-configuration digest. The branch update requires both pending permits.
+configuration digest. The branch update requires both pending permits. After the last API
+read, the owner checks the earlier deadline across both sites and rejects
+a backward clock. Each staging POST or PUT rechecks the site's permit
+and elapsed time immediately before dispatch. If the source response
+arrives too late, the Kustomization stays absent. An accepted request
+can still finish after expiry. This fixture does not revoke a running
+Flux controller.
 A dormant US Kustomization inserted at EU must be rejected before a
 source is created. Initial enrollment refuses an existing object of
 either kind. Updates in the first exercise require both original UIDs,

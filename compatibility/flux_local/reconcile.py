@@ -91,17 +91,24 @@ def commit(repo, release, replicas, marker, message):
     return revision, values
 
 
-def point(api, url, revision, *, site=None, prior=None):
+def point(api, url, revision, *, site=None, prior=None, authorize=None):
     """Enroll once in this single-writer lab, then require the exact pair we created."""
     spec = source_spec(url, revision)
     overlay = sync_spec(site)
+    def write(path, method, body):
+        if site is not None:
+            require(authorize is not None, "staging approval required")
+            authorize()
+        return api.request(path, method, body)
+
     current, sync = get(api, REVIEW), get(api, APPS)
     if prior is None:
         require(not current and not sync, "refusing to adopt an existing Flux source or overlay")
-        current = api.request(SOURCE_URL, "POST", {
+        current = write(SOURCE_URL, "POST", {
             "kind": "GitRepository", "apiVersion": SOURCE + "/v1",
             "metadata": {"name": "review", "namespace": APP}, "spec": spec})
-        sync = api.request(SYNC, "POST", {
+        require(current["spec"] == spec, "unexpected source admission")
+        sync = write(SYNC, "POST", {
             "kind": "Kustomization", "apiVersion": KUSTOMIZE + "/v1",
             "metadata": {"name": "apps", "namespace": APP}, "spec": overlay})
     else:
@@ -112,7 +119,7 @@ def point(api, url, revision, *, site=None, prior=None):
                 and not any(obj["metadata"].get("deletionTimestamp") for obj in (current, sync)),
                 "source or overlay changed")
         current["spec"] = spec
-        current = api.request(REVIEW, "PUT", current)
+        current = write(REVIEW, "PUT", current)
     require(current["spec"] == spec and sync["spec"] == overlay, "unexpected Flux admission")
     return revision, current["metadata"]["uid"], sync["metadata"]["uid"]
 

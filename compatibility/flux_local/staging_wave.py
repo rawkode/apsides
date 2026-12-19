@@ -6,13 +6,13 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / name) for name in
                 ("compatibility", "examples/fleet/traffic", "examples/reactive/kubernetes")]
 from staging import EU, US, Staging, objects
 from demo import digest
-from journal import now
 from exercise import USERS, control_plane
 from endpoint import PODINFO_CHART_COMMAND, authority, ingress, instance, verify
 from objects import install_route
@@ -61,7 +61,7 @@ class FluxStaging(Staging):
     def live(self, target, kind):
         return self.servers[target].request(RESOURCES[kind], user=self.users[target])
 
-    def require_pending(self, site, reservation):
+    def pending_deadline(self, site, reservation):
         self.check_profile(site)
         wave = self.waves.read()
         fence = self.fence(site).read()
@@ -72,9 +72,11 @@ class FluxStaging(Staging):
                 and "qa" in wave["verified"] and not fence["incident"] and not fence["frozen"]
                 and not target["replaced"] and permit and permit["id"] == reservation["permitId"]
                 and permit["kind"] == "activation" and permit["plan"] == target["approved"]
-                and permit["operationDigest"] == digest(["apsides.dev/fleet-activation/v1", ticket])
-                and now() < min(permit["expiresAt"], target["projectionUntil"], fence["sampleUntil"]),
-                "missing or expired staging permit")
+                and permit["operationDigest"] == digest(["apsides.dev/fleet-activation/v1", ticket]),
+                "missing staging permit")
+        qa = wave["progress"]["qa"]["health"]
+        return min(permit["expiresAt"], target["projectionUntil"], fence["sampleUntil"],
+                   qa["expiresAt"], qa["tlsValidUntil"])
 
     def approved(self, site):
         ticket = self.ticket(site)
@@ -88,15 +90,43 @@ class FluxStaging(Staging):
         return proof, values
 
 
+class Admission:
+    """Remember the earliest deadline even when a later read is delayed."""
+
+    def __init__(self, drill, pending, clock=time.time, elapsed=time.monotonic):
+        self.drill, self.pending = drill, pending
+        self.clock, self.elapsed = clock, elapsed
+        self.start, self.tick = clock(), elapsed()
+        self.last = self.start
+        self.limits = {}
+
+    def require_current(self, *sites):
+        for site in sites:
+            current = self.drill.pending_deadline(site, self.pending[site])
+            self.limits[site] = min(self.limits.get(site, current), current)
+        # No more network or journal reads between this check and dispatch.
+        deadline = min(self.limits[site] for site in sites)
+        issued = max(self.pending[site]["ticket"]["issuedAt"] for site in sites)
+        now = self.clock()
+        age = self.elapsed() - self.tick
+        require(issued <= self.last <= now < deadline and 0 <= age < deadline - self.start,
+                "staging authority expired or clock regressed")
+        self.last = now
+
+    def publish(self):
+        repo = self.drill.repo
+        self.require_current(*SITES)
+        repo.git("update-ref", MAIN, self.drill.commit, repo.base)
+
+
 @contextmanager
-def serving(drill, site, url, running, reservation):
+def serving(drill, site, url, running, admission):
     api = drill.servers[site]
     repo = drill.repo
     review_data, values = drill.approved(site)
     revision = review_data["commit"]
     require(repo.head() == revision, "branch moved")
-    drill.require_pending(site, reservation)
-    pair = point(api, url, revision, site=site)
+    pair = point(api, url, revision, site=site, authorize=lambda: admission.require_current(site))
 
     def flux_readback():
         status = observe(api, repo, url, revision, values, False, site=site)
@@ -167,15 +197,14 @@ def exercise(drill, folder):
         drill.publish(site, pending[site])
         drill.approved(site)
     repo = drill.repo
-    for site in SITES:
-        drill.require_pending(site, pending[site])
-    repo.git("update-ref", MAIN, drill.commit, repo.base)
+    admission = Admission(drill, pending)
+    admission.publish()
     with git_server(repo) as url, ExitStack() as stack:
         reject_orphan(drill.servers[EU], url, drill.commit)
         for site in SITES:
             running = stack.enter_context(controllers(drill.servers[site], folder / site))
-            stack.enter_context(serving(drill, site, url, running, pending[site]))
-            drill.require_pending(site, pending[site])
+            stack.enter_context(serving(drill, site, url, running, admission))
+            admission.require_current(site)
             drill.apply_effect(pending[site])
             drill.complete(pending[site])
             if site == EU:
