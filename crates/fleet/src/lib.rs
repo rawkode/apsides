@@ -16,6 +16,7 @@ pub mod inbox;
 pub mod placement;
 pub mod profile;
 pub mod projection;
+pub mod signals;
 pub mod signature;
 pub mod target;
 #[cfg(feature = "coordinator")]

@@ -64,6 +64,7 @@ impl Resolved {
                 && guard(ir)?.as_ref() == Some(&t.profile),
             "compiled IR does not match selected domain or locked environment",
         )?;
+        crate::signals::validate(ir)?;
         let mut service = None;
         let mut deployment = None;
         for resource in &ir.resources {

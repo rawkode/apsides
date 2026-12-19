@@ -6,32 +6,18 @@ use fleet::{
 };
 
 impl Writer {
-    pub(super) fn check(
+    pub(super) async fn check(
         &self,
         request: &Value,
         policy: &Policy,
         ns: &str,
         kind: &str,
         name: &str,
+        client: &kube::Client,
     ) -> Result<Binding> {
         let subject = &self.subject;
         let release = &subject.release;
         let identity = deploy::allocation_names(&release.registry_uid, release.sequence)?;
-        let controller = request["userInfo"]["username"]
-            == "system:serviceaccount:kube-system:deployment-controller";
-        if controller {
-            if kind != "Deployment" || request["operation"] != "UPDATE" {
-                return Err("unsupported deployment controller operation".into());
-            }
-            revision_only(&request["oldObject"], &request["object"])?;
-        } else {
-            principal(
-                request,
-                &policy.cluster.control_namespace,
-                &identity.service_account_name,
-                &self.service_account_uid,
-            )?;
-        }
         let resolution: Resolution = document(&self.resolution, "protected resolution")?;
         let entry = resolution.checked_target(&subject.target)?;
         let binding = &entry.input.profile;
@@ -50,6 +36,38 @@ impl Writer {
         {
             return Err("release or target changed".into());
         }
+        if kind == "ConfigMap"
+            && let Some(input) = ir.inputs.iter().find(|i| {
+                i.mode == compiler_core::InputMode::Observed
+                    && i.kind == "ConfigMap"
+                    && i.name == name
+                    && i.namespace == ns
+                    && !i.sensitive
+                    && i.name != super::PROFILE_NAME
+                    && ir
+                        .resources
+                        .iter()
+                        .any(|r| fleet::signals::dependencies(&ir, &r.id).contains(i.id.as_str()))
+            })
+        {
+            self.signals.publish(request, &ir, &input.id)?;
+            return Ok(binding.clone());
+        }
+        let controller = request["userInfo"]["username"]
+            == "system:serviceaccount:kube-system:deployment-controller";
+        if controller {
+            if kind != "Deployment" || request["operation"] != "UPDATE" {
+                return Err("unsupported deployment controller operation".into());
+            }
+            revision_only(&request["oldObject"], &request["object"])?;
+        } else {
+            principal(
+                request,
+                &policy.cluster.control_namespace,
+                &identity.service_account_name,
+                &self.service_account_uid,
+            )?;
+        }
         let resource = ir
             .resources
             .iter()
@@ -60,7 +78,11 @@ impl Writer {
         } else {
             &request["oldObject"]
         };
-        check_object(&resource.desired, &request["object"], baseline)?;
+        let desired = self
+            .signals
+            .desired(request, &plan, resource, client, controller)
+            .await?;
+        check_object(&desired, &request["object"], baseline)?;
         Ok(binding.clone())
     }
 }

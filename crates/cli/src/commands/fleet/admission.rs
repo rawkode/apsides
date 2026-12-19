@@ -1,6 +1,7 @@
 //! Last-mile enforcement of a witnessed profile epoch. The API server
 //! supplies the authenticated principal. Only the protected enrollment
 //! directory may supply a writer, release, profile or transport identity.
+mod signals;
 mod transport;
 mod workload;
 
@@ -45,6 +46,8 @@ struct Writer {
     service_account_uid: String,
     ir: PathBuf,
     resolution: PathBuf,
+    #[serde(default)]
+    signals: signals::Enrollment,
 }
 
 struct Admission {
@@ -175,8 +178,10 @@ impl Admission {
             .get(ns)
             .ok_or("unknown workload namespace")?;
         let writer: Writer = document(path, "protected writer")?;
-        let binding = writer.check(request, &self.policy, ns, kind, name)?;
         let client = self.reader()?;
+        let binding = writer
+            .check(request, &self.policy, ns, kind, name, &client)
+            .await?;
         let projection = discovery::pinned_projection(&client, &binding).await?;
         let source = discovery::observe(&client, &self.policy.cluster).await?;
         let read = discovery::read(&source, &self.policy.cluster.kube_system_uid)?;
