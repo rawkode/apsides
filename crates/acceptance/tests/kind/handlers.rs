@@ -12,11 +12,10 @@
 //! See docs/reference/ACCEPTANCE.md and docs/reference/IR-CONTRACT.md,
 //! "Handlers and outputs".
 
-use crate::support::writer_checkpoint;
 use acceptance::{
     Error, Result, aps, ensure,
-    objects::{Objects, pod_ready, text},
-    pair::{CONTROL_NAMESPACE, Candidate, WORKLOAD_NAMESPACE, policy},
+    objects::{Objects, text},
+    pair::{Candidate, WORKLOAD_NAMESPACE, policy},
     scenario::{self, Scenario, note},
     wait,
 };
@@ -323,57 +322,7 @@ async fn assert_restart_seeds_and_rewrites_nothing(
         .require("v1", "ConfigMap", Some(WORKLOAD_NAMESPACE), SUMMARY_NAME)
         .await?;
     let summary_version = text(&summary_before, "/metadata/resourceVersion").to_owned();
-    let checkpoint = writer_checkpoint(&platform.registry().await?, DOMAIN)?.clone();
-    // The controller Pod's own service account, `{runtime}-process` (see
-    // `platform::controller::controller_deployment`) -- NOT
-    // `runtime_binding.service_account_name` alone, which is the Envoy
-    // proxy Pod's account (`platform::proxy_stage`). Deleting the proxy
-    // Pod instead would never exercise a controller restart at all.
-    let account = format!(
-        "{}-process",
-        checkpoint.runtime_binding.service_account_name
-    );
-    let listed = objects
-        .list("v1", "Pod", Some(CONTROL_NAMESPACE), None)
-        .await?
-        .into_iter()
-        .find(|pod| text(pod, "/spec/serviceAccountName") == account)
-        .ok_or_else(|| Error::Check("the controller Pod is absent".into()))?;
-    // List items carry no apiVersion or kind, which `Objects::delete`
-    // needs, so fetch the Pod itself as the other scenarios do.
-    let controller_pod = objects
-        .require(
-            "v1",
-            "Pod",
-            Some(CONTROL_NAMESPACE),
-            text(&listed, "/metadata/name"),
-        )
-        .await?;
-    ensure(
-        has_container(&controller_pod, "controller"),
-        "the selected Pod must run the controller container, not the proxy",
-    )?;
-    let old_uid = text(&controller_pod, "/metadata/uid").to_owned();
-    objects.delete(&controller_pod).await?;
-    let replacement = wait::until(
-        "a replacement controller Pod to become ready",
-        DISPATCH,
-        async || {
-            let pods = objects
-                .list("v1", "Pod", Some(CONTROL_NAMESPACE), None)
-                .await?;
-            Ok(pods.into_iter().find(|pod| {
-                text(pod, "/spec/serviceAccountName") == account
-                    && text(pod, "/metadata/uid") != old_uid
-                    && pod_ready(pod)
-            }))
-        },
-    )
-    .await?;
-    ensure(
-        has_container(&replacement, "controller"),
-        "the restarted Pod must still run the controller container",
-    )?;
+    let restart = crate::restart::controller(objects, platform, DOMAIN).await?;
     // No new revision to react to and the previous invocation's revision
     // is already seeded from the stamped annotation -- give the restarted
     // controller several reconcile cycles to prove it stays idle, then
@@ -394,9 +343,10 @@ async fn assert_restart_seeds_and_rewrites_nothing(
         text(&summary_after, "/metadata/resourceVersion") == summary_version,
         "the chained output must not be rewritten across a controller restart (seeding)",
     )?;
+    restart.verify(objects, platform).await?;
     scenario.recorder.check(
         "4-restart-seeds-and-rewrites-nothing",
-        &json!({"resourceVersion": before_version, "summaryResourceVersion": summary_version}),
+        &json!({"resourceVersion": before_version, "summaryResourceVersion": summary_version, "writer":restart}),
     );
     Ok(())
 }
@@ -451,15 +401,6 @@ async fn add_foreign_key(objects: &Objects, output: &Value, key: &str, value: &s
     current["data"][key] = json!(value);
     objects.replace(&current).await?;
     Ok(())
-}
-
-/// Whether `pod` declares a container named `name`.
-fn has_container(pod: &Value, name: &str) -> bool {
-    pod["spec"]["containers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|container| container["name"] == name)
 }
 
 /// `object`'s `data` map as owned strings, for exact comparison.

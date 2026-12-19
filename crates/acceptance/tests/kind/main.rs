@@ -15,6 +15,8 @@ mod handlers;
 #[path = "../../../../compatibility/partners.rs"]
 mod partners;
 mod phases;
+mod reactive;
+mod restart;
 mod support;
 mod uncertain;
 mod upgrade;

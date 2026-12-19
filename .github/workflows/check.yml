@@ -337,7 +337,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      # This job builds five full release-mode controllers, each recompiling
+      # This job builds six full release-mode controllers, each recompiling
       # crates/engine's deno_core/v8 from scratch (see acceptance-prepare's
       # own per-release cleanup below); headroom matters. Hosted runners
       # preinstall toolchains this workflow never uses -- .NET, Android,
@@ -358,7 +358,7 @@ jobs:
       # is written to GITHUB_ENV here instead.
       - name: Set the pinned rusty_v8 archive cache directory
         run: echo "APSIDES_RUSTY_V8_CACHE=$RUNNER_TEMP/rusty-v8-cache" >> "$GITHUB_ENV"
-      # The five builds share one cargo target directory, so each reuses what
+      # The six builds share one cargo target directory, so each reuses what
       # the previous compiled; it lives under the runner's temporary
       # directory rather than HOME, and is not persisted between runs
       # because the runner's disk is tight.
@@ -414,7 +414,7 @@ jobs:
             work/acceptance/cnpg-operator.yaml \
             work/acceptance/initial/release work/acceptance/successor/release \
             work/acceptance/cleanup/release work/acceptance/owner/release \
-            work/acceptance/handlers/release
+            work/acceptance/handlers/release work/acceptance/reactive/release
       - name: Upload the prepared inputs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -427,15 +427,16 @@ jobs:
     # scenario on its own disposable kind cluster: the CNPG upgrade and
     # ceiling (P0), uncertain writer termination, ownership collision and
     # live preview; every interrupted upgrade phase; last-type cleanup with a
-    # finalizer and a replaced UID; and the runtime credential with platform
-    # image pull secrets (docs/reference/ACCEPTANCE.md).
+    # finalizer and a replaced UID, the runtime credential with platform
+    # image pull secrets, handler output, the reactive shop and the four
+    # partner scenarios (docs/reference/ACCEPTANCE.md).
     needs: acceptance-prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        scenarios: [Upgrade, Phases, Cleanup, Credentials, Argo, Flux]
+        scenarios: [Upgrade, Phases, Cleanup, Credentials, Reactive, Argo, Flux]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

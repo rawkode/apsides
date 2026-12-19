@@ -34,7 +34,7 @@ const IMAGE_REPOSITORY: &str = "localhost/apsides/cnpg-controller";
 pub(crate) const BUILD_TIMEOUT: Duration = Duration::from_mins(45);
 /// Every program the scenarios deploy, by the directory prepare writes its
 /// release to, in the order `inputs.json` names them.
-const RELEASES: [(&str, &str); 5] = [
+const RELEASES: [(&str, &str); 6] = [
     ("initial", "examples/cnpg/initial/program.tsx"),
     ("successor", "examples/cnpg/program.tsx"),
     ("cleanup", "examples/cnpg/cleanup/program.tsx"),
@@ -43,6 +43,7 @@ const RELEASES: [(&str, &str); 5] = [
         "handlers",
         "crates/acceptance/programs/handler-output/program.tsx",
     ),
+    ("reactive", "examples/reactive/program.tsx"),
 ];
 
 /// Where prepare reads from and writes to.
@@ -129,6 +130,7 @@ pub async fn prepare(options: &Options) -> Result<Inputs> {
         cleanup_release,
         owner_release,
         handler_output_release,
+        reactive_release,
     ] = releases.as_slice()
     else {
         return infrastructure("expected one release per program");
@@ -141,6 +143,7 @@ pub async fn prepare(options: &Options) -> Result<Inputs> {
         cleanup_release: cleanup_release.clone(),
         owner_release: owner_release.clone(),
         handler_output_release: handler_output_release.clone(),
+        reactive_release: reactive_release.clone(),
         trust_policy,
         operator_manifest,
         results: output.join("results"),
@@ -252,11 +255,11 @@ async fn build_release(build: &Build<'_>) -> Result<PathBuf> {
 /// 700+ MB once `deno_core` is in the dependency graph -- and nothing reads
 /// it, `build/` or `build.source/` again once `aps release` has copied what
 /// it needs into `release/` (`check.yml`'s "Pack the prepared inputs" step
-/// packs only each program's `release/` directory). Left in place across five
+/// packs only each program's `release/` directory). Left in place across the
 /// sequential full builds, they are large enough to exhaust a hosted
 /// runner's disk before every program has an image. The compile's target
 /// directory is the build cache `APSIDES_BUILD_CACHE` names, shared by all
-/// five builds, so it is not removed here.
+/// builds, so it is not removed here.
 ///
 /// # Errors
 /// Fails if a directory removal fails for a reason other than the path
@@ -450,7 +453,7 @@ mod tests {
     /// read-only `build.native-context/` (the `cargo vendor` staging
     /// directory `aps build` never needs again once `aps release` has copied
     /// what it needs into `release/`) without touching `release/` or
-    /// anything else -- the fix for the acceptance matrix's five sequential
+    /// anything else -- the fix for the acceptance matrix's sequential
     /// builds exhausting a hosted runner's disk before every program has an
     /// image.
     #[test]

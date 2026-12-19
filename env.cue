@@ -114,8 +114,8 @@ tasks: {
 		args: ["-c", "sh scripts/reactor_fixture.sh examples/web-application/program.tsx work/reactor && rm -rf work/reactor/results && target/debug/aps test --cluster --release work/reactor/release --fixture-image work/reactor/fixture-image.tar --output work/reactor/results"]
 	}
 	// Builds and signs the releases the acceptance suite deploys (the CNPG
-	// initial, successor and cleanup examples, the cnpg-owner program and the
-	// handler-output program), fetches the pinned CNPG operator manifest and
+	// initial, successor and cleanup examples, cnpg-owner, handler-output
+	// and the twelve-handler shop), fetches the pinned CNPG operator manifest and
 	// writes
 	// work/acceptance/inputs.json. Generates the CNPG types itself rather than
 	// depending on the types tasks: a dependency chain two tasks deep makes
@@ -157,6 +157,10 @@ tasks: {
 	acceptanceCleanupTest: {
 		command: "sh"
 		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture cleanup::"]
+	}
+	acceptanceReactiveTest: {
+		command: "sh"
+		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture reactive::"]
 	}
 	acceptanceCredentialsTest: {
 		command: "sh"

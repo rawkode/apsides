@@ -43,6 +43,7 @@ pub const CLUSTER_PREFIX: &str = "aps-acc-";
 const DIAGNOSED: &[&str] = &[
     crate::pair::CONTROL_NAMESPACE,
     crate::pair::WORKLOAD_NAMESPACE,
+    crate::reactive::NAMESPACE,
     "cnpg-system",
 ];
 
@@ -295,6 +296,7 @@ impl<'a> Scenario<'a> {
         use base64::Engine as _;
         for namespace in [
             crate::pair::WORKLOAD_NAMESPACE,
+            crate::reactive::NAMESPACE,
             crate::pair::CONTROL_NAMESPACE,
         ] {
             for secret in self
