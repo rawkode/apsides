@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, atomic::AtomicUsize},
@@ -109,6 +109,10 @@ enum Request {
         id: String,
         data: Data,
     },
+    Checkpoint {
+        id: String,
+        data: Data,
+    },
     Revision {
         data: Data,
     },
@@ -154,14 +158,32 @@ fn serve(plan: &CompiledPlan, output: &Path, owner: &mut Child) -> Result<Value>
                     plan.ir.domain.budgets.max_object_bytes,
                 )?
             }
+            Request::Checkpoint { id, data } => {
+                let handler = plan
+                    .ir
+                    .handlers
+                    .iter()
+                    .find(|h| h.id == id)
+                    .ok_or("unknown handler")?;
+                let inputs =
+                    BTreeMap::from([(handler.trigger.input.clone(), serde_json::to_value(data)?)]);
+                json!({(compiler_core::HANDLER_INPUT_REVISION_ANNOTATION):
+                    compiler_core::handler_input_revision(handler, &inputs)?})
+            }
             Request::Revision { data } => {
                 let snapshot = InputSnapshot::Available {
                     data: serde_json::to_value(data)?,
                     authoritative_applied: true,
                 };
-                let values = BTreeMap::from([("config-result".into(), snapshot)]);
+                let [reaction] = plan.ir.reactions.as_slice() else {
+                    return Err("expected one rollout".into());
+                };
+                let [id] = reaction.inputs.as_slice() else {
+                    return Err("expected one rollout input".into());
+                };
+                let values = BTreeMap::from([(id.clone(), snapshot)]);
                 let RolloutOutcome::Ready { revision } =
-                    evaluate_rollout(plan, "deployment-shop-reactive", &values, None)?
+                    evaluate_rollout(plan, &reaction.target, &values, None)?
                 else {
                     return Err("blocked rollout".into());
                 };
@@ -249,6 +271,61 @@ fn lab(mode: &str) -> Result<Value> {
     let report = served?;
     assert!(status.success());
     Ok(report)
+}
+
+#[test]
+#[ignore = "requires loopback API, etcd and kubectl"]
+fn fleet_handler_crosses_admission() -> Result {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/fleet/signals/lab.py")
+        .canonicalize()?;
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("drill/original/qa/artifact");
+    // Compilation needs the prepared toolchains. Keep the disposable API
+    // environment free of ambient kubeconfig and cloud credentials.
+    let home = std::env::home_dir().ok_or("missing toolchain home")?;
+    let cache = |name: &str, fallback: &str| {
+        std::env::var_os(name).unwrap_or_else(|| home.join(fallback).into_os_string())
+    };
+    let mut owner = Command::new("python3")
+        .arg("-IB")
+        .arg(example)
+        .arg(env!("CARGO_BIN_EXE_aps"))
+        .env_clear()
+        .env("CARGO_HOME", cache("CARGO_HOME", ".cargo"))
+        .env("RUSTUP_HOME", cache("RUSTUP_HOME", ".rustup"))
+        .env("DENO_DIR", cache("DENO_DIR", ".cache/deno"))
+        .env("PATH", std::env::var("PATH")?)
+        .env("HOME", temp.path())
+        .current_dir(temp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let served = (|| -> Result<Value> {
+        // The Python owner first enrolls the real API server identities,
+        // resolves the fleet, compiles the target and starts admission.
+        let mut ready = [0; 9];
+        owner
+            .stdout
+            .as_mut()
+            .ok_or("missing API owner")?
+            .read_exact(&mut ready)?;
+        if &ready != b"prepared\n" {
+            return Err("unexpected API startup".into());
+        }
+        let plan = compiler_core::parse_and_validate(&fs::read_to_string(output.join("ir.json"))?)?;
+        if plan.ir.test_only || plan.ir.handlers.len() != 1 {
+            return Err("expected one production handler".into());
+        }
+        serve(&plan, &output, &mut owner)
+    })();
+    drop(owner.stdin.take());
+    let status = owner.wait()?;
+    let report = served?;
+    assert!(status.success());
+    assert_eq!(report["generations"], json!([1, 1, 1, 2, 2]));
+    assert_eq!(report["rejected"], 20);
+    save(&report)
 }
 
 fn save(report: &Value) -> Result {

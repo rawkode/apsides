@@ -112,6 +112,11 @@ def api(work):
     run(PY, "-B", "-m", "unittest", "discover", "-s", "examples/fleet/scheduling", "-v")
     check_scheduling(run(PY, "-B", "examples/fleet/scheduling/run.py", report=work / "scheduling.json"))
     run(PY, "examples/fleet/lab/admission.py")
+    signals = reactive_test(work / "signals.json", "fleet_handler_crosses_admission")
+    if (signals["generations"] != [1, 1, 1, 2, 2] or signals["invocations"] != 5
+            or signals["checkpoints"] != 3 or signals["rejected"] != 20
+            or len(set(signals["holds"])) != 20 or signals["podReadiness"] != "not measured"):
+        raise RuntimeError("incomplete fleet signal evidence")
     inputs = {**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE)}
     for name, check in (("handoff", check_handoff), ("routing", check_edge)):
         folder = ROOT / "examples/fleet" / name
