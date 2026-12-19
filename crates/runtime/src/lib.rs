@@ -1046,7 +1046,7 @@ async fn apply_existing_owned(
                 resource.kind, resource.name
             ))
         })?;
-    if normalized_object(&existing)? == normalized_object(&projected)? {
+    if normalized_object(&existing, resource)? == normalized_object(&projected, resource)? {
         return Ok(existing);
     }
     // Retain the same UID/RV across dry-run and dispatch. A racing
@@ -1142,10 +1142,26 @@ pub(crate) fn manager_main_resource_entries<'a>(
         .collect()
 }
 
-pub(crate) fn normalized_object(object: &DynamicObject) -> Result<Value, RuntimeError> {
+pub(crate) fn normalized_object(
+    object: &DynamicObject,
+    resource: &Resource,
+) -> Result<Value, RuntimeError> {
     let mut value = serde_json::to_value(object)
         .map_err(|error| RuntimeError::Kubernetes(error.to_string()))?;
     if let Some(map) = value.as_object_mut() {
+        // A typed Kubernetes list can omit kind and apiVersion on every
+        // item, while the very same object returned by PATCH carries both.
+        // Only normalize the top-level type for the API we actually queried.
+        let api = map.remove("apiVersion");
+        let kind = map.remove("kind");
+        if (api.is_some() || kind.is_some())
+            && (api.as_ref().and_then(Value::as_str) != Some(&resource.api_version)
+                || kind.as_ref().and_then(Value::as_str) != Some(&resource.kind))
+        {
+            return Err(RuntimeError::Kubernetes(
+                "unexpected object type in apply comparison".into(),
+            ));
+        }
         map.remove("status");
     }
     if let Some(metadata) = value.get_mut("metadata").and_then(Value::as_object_mut) {
@@ -1571,6 +1587,45 @@ mod tests {
                 .pointer("/metadata/resourceVersion")
                 .and_then(Value::as_str),
             Some(expected_version)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_item_without_type_and_identical_typed_dry_run_skip_the_write() -> TestResult {
+        let mut bare = object("new", "7", "apsides-example");
+        let item = bare.as_object_mut().ok_or("expected object")?;
+        item.remove("kind");
+        item.remove("apiVersion");
+        let desired = json!({"apiVersion":"v1","kind":"ConfigMap",
+            "metadata":{"name":"config","namespace":"workload"},"data":{"message":"new"}});
+        let typed = object("new", "7", "apsides-example");
+        let (client, calls) = wire_client(vec![object_list(&[bare], "7"), typed]);
+        client
+            .apply_ssa(&resource(desired.clone()), &desired)
+            .await?;
+        let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
+        assert_eq!(calls.len(), 2);
+        assert_conditional_apply(&calls[1], true, Some("uid-1"), "7")?;
+        Ok(())
+    }
+
+    #[test]
+    fn normalization_rejects_other_types_and_retains_nested_changes() -> TestResult {
+        let obj = object("new", "7", "apsides-example");
+        let compiled = resource(obj.clone());
+        for (field, value) in [("kind", "Service"), ("apiVersion", "v2")] {
+            let mut wrong = obj.clone();
+            wrong[field] = json!(value);
+            let wrong = serde_json::from_value(wrong)?;
+            assert!(normalized_object(&wrong, &compiled).is_err());
+        }
+        let before = normalized_object(&serde_json::from_value(obj.clone())?, &compiled)?;
+        let mut changed = obj;
+        changed["data"]["kind"] = json!("nested");
+        assert_ne!(
+            before,
+            normalized_object(&serde_json::from_value(changed)?, &compiled)?
         );
         Ok(())
     }

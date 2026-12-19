@@ -1578,7 +1578,9 @@ async fn apply_existing_claimed(
         .patch(&resource.name, &dry_run, &Patch::Apply(request.payload()))
         .await
         .map_err(|error| write_api_error("conditional-dry-run", resource, &error))?;
-    if already_owned && normalized_object(&existing)? == normalized_object(&projected)? {
+    if already_owned
+        && normalized_object(&existing, resource)? == normalized_object(&projected, resource)?
+    {
         return Ok(existing);
     }
     controller.mutation_spacing().await;
