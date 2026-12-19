@@ -50,9 +50,12 @@ deno test --config examples/reactive/deno.json --no-lock --filter 'stopped publi
 The configuration input `{"schemaVersion":"1","source":"settings","checkout":" On ","recommendations":"OFF"}`
 produces `FLAGS_SCHEMA=1`, `FEATURE_CHECKOUT=true` and `FEATURE_RECOMMENDATIONS=false`.
 Changing the spelling to `TRUE` and `false` preserves these exact keys and values. Changing checkout to
-`off` changes the rollout input. A live drill must verify the template revision, actual Pod environment,
-Deployment writes and quiescence after restart. Revision checkpoints on the output can still change.
-The pinned nginx image demonstrates environment injection. It does not implement storefront features.
+`off` changes the rollout input. The pinned nginx container starts only with schema 1 and two
+booleans. It snapshots the three public values and its own Pod UID to a file in a private,
+memory-backed `/tmp`. Request `/flags` on port 8080 for those four lines in UID, schema,
+checkout and recommendations order. The application serves the startup snapshot even if the
+ConfigMap changes later. Check every replica after a rollout. An unchanged output can still get
+a new input checkpoint. This fixture demonstrates configuration delivery. It has no checkout logic.
 
 The SLO fixture contains 2 errors in 5,000 requests over five minutes and 20 in 50,000 over an hour.
 At a 99.9% objective both windows consume 0.4× budget, below this release's 0.5× reference. The result

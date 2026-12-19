@@ -52,6 +52,27 @@ Resources accept Kubernetes-shaped `metadata` and `spec` props. Write reusable
 components to encapsulate repeated workload configuration. Fragments group
 resources without creating a Kubernetes object.
 
+## Configuring a serving container
+
+The [shop example](../../examples/reactive/program.tsx) uses three explicit
+`configMapKeyRef` entries and the Pod UID. A literal, a Secret key, a ConfigMap
+key or the downward API field `metadata.uid` can supply each variable. Kubelet
+resolves these at startup. A reference grants no controller permission to read
+the object. Reserve the environment profile and binding for platform checks.
+Declare `rolloutOn` separately to replace Pods when the effective data changes.
+
+For a read-only root filesystem you can request one memory-backed `emptyDir`
+with a positive whole MiB limit such as `4Mi`. Mount it once at `/tmp` and
+include the scratch budget in the container memory limit. Use a local HTTP
+readiness path such as `/health/ready` on a declared TCP port. The path accepts
+letters, numbers, hyphens and underscores in each segment. The compiler rejects
+host overrides, extra probe actions, shared mounts and additional volume sources.
+
+`command` and `args` are reviewed string arrays. Treat values and flags as
+data. Do not interpolate user input into code. The shop fixture validates the
+public values before writing its response and keeps the server configuration
+constant. Never serve credentials or sensitive configuration this way.
+
 ## Hooks declare inputs
 
 `useConfigMap` and `useSecret` declare named observations in the controller's

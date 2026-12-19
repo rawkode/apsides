@@ -4,6 +4,35 @@ const namespace = "shop-staging";
 const labels = { app: "shop-reactive" };
 const limits = { timeoutMillis: 1_000, maxHeapBytes: 8 * 1024 * 1024 };
 
+// The demo serves just the public flags that this process loaded at startup.
+// Never interpolate configuration into executable shell or nginx directives.
+const serveFlags = `set -eu
+test "$FLAGS_SCHEMA" = 1
+for flag in "$FEATURE_CHECKOUT" "$FEATURE_RECOMMENDATIONS"; do
+  case "$flag" in true|false) ;; *) exit 1 ;; esac
+done
+umask 077
+printf '%s\\n' "$POD_UID" "$FLAGS_SCHEMA" "$FEATURE_CHECKOUT" "$FEATURE_RECOMMENDATIONS" > /tmp/flags
+cat > /tmp/nginx.conf <<'NGINX'
+pid /tmp/nginx.pid;
+error_log stderr;
+events {}
+http {
+  access_log off;
+  client_body_temp_path /tmp/client_temp;
+  proxy_temp_path /tmp/proxy_temp;
+  fastcgi_temp_path /tmp/fastcgi_temp;
+  uwsgi_temp_path /tmp/uwsgi_temp;
+  scgi_temp_path /tmp/scgi_temp;
+  server {
+    listen 8080;
+    location = /flags { alias /tmp/flags; }
+    location / { return 404; }
+  }
+}
+NGINX
+exec nginx -c /tmp/nginx.conf -g 'daemon off;'`;
+
 const Storefront = () => {
   const settings = useConfigMap({ id: "config-input", name: "config-input" });
   const flags = useHandlerOutput({ id: "config-result", name: "config-result" });
@@ -28,16 +57,37 @@ const Storefront = () => {
             metadata: { labels },
             spec: {
               automountServiceAccountToken: false,
+              securityContext: {
+                runAsNonRoot: true,
+                runAsUser: 101,
+                runAsGroup: 101,
+                seccompProfile: { type: "RuntimeDefault" },
+              },
+              volumes: [{ name: "scratch", emptyDir: { medium: "Memory", sizeLimit: "4Mi" } }],
               containers: [{
                 name: "storefront",
                 image:
                   "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83",
+                command: ["/bin/sh", "-c", serveFlags],
+                securityContext: {
+                  allowPrivilegeEscalation: false,
+                  capabilities: { drop: ["ALL"] },
+                  readOnlyRootFilesystem: true,
+                },
+                volumeMounts: [{ name: "scratch", mountPath: "/tmp" }],
                 ports: [{ containerPort: 8080 }],
+                readinessProbe: { httpGet: { path: "/flags", port: 8080 }, periodSeconds: 3 },
                 resources: {
                   requests: { cpu: "10m", memory: "16Mi" },
                   limits: { memory: "64Mi" },
                 },
-                envFrom: [{ configMapRef: { name: "config-result" } }],
+                env: [
+                  { name: "POD_UID", valueFrom: { fieldRef: { fieldPath: "metadata.uid" } } },
+                  ...["FLAGS_SCHEMA", "FEATURE_CHECKOUT", "FEATURE_RECOMMENDATIONS"].map((key) => ({
+                    name: key,
+                    valueFrom: { configMapKeyRef: { name: "config-result", key } },
+                  })),
+                ],
               }],
             },
           },
