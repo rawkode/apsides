@@ -161,7 +161,7 @@ jobs:
           docker pull --quiet docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83
           docker pull --quiet ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0
           cuenv task fleetTrafficTest
-      - name: Reconcile a reviewed promotion with the pinned Flux controllers
+      - name: Verify Flux promotion, drift recovery and both staging overlays
         run: cuenv task fleetFluxTest
       - name: Verify upstream renders, imports, ownership and both operator profiles
         run: cuenv task fleetCompatibility

@@ -1,6 +1,14 @@
 # A TypeScript promotion through Flux
 
-Run `cuenv task fleetFluxTest` on a trusted disposable Linux x86-64 runner.
+Run both exercises on a trusted disposable Linux x86-64 runner with no production credentials.
+
+```sh
+docker pull ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0
+cuenv task fleetFluxTest
+```
+
+## From a TypeScript decision to a Flux release
+
 Use the [reactor prerequisites](../../examples/reactive/kubernetes/README.md),
 the pinned Kubernetes API tools and Docker with access to GHCR. The task
 downloads the [locked fixture set](../pins.py) and the three Flux v2.8.5
@@ -35,13 +43,66 @@ network or mounts and [checks their SHA-256 digests](binaries.py) before launch.
    The [gate](../../scripts/fleet_drills.py) pins both the JSON and YAML
    digests for this specific overlay.
 
+## One Git revision across two staging clusters
+
+The [second exercise](staging_wave.py) uses two new API servers and
+separate source, Kustomize and Helm controllers on each. It starts with
+the upstream Flux [staging overlay](https://github.com/fluxcd/flux2-kustomize-helm-example/tree/4f1a5b1051b469108d1bdf0ebec6c814427e3834/apps/staging)
+and the [fleet application](../../examples/fleet/program.tsx). The two
+exercises have independent approvals and Git repositories.
+
+| Target | Cluster ingress setting | Test Gateway | URL | Replicas |
+| --- | --- | --- | --- | --- |
+| stg-eu | nginx-internal | europe | https://shop.eu.staging.example.com | 2 |
+| stg-us | gateway-us | america | https://shop.us.staging.example.com | 3 |
+
+The cluster-owned ConfigMap supplies the local routing and scale. The
+[adapter](overlay.py) explicitly maps each approved class to a Gateway
+in `network-system`. It carries the public URL, Podinfo message, pinned
+image, HTTP port and count into Helm values. It isolates the chart from
+Redis and disables Helm test hooks. It renders twice, verifies the
+service selector and every link from hostname to process, and commits
+both directories and the pinned chart in one unreferenced Git object.
+
+Each target's signed release digest covers that commit, its directory,
+the chart pin, rendered objects, JSON values and the controller's YAML
+configuration digest. The branch update requires both pending permits.
+A dormant US Kustomization inserted at EU must be rejected before a
+source is created. Initial enrollment refuses an existing object of
+either kind. Updates in the first exercise require both original UIDs,
+the prior revision and the exact path. This check assumes the local
+harness is the only source and Kustomization writer. Kubernetes does
+not provide an atomic transaction across these two objects.
+
+Flux owns the `podinfo` namespace workload. No native application
+controller writes those resources. The observer reads them by name,
+checks the live ownership chain and compares the specs with server
+dry-runs. The application probe launches one digest-pinned local
+container per admitted replica with the verified chart command and
+environment. It tests TLS, Host and the message bytes reported by each
+instance, then checks Flux again before signing health. The drill must
+reject pre-production after EU alone, retain the exact EU receipt
+through US activation, and verify fresh health from both sites under
+one review. Only eligibility is tested. No downstream site is deployed.
+
+Inspect `flux-staging.json` alongside `flux.json`. The gate checks the
+source and chart versions, both values digests, both render digests,
+six resource identities, independent certificates and replica pools, a
+shared source artifact and a replay of the 12-entry signed journal.
+The QA state, registry and approval keys are fixtures. The HTTPRoute
+CRD is real. The named Gateways and public DNS are not provisioned.
+Local forwarding and application probes leave Kubernetes scheduling,
+Gateway status and the public dataplane untested.
+
+## Scope and evidence
+
 Each controller receives a separate namespace Role and temporary kubeconfig.
 The API, artifact storage, Git and diagnostics listen on loopback. Only the
 synthetic release namespace can be watched. The handler has no Git or Flux
 credentials. A disposable runner must protect local unauthenticated listeners
 and the temporary directory from other users.
 
-Evidence appears under `work/fleet-evidence/flux-*/flux.json`. The source
+Both reports appear under `work/fleet-evidence/flux-*/`. In `flux.json` the source
 commit identifies the handler-approved change. Three distinct derived
 commits identify the operator-owned experiment. The original receipt must
 remain unchanged. The test disables Kubernetes workload waits because there
