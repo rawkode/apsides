@@ -111,6 +111,19 @@ export interface ServiceDefinition {
   };
 }
 
+type EnvironmentKey = { readonly name: string; readonly key: string };
+
+// Kubelet resolves a single source at container start. Keep the downward API
+// limited to the Pod identity used to correlate application observations.
+type EnvironmentSource =
+  | { readonly secretKeyRef: EnvironmentKey; readonly configMapKeyRef?: never; readonly fieldRef?: never }
+  | { readonly configMapKeyRef: EnvironmentKey; readonly secretKeyRef?: never; readonly fieldRef?: never }
+  | {
+    readonly fieldRef: { readonly fieldPath: "metadata.uid"; readonly apiVersion?: "v1" };
+    readonly secretKeyRef?: never;
+    readonly configMapKeyRef?: never;
+  };
+
 export interface ContainerDefinition {
   readonly name: string;
   readonly image: string;
@@ -129,8 +142,8 @@ export interface ContainerDefinition {
     | { readonly secretRef: { readonly name: string } }
   )[];
   readonly env?: readonly (
-    | { readonly name: string; readonly value: string }
-    | { readonly name: string; readonly valueFrom: { readonly secretKeyRef: { readonly name: string; readonly key: string } } }
+    | { readonly name: string; readonly value: string; readonly valueFrom?: never }
+    | { readonly name: string; readonly valueFrom: EnvironmentSource; readonly value?: never }
   )[];
   readonly resources?: {
     readonly requests?: Readonly<Partial<Record<"cpu" | "memory", string>>>;
@@ -938,7 +951,9 @@ export const fixtureInputData = (
         for (const entry of env === undefined ? [] : array(env, "fixture env")) {
           const valueFrom = record(entry, "fixture env entry").valueFrom;
           if (valueFrom === undefined) continue;
-          const reference = record(record(valueFrom, "fixture valueFrom").secretKeyRef, "fixture secretKeyRef");
+          const secret = record(valueFrom, "fixture valueFrom").secretKeyRef;
+          if (secret === undefined) continue;
+          const reference = record(secret, "fixture secretKeyRef");
           if (reference.name === input.name) keys.add(text(reference.key, "fixture Secret key"));
         }
       }
@@ -1124,6 +1139,33 @@ const containerSecurity = (value: unknown) => {
   return { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } } as const;
 };
 
+const environmentSource = (value: unknown, context: string): EnvironmentSource => {
+  const source = record(value, context);
+  exact(source, ["fieldRef", "configMapKeyRef", "secretKeyRef"], context);
+  if (Object.keys(source).length !== 1) throw new Error(`${context} requires exactly one reference`);
+  if (source.fieldRef !== undefined) {
+    const ref = record(source.fieldRef, context);
+    exact(ref, ["apiVersion", "fieldPath"], context);
+    if (ref.fieldPath !== "metadata.uid" || (ref.apiVersion !== undefined && ref.apiVersion !== "v1")) {
+      throw new Error(`${context} only supports the v1 Pod UID`);
+    }
+    return { fieldRef: { fieldPath: "metadata.uid", ...(ref.apiVersion === undefined ? {} : { apiVersion: "v1" }) } };
+  }
+  const isPublic = source.configMapKeyRef !== undefined;
+  const ref = record(isPublic ? source.configMapKeyRef : source.secretKeyRef, context);
+  exact(ref, ["name", "key"], context);
+  const name = boundedText(ref.name, 253, context);
+  for (const part of name.split(".")) dnsLabel(part, 63, context);
+  const key = boundedText(ref.key, 253, context);
+  if (key === "." || key.startsWith("..") || !/^[A-Za-z0-9_.-]+$/.test(key)) {
+    throw new Error(`${context} requires a valid key`);
+  }
+  if (isPublic && (name === "apsides-environment" || name === "apsides-environment-binding")) {
+    throw new Error(`${context} cannot consume reserved configuration`);
+  }
+  return isPublic ? { configMapKeyRef: { name, key } } : { secretKeyRef: { name, key } };
+};
+
 const validateContainer = (value: unknown, index: number): ContainerDefinition => {
   const context = `Deployment containers[${index}]`;
   const container = record(value, context);
@@ -1162,19 +1204,7 @@ const validateContainer = (value: unknown, index: number): ContainerDefinition =
       if (typeof item.value !== "string") throw new Error(`${envContext}.value must be a string`);
       return freeze({ name, value: item.value });
     }
-    const valueFrom = record(item.valueFrom, `${envContext}.valueFrom`);
-    exact(valueFrom, ["secretKeyRef"], `${envContext}.valueFrom`);
-    const secretKeyRef = record(valueFrom.secretKeyRef, `${envContext}.valueFrom.secretKeyRef`);
-    exact(secretKeyRef, ["name", "key"], `${envContext}.valueFrom.secretKeyRef`);
-    return freeze({
-      name,
-      valueFrom: {
-        secretKeyRef: {
-          name: text(secretKeyRef.name, `${envContext}.valueFrom.secretKeyRef.name`),
-          key: text(secretKeyRef.key, `${envContext}.valueFrom.secretKeyRef.key`),
-        },
-      },
-    });
+    return freeze({ name, valueFrom: environmentSource(item.valueFrom, `${envContext}.valueFrom`) });
   });
   let resources: ContainerDefinition["resources"];
   if (container.resources !== undefined) {

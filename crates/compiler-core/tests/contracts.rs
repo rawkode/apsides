@@ -233,6 +233,45 @@ fn deployment_secret_key_reference_is_validated_and_reported_as_risk() -> Result
 }
 
 #[test]
+fn public_workload_keys_and_pod_identity_are_narrow_kubelet_inputs() -> Result<()> {
+    let base = fixture();
+    let expected = parse_and_validate(&base.to_string())?;
+    let mut ir = base;
+    let container = &mut ir["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0];
+    container["env"] = json!([
+        {"name":"POD_UID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid","apiVersion":"v1"}}},
+        {"name":"FEATURE","valueFrom":{"configMapKeyRef":{"name":"catalogue.v1","key":"flags-1.2"}}}
+    ]);
+    let valid = parse_and_validate(&ir.to_string())?;
+    // The Pod consumes the ConfigMap. No additional read is granted to the controller.
+    assert_eq!(expected.capabilities, valid.capabilities);
+    assert_eq!(expected.indirect_risks, valid.indirect_risks);
+    assert_ne!(expected.ir_digest, valid.ir_digest);
+    for bad in [
+        json!({"fieldRef":{"fieldPath":"status.hostIP"}}),
+        json!({"fieldRef":{"fieldPath":"metadata.uid","apiVersion":"v2"}}),
+        json!({"fieldRef":{"fieldPath":"metadata.uid"},"configMapKeyRef":{"name":"a","key":"b"}}),
+        json!({"secretKeyRef":{"name":"s","key":"k"},"configMapKeyRef":{"name":"a","key":"b"}}),
+        json!({"configMapKeyRef":{"name":"apsides-environment","key":"data"}}),
+        json!({"configMapKeyRef":{"name":"apsides-environment-binding","key":"binding.json"}}),
+        json!({"configMapKeyRef":{"name":"catalogue","key":"x","optional":true}}),
+        json!({"configMapKeyRef":{"name":"invalid/name","key":"foo"}}),
+        json!({"configMapKeyRef":{"name":"valid","key":"..bad"}}),
+        json!({"configMapKeyRef":{"name":"valid","key":""}}),
+        json!({}),
+    ] {
+        let mut invalid = ir.clone();
+        invalid["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0]["env"][1]
+            ["valueFrom"] = bad.clone();
+        assert!(parse_and_validate(&invalid.to_string()).is_err(), "{bad}");
+    }
+    ir["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0]["env"][1]["name"] =
+        json!("POD_UID");
+    assert!(parse_and_validate(&ir.to_string()).is_err());
+    Ok(())
+}
+
+#[test]
 fn custom_resource_mapping_drives_exact_capabilities_and_base_validation() -> Result<()> {
     let mut value = fixture();
     value["resources"] = json!([{

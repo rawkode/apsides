@@ -99,8 +99,16 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
         "/spec/template/spec/containers/*/envFrom/*/configMapRef"
         | "/spec/template/spec/containers/*/envFrom/*/secretRef" => Some(&["name"]),
         "/spec/template/spec/containers/*/env/*" => Some(&["name", "value", "valueFrom"]),
-        "/spec/template/spec/containers/*/env/*/valueFrom" => Some(&["secretKeyRef"]),
-        "/spec/template/spec/containers/*/env/*/valueFrom/secretKeyRef" => Some(&["name", "key"]),
+        "/spec/template/spec/containers/*/env/*/valueFrom" => {
+            Some(&["secretKeyRef", "configMapKeyRef", "fieldRef"])
+        }
+        "/spec/template/spec/containers/*/env/*/valueFrom/secretKeyRef"
+        | "/spec/template/spec/containers/*/env/*/valueFrom/configMapKeyRef" => {
+            Some(&["name", "key"])
+        }
+        "/spec/template/spec/containers/*/env/*/valueFrom/fieldRef" => {
+            Some(&["apiVersion", "fieldPath"])
+        }
         "/spec/template/spec/containers/*/resources" => Some(&["requests", "limits"]),
         "/spec/template/spec/containers/*/resources/requests"
         | "/spec/template/spec/containers/*/resources/limits" => Some(&["cpu", "memory"]),
@@ -353,6 +361,35 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
     Ok(())
 }
 
+fn valid_env_source(source: &Value) -> bool {
+    let Some(fields) = source.as_object().filter(|fields| fields.len() == 1) else {
+        return false;
+    };
+    if let Some(field) = fields.get("fieldRef") {
+        return field["fieldPath"] == "metadata.uid"
+            && field.get("apiVersion").is_none_or(|v| v == "v1");
+    }
+    let Some(reference) = fields
+        .get("configMapKeyRef")
+        .or_else(|| fields.get("secretKeyRef"))
+    else {
+        return false;
+    };
+    reference["name"].as_str().is_some_and(|name| {
+        name.len() <= 253
+            && name
+                .split('.')
+                .all(|part| crate::validate::dns_label(part, 63))
+    }) && reference["key"].as_str().is_some_and(|key| {
+        (1..=253).contains(&key.len())
+            && key != "."
+            && !key.starts_with("..")
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+    })
+}
+
 fn deployment_env_contract(value: &Value, source: &str) -> Result<()> {
     let containers = value
         .pointer("/spec/template/spec/containers")
@@ -362,25 +399,22 @@ fn deployment_env_contract(value: &Value, source: &str) -> Result<()> {
         let Some(env) = container.get("env").and_then(Value::as_array) else {
             continue;
         };
+        let mut names = std::collections::BTreeSet::new();
         for variable in env {
-            let direct = variable.get("value").and_then(Value::as_str);
-            let secret = variable.pointer("/valueFrom/secretKeyRef");
-            if direct.is_some() == secret.is_some() {
+            let valid = match (variable.get("value"), variable.get("valueFrom")) {
+                (Some(value), None) => value.is_string(),
+                (None, Some(from)) => valid_env_source(from),
+                _ => false,
+            };
+            if !valid
+                || variable["name"]
+                    .as_str()
+                    .is_none_or(|n| n.is_empty() || !names.insert(n))
+            {
                 return Err(invalid(
                     source,
-                    "Deployment env requires exactly one value or secretKeyRef",
+                    "Deployment env requires unique names and exactly one supported value or reference",
                 ));
-            }
-            if let Some(secret) = secret {
-                let name = secret.get("name").and_then(Value::as_str);
-                let key = secret.get("key").and_then(Value::as_str);
-                if name.is_none_or(str::is_empty)
-                    || key.is_none_or(str::is_empty)
-                    || name.is_some_and(|value| value.len() > 253)
-                    || key.is_some_and(|value| value.len() > 253)
-                {
-                    return Err(invalid(source, "Deployment secretKeyRef is invalid"));
-                }
             }
         }
     }

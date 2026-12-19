@@ -182,6 +182,8 @@ secretConsumers.manage(new Deployment({
       { name: "sidecar", image: "example.test/sidecar", env: [
         { name: "USER", valueFrom: { secretKeyRef: { name: "database-app", key: "username" } } },
         { name: "REPEATED", valueFrom: { secretKeyRef: { name: "database-app", key: "uri" } } },
+        { name: "UID", valueFrom: { fieldRef: { fieldPath: "metadata.uid" } } },
+        { name: "PUBLIC", valueFrom: { configMapKeyRef: { name: "database-app", key: "public" } } },
       ] },
     ] },
   } },
@@ -246,13 +248,31 @@ environment.manage(deploymentWithEnv([
   { name: "PGRST_DB_SCHEMAS", value: "public" },
   { name: "EMPTY_ALLOWED", value: "" },
   { name: "PGRST_DB_URI", valueFrom: { secretKeyRef: { name: "database-app", key: "uri" } } },
+  { name: "POD_UID", valueFrom: { fieldRef: { fieldPath: "metadata.uid" } } },
+  { name: "FEATURE", valueFrom: { configMapKeyRef: { name: "catalogue.v1", key: "flags-1.2" } } },
 ]), { source });
 const normalizedEnv = (environment.toIR().resources[0]?.desired as unknown as {
   spec: { template: { spec: { containers: readonly ContainerDefinition[] } } };
 }).spec.template.spec.containers[0]?.env;
 equal(normalizedEnv?.[0]?.name, "PGRST_DB_SCHEMAS", "literal environment name is preserved");
 equal("value" in normalizedEnv![1]! ? normalizedEnv![1]!.value : undefined, "", "empty literal environment values are supported");
-equal("valueFrom" in normalizedEnv![2]! ? normalizedEnv![2]!.valueFrom.secretKeyRef.key : undefined, "uri", "Secret key reference is normalized");
+equal(normalizedEnv?.[2]?.valueFrom?.secretKeyRef?.key, "uri", "Secret key reference is normalized");
+equal(normalizedEnv?.[3]?.valueFrom?.fieldRef?.fieldPath, "metadata.uid", "Pod identity survives");
+equal(normalizedEnv?.[4]?.valueFrom?.configMapKeyRef?.key, "flags-1.2", "public key survives");
+throws(() => deploymentWithEnv([
+  // @ts-expect-error Arbitrary downward API references are outside the contract.
+  { name: "HOST", valueFrom: { fieldRef: { fieldPath: "status.hostIP" } } },
+]), "v1 Pod UID");
+throws(() => deploymentWithEnv([
+  // @ts-expect-error Exactly one source may supply a variable.
+  { name: "MIX", valueFrom: { fieldRef: { fieldPath: "metadata.uid" }, secretKeyRef: { name: "s", key: "b" } } },
+]), "exactly one reference");
+throws(() => deploymentWithEnv([
+  { name: "RESERVED", valueFrom: { configMapKeyRef: { name: "apsides-environment", key: "profile" } } },
+]), "reserved configuration");
+throws(() => deploymentWithEnv([
+  { name: "BAD", valueFrom: { configMapKeyRef: { name: "catalogue", key: "../other" } } },
+]), "valid key");
 assert(Object.isFrozen(normalizedEnv) && Object.isFrozen(normalizedEnv?.[2]), "environment snapshot is immutable");
 throws(() => deploymentWithEnv([
   { name: "DUPLICATE", value: "one" },
