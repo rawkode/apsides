@@ -24,6 +24,7 @@ pub mod objects;
 pub mod observe;
 pub mod pair;
 pub mod prepare;
+pub mod reactive;
 pub mod record;
 pub mod reproduce;
 pub mod scenario;
