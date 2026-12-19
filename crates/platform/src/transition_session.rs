@@ -1,4 +1,7 @@
 //! Release-authorized replay lives only in memory, outside registry state.
+mod recovery;
+pub use recovery::RecoveryClaim;
+
 use crate::{
     NamespaceRegistry, PlatformClient, Result, StoredTransition, TransitionInputs, Versioned,
     invalid,
@@ -76,6 +79,14 @@ impl ResolvedTransition {
     }
 }
 impl TransitionSession {
+    #[cfg(test)]
+    pub(crate) fn for_test(client: PlatformClient, transition: &str) -> Self {
+        Self {
+            client,
+            transition_id: transition.into(),
+        }
+    }
+
     /// Load and resolve review evidence from the authenticated protected registry.
     /// # Errors
     /// Rejects another registry incarnation, modified inputs or invalid record replay.

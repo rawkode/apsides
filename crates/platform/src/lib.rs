@@ -55,7 +55,7 @@ pub use transition_inputs::{FrozenPredecessor, FrozenRegistrySnapshot, Transitio
 #[cfg(feature = "deployer")]
 mod transition_session;
 #[cfg(feature = "deployer")]
-pub use transition_session::{ResolvedTransition, TransitionSession};
+pub use transition_session::{RecoveryClaim, ResolvedTransition, TransitionSession};
 mod drain_evidence;
 pub(crate) use drain_evidence::{ProcessTerminationObservation, ProxyDrainObservation};
 #[cfg(all(test, feature = "deployer"))]
