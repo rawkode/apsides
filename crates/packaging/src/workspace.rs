@@ -9,8 +9,31 @@ use crate::{
 };
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-/// Both a compiled controller and the isolated build use this exact layout.
-pub const CONTROLLER_MANIFEST: &str = "[package]\nname = \"controller\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\nruntime = { path = \"../workspace/crates/runtime\" }\n";
+// Keep the controller package and dependency declaration identical in both layouts.
+macro_rules! controller_manifest {
+    ($membership:literal, $runtime:literal) => {
+        concat!(
+            "[package]\nname = \"controller\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n",
+            "[workspace]\n",
+            $membership,
+            "\n[dependencies]\nruntime = { path = \"",
+            $runtime,
+            "\" }\n",
+        )
+    };
+}
+
+/// Portable controller manifest with location-independent crate IDs.
+///
+/// Cargo hashes paths outside the workspace root as absolute paths. Keep
+/// dependencies inside it, but exclude the nested workspace from membership
+/// so its crates inherit their own package settings.
+pub const CONTROLLER_MANIFEST: &str =
+    controller_manifest!("exclude = [\"workspace\"]\n", "workspace/crates/runtime");
+
+// The native compiler mounts both directories at fixed paths under /build.
+// Preserve the existing container, SBOM and release input contracts.
+pub(crate) const NATIVE_MANIFEST: &str = controller_manifest!("", "../workspace/crates/runtime");
 
 type Files = BTreeMap<String, String>;
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
@@ -95,21 +118,29 @@ fn inventory(root: &Path) -> Result<Files> {
 /// # Errors
 /// Rejects links, unexpected source types, unreadable files and existing destinations.
 pub fn emit(assets: &Path, artifact: &Path) -> Result<Files> {
-    copy(assets, artifact, ALLOWED_CRATES)
+    let controller = artifact.join("controller");
+    directory(&controller)?;
+    Ok(copy(assets, &controller, ALLOWED_CRATES)?
+        .into_iter()
+        .map(|(p, h)| (format!("controller/{p}"), h))
+        .collect())
 }
 
 // Stage from the installation even when an identical copy ships in the artifact.
 pub(crate) fn stage(assets: &Path, root: &Path, names: &[String], recorded: &Files) -> Result<()> {
     let staged = copy(assets, root, names.iter().map(String::as_str))?;
     // Compare in both directions. A removed file has no staged digest to check.
-    let selected = recorded.iter().filter(|(path, _)| {
-        path.as_str() == "workspace/Cargo.toml"
-            || path
-                .strip_prefix("workspace/crates/")
-                .and_then(|rest| rest.split_once('/'))
-                .is_some_and(|(name, _)| names.iter().any(|selected| selected == name))
-    });
-    if !staged.iter().eq(selected) {
+    let selected = recorded
+        .iter()
+        .filter_map(|(p, h)| Some((p.strip_prefix("controller/")?, h)))
+        .filter(|(path, _)| {
+            *path == "workspace/Cargo.toml"
+                || path
+                    .strip_prefix("workspace/crates/")
+                    .and_then(|rest| rest.split_once('/'))
+                    .is_some_and(|(name, _)| names.iter().any(|selected| selected == name))
+        });
+    if !staged.iter().map(|(p, h)| (p.as_str(), h)).eq(selected) {
         return Err(fail(
             "installed controller workspace changed during preparation",
         ));
@@ -166,7 +197,12 @@ pub fn lock(root: &Path) -> Result<Vec<u8>> {
 /// Refuses changed inputs, including substitutions recorded in a modified manifest.
 pub fn verify(assets: &Path, root: &Path, recorded: &Files) -> Result<()> {
     directory(&root.join("controller"))?;
-    for path in [".cargo", "controller/.cargo", "controller/build.rs"] {
+    for path in [
+        ".cargo",
+        "workspace",
+        "controller/.cargo",
+        "controller/build.rs",
+    ] {
         reject_input(&root.join(path))?;
     }
     let name = "controller/Cargo.toml";
@@ -176,15 +212,16 @@ pub fn verify(assets: &Path, root: &Path, recorded: &Files) -> Result<()> {
             "generated controller/Cargo.toml differs from the supported runtime dependency contract",
         ));
     }
-    let actual = inventory(root)?;
+    let actual = inventory(&root.join("controller"))?;
     if actual != installed(assets, ALLOWED_CRATES)? {
         return Err(fail(
             "controller workspace differs from the installed runtime sources",
         ));
     }
-    let listed = recorded
-        .iter()
-        .filter_map(|(name, hash)| name.strip_prefix("workspace/").map(|p| (p, hash)));
+    let listed = recorded.iter().filter_map(|(name, hash)| {
+        name.strip_prefix("controller/workspace/")
+            .map(|p| (p, hash))
+    });
     if !listed.eq(actual.iter().map(|(p, h)| (p.as_str(), h))) {
         return Err(fail(
             "controller workspace differs from its recorded inventory",

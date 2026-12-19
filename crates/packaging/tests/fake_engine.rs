@@ -268,6 +268,7 @@ fn artifact(assets: &Path) -> TestResult<BTreeMap<String, Vec<u8>>> {
         ("controller/src/ir.json".to_owned(), b"{}\n".to_vec()),
     ]);
     let portable = tempfile::tempdir()?;
+    fs::create_dir(portable.path().join("controller"))?;
     workspace::emit(assets, portable.path())?;
     collect(portable.path(), "", &mut artifact)?;
     let files: BTreeMap<&String, String> = artifact
@@ -284,7 +285,7 @@ fn artifact(assets: &Path) -> TestResult<BTreeMap<String, Vec<u8>>> {
 /// A fake host cargo: `cargo metadata` names the controller it was asked
 /// about, and `cargo vendor` vendors one crate.
 fn host_cargo(tools: &Path) -> TestResult<PathBuf> {
-    let runtime = Path::new("@CONTROLLER@/../workspace/crates/runtime");
+    let runtime = Path::new("@WORKSPACE@/crates/runtime");
     let metadata = tools.join("metadata.json");
     write(
         &metadata,
@@ -307,7 +308,15 @@ fn host_cargo(tools: &Path) -> TestResult<PathBuf> {
              for arg in \"$@\"; do [ \"$prev\" = --manifest-path ] && manifest=$arg; prev=$arg; done\n\
              case \"$1\" in\n\
              --version) echo 'cargo 1.98.0 (fake)';;\n\
-             metadata) sed \"s#@CONTROLLER@#$(cd \"$(dirname \"$manifest\")\" && pwd)#g\" '{}';;\n\
+             metadata)\n\
+             controller=$(cd \"$(dirname \"$manifest\")\" && pwd) || exit 1\n\
+             if grep -Fq 'path = \"workspace/crates/runtime\"' \"$manifest\"; then\n\
+               workspace=$controller/workspace\n\
+             elif grep -Fq 'path = \"../workspace/crates/runtime\"' \"$manifest\"; then\n\
+               workspace=$(dirname \"$controller\")/workspace\n\
+             else exit 1; fi\n\
+             test -f \"$workspace/crates/runtime/Cargo.toml\" || exit 1\n\
+             sed -e \"s#@CONTROLLER@#$controller#g\" -e \"s#@WORKSPACE@#$workspace#g\" '{}';;\n\
              vendor) mkdir -p vendor/itoa-1.0.0 && printf 'pub fn x() {{}}\\n' > vendor/itoa-1.0.0/lib.rs && printf '[source.crates-io]\\n';;\n\
              *) exit 64;;\n\
              esac",

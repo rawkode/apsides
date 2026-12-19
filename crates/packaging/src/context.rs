@@ -16,7 +16,7 @@ use crate::{
     fs::{copy_tree, file_manifest, read_regular, write_new},
     redact::TAIL_LINES,
     rusty_v8::{self, CONTEXT_PATH, Fetch},
-    workspace::{self, CONTROLLER_MANIFEST},
+    workspace,
 };
 use release::RustyV8;
 use serde_json::Value;
@@ -212,7 +212,7 @@ pub fn prepare(inputs: &ContextInputs<'_>) -> Result<Context> {
     )?;
     let closure = crate_closure(
         &artifact_metadata,
-        &artifact.join("workspace"),
+        &artifact.join("controller/workspace"),
         &verified.manifest_path,
     )?;
     let (archive, pin) = rusty_v8::resolve(
@@ -547,7 +547,10 @@ fn stage_controller(stage: &Path, artifact: &Path, lock: &[u8]) -> Result<()> {
         create_parent(&path)?;
         write_new(&path, bytes, 0o644).map_err(io_fail("write", &path))
     };
-    write("controller/Cargo.toml", CONTROLLER_MANIFEST.as_bytes())?;
+    write(
+        "controller/Cargo.toml",
+        workspace::NATIVE_MANIFEST.as_bytes(),
+    )?;
     write("controller/Cargo.lock", lock)?;
     let tree = |from: &Path, to: &Path| {
         copy_tree(from, to).map_err(|error| {
@@ -786,7 +789,10 @@ pub(crate) mod tests {
             let artifact = directory.path().join(out).join("build");
             let controller = artifact.join("controller");
             fs::create_dir_all(controller.join("src"))?;
-            fs::write(controller.join("Cargo.toml"), CONTROLLER_MANIFEST)?;
+            fs::write(
+                controller.join("Cargo.toml"),
+                workspace::CONTROLLER_MANIFEST,
+            )?;
             for name in ALLOWED_CRATES {
                 if name != "runtime" {
                     let path = assets.join("crates").join(name);
@@ -815,7 +821,7 @@ pub(crate) mod tests {
             let tools = directory.path().join("tools");
             fs::create_dir_all(&tools)?;
             let metadata = metadata_json(
-                &artifact.join("workspace").canonicalize()?,
+                &artifact.join("controller/workspace").canonicalize()?,
                 &controller.canonicalize()?,
                 &Value::Null,
             );
@@ -874,9 +880,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_generated_manifest_is_the_emitter_contract() {
+    fn controller_manifests_change_only_the_workspace_location_and_membership() {
         assert_eq!(
-            CONTROLLER_MANIFEST,
+            workspace::CONTROLLER_MANIFEST,
+            "[package]\nname = \"controller\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\nexclude = [\"workspace\"]\n\n[dependencies]\nruntime = { path = \"workspace/crates/runtime\" }\n"
+        );
+        assert_eq!(
+            workspace::NATIVE_MANIFEST,
             "[package]\nname = \"controller\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\nruntime = { path = \"../workspace/crates/runtime\" }\n"
         );
     }
@@ -1033,15 +1043,22 @@ pub(crate) mod tests {
     fn controller_workspace_is_checked_before_host_cargo_even_with_a_rewritten_manifest()
     -> TestResult {
         for (path, body) in [
-            ("workspace/Cargo.toml", Some("[workspace]\n")),
+            ("controller/workspace/Cargo.toml", Some("[workspace]\n")),
             (
-                "workspace/crates/runtime/src/lib.rs",
+                "controller/workspace/crates/runtime/src/lib.rs",
                 Some("// substituted\n"),
             ),
-            ("workspace/crates/runtime/src/lib.rs", None),
-            ("workspace/crates/runtime/src/unexpected.rs", Some("")),
-            ("workspace/crates/runtime/build.rs", Some("fn main() {}\n")),
-            ("workspace/.cargo/config.toml", Some("")),
+            ("controller/workspace/crates/runtime/src/lib.rs", None),
+            (
+                "controller/workspace/crates/runtime/src/unexpected.rs",
+                Some(""),
+            ),
+            (
+                "controller/workspace/crates/runtime/build.rs",
+                Some("fn main() {}\n"),
+            ),
+            ("controller/workspace/.cargo/config.toml", Some("")),
+            ("workspace/Cargo.toml", Some("")),
             (".cargo/config.toml", Some("")),
             ("controller/.cargo/config.toml", Some("")),
             ("controller/build.rs", Some("fn main() {}\n")),
@@ -1079,7 +1096,7 @@ pub(crate) mod tests {
         let source = "crates/runtime/src/optional.rs";
         let bytes = b"// compiled only in tests\n";
         fs::write(f.assets.join(source), bytes)?;
-        let path = format!("workspace/{source}");
+        let path = format!("controller/workspace/{source}");
         fs::write(f.artifact.join(&path), bytes)?;
         let mut recorded = recorded_files(&f.artifact)?;
         recorded.insert(path, digest(bytes));
@@ -1096,9 +1113,9 @@ pub(crate) mod tests {
     #[test]
     fn portable_sources_must_be_regular_and_independently_recorded() -> TestResult {
         for path in [
-            "workspace",
-            "workspace/crates/runtime",
-            "workspace/crates/runtime/src/lib.rs",
+            "controller/workspace",
+            "controller/workspace/crates/runtime",
+            "controller/workspace/crates/runtime/src/lib.rs",
         ] {
             let f = Fixture::new()?;
             let item = f.artifact.join(path);
@@ -1111,7 +1128,7 @@ pub(crate) mod tests {
         let f = Fixture::new()?;
         let mut files = recorded_files(&f.artifact)?;
         files
-            .remove("workspace/crates/runtime/src/lib.rs")
+            .remove("controller/workspace/crates/runtime/src/lib.rs")
             .ok_or("missing fixture source")?;
         assert!(workspace::verify(&f.assets, &f.artifact, &files).is_err());
         fs::write(f.assets.join("crates/runtime/build.rs"), "fn main() {}\n")?;
@@ -1300,7 +1317,10 @@ pub(crate) mod tests {
         let controller = directory.path().join("controller");
         fs::create_dir_all(controller.join("src"))?;
         workspace::emit(&assets, directory.path())?;
-        fs::write(controller.join("Cargo.toml"), CONTROLLER_MANIFEST)?;
+        fs::write(
+            controller.join("Cargo.toml"),
+            workspace::CONTROLLER_MANIFEST,
+        )?;
         fs::write(controller.join("src/main.rs"), "fn main() {}\n")?;
         fs::copy(assets.join("Cargo.lock"), controller.join("Cargo.lock"))?;
         let cargo = HostCargo::locate(&assets)?;
@@ -1324,7 +1344,7 @@ pub(crate) mod tests {
         let metadata: Value = serde_json::from_slice(&output.stdout)?;
         let closure = crate_closure(
             &metadata,
-            &directory.path().join("workspace"),
+            &controller.join("workspace"),
             &controller.join("Cargo.toml"),
         )?;
         assert_eq!(closure.crates, ALLOWED_CRATES);

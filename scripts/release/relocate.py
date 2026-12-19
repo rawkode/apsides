@@ -36,9 +36,12 @@ def inspect(artifact):
 def check_paths(metadata, root):
     local = {Path(p["manifest_path"]).resolve(strict=True) for p in metadata["packages"]
              if p["source"] is None}
-    require(root / "controller/Cargo.toml" in local
-            and root / "workspace/crates/runtime/Cargo.toml" in local
-            and all(p.is_relative_to(root) for p in local), "controller needs an external path dependency")
+    controller = root / "controller"
+    manifest = controller / "Cargo.toml"
+    crates = controller / "workspace/crates"
+    require(manifest in local and crates / "runtime/Cargo.toml" in local
+            and all(p == manifest or p.is_relative_to(crates) for p in local),
+            "controller needs an external path dependency")
 
 
 def identity(prefix):

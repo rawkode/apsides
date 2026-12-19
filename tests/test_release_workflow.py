@@ -395,14 +395,14 @@ class ReleaseTests(unittest.TestCase):
 
     def test_relocation_requires_local_runtime_and_contained_dependencies(self):
         root = self.root.resolve() / "compiled"
-        paths = [root / "controller/Cargo.toml", root / "workspace/crates/runtime/Cargo.toml",
-                 self.root / "external/Cargo.toml"]
+        paths = [root / "controller/Cargo.toml", root / "controller/workspace/crates/runtime/Cargo.toml",
+                 root / "workspace/crates/runtime/Cargo.toml", self.root / "external/Cargo.toml"]
         for path in paths:
             path.parent.mkdir(parents=True)
             path.touch()
         packages = [{"source": None, "manifest_path": str(p)} for p in paths]
         relocate.check_paths({"packages": packages[:2]}, root)
-        for invalid in (packages[:1], packages):
+        for invalid in (packages[:1], packages[:3], packages[:2] + packages[3:]):
             with self.assertRaisesRegex(ValueError, "external path dependency"):
                 relocate.check_paths({"packages": invalid}, root)
 

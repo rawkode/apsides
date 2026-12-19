@@ -26,9 +26,9 @@ const BOUND: [&str; 10] = [
     "source/build-inputs.json",
     "controller/Cargo.lock",
     "controller/Cargo.toml",
-    "workspace/Cargo.toml",
-    "workspace/crates/runtime/src/lib.rs",
-    "workspace/crates/engine/src/lib.rs",
+    "controller/workspace/Cargo.toml",
+    "controller/workspace/crates/runtime/src/lib.rs",
+    "controller/workspace/crates/engine/src/lib.rs",
 ];
 
 fn compile(source: &Path, output: &Path) -> Result {
