@@ -6,7 +6,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::Engine as _;
@@ -104,6 +104,8 @@ struct DiagnosticSnapshot {
     /// observable, not merely asserted by tests elsewhere.
     lockdown: LockdownState,
     phase: DiagnosticPhase,
+    #[serde(skip)]
+    projection_deadline: Option<ProjectionDeadline>,
     cache: CacheState,
     blocked_targets: usize,
     conditions: Vec<DiagnosticCondition>,
@@ -159,6 +161,21 @@ enum CacheState {
     Synchronized,
 }
 
+/// Both the signed projection and its capacity sample must remain fresh,
+/// even when a watch or Kubernetes call stalls. A backwards clock adjustment
+/// cannot extend readiness.
+#[derive(Clone, Copy)]
+struct ProjectionDeadline {
+    wall: SystemTime,
+    monotonic: Instant,
+}
+
+impl ProjectionDeadline {
+    fn expired(self) -> bool {
+        SystemTime::now() >= self.wall || Instant::now() >= self.monotonic
+    }
+}
+
 struct Diagnostics {
     snapshot: RwLock<DiagnosticSnapshot>,
     reconciliations: AtomicU64,
@@ -183,6 +200,7 @@ impl Diagnostics {
                 generation: binding.generation_id.clone(),
                 lockdown,
                 phase: DiagnosticPhase::Starting,
+                projection_deadline: None,
                 cache: CacheState::Pending,
                 blocked_targets: 0,
                 conditions: Vec::new(),
@@ -219,6 +237,7 @@ impl Diagnostics {
         cache: CacheState,
         conditions: &[RuntimeCondition],
         reason: Option<&str>,
+        projection_deadline: Option<ProjectionDeadline>,
     ) {
         let mut snapshot = self.snapshot.write().await;
         snapshot.phase = if conditions.is_empty() {
@@ -227,6 +246,7 @@ impl Diagnostics {
             DiagnosticPhase::Degraded
         };
         snapshot.cache = cache;
+        snapshot.projection_deadline = projection_deadline;
         snapshot.conditions = conditions
             .iter()
             .take(MAX_DIAGNOSTIC_CONDITIONS)
@@ -270,7 +290,26 @@ impl Diagnostics {
     async fn current_snapshot(&self) -> DiagnosticSnapshot {
         let mut snapshot = self.snapshot.read().await.clone();
         self.copy_counters(&mut snapshot);
+        if snapshot.phase == DiagnosticPhase::Ready
+            && snapshot
+                .projection_deadline
+                .is_some_and(ProjectionDeadline::expired)
+        {
+            snapshot.phase = DiagnosticPhase::Degraded;
+            snapshot.cache = CacheState::Pending;
+            snapshot.last_reason_code = Some(ENVIRONMENT_HOLD.into());
+        }
         snapshot
+    }
+
+    async fn constrain_readiness(&self, deadline: ProjectionDeadline) {
+        // More restrictive evidence applies immediately. Only a completed,
+        // reverified cycle can extend or restore readiness.
+        let mut snapshot = self.snapshot.write().await;
+        if let Some(previous) = &mut snapshot.projection_deadline {
+            previous.wall = previous.wall.min(deadline.wall);
+            previous.monotonic = previous.monotonic.min(deadline.monotonic);
+        }
     }
 
     fn trigger_pending(&self) {
@@ -746,6 +785,7 @@ impl ProductionController {
                         CacheState::Pending,
                         &[],
                         Some("termination-requested"),
+                        None,
                     )
                     .await;
                 return Ok(());
@@ -773,6 +813,7 @@ impl ProductionController {
                             CacheState::Pending,
                             &[],
                             Some("activation-inactive"),
+                            None,
                         )
                         .await;
                     return Ok(());
@@ -784,8 +825,8 @@ impl ProductionController {
                 self.diagnostics.trigger_consumed(enqueued.elapsed());
             }
 
-            let conditions = match self.active_cycle().await {
-                Ok(conditions) => conditions,
+            let (conditions, deadline) = match self.active_cycle().await {
+                Ok(result) => result,
                 Err(CycleControl::Continue) => continue,
                 Err(CycleControl::Terminate) => return Ok(()),
                 Err(CycleControl::Retry(reason)) => {
@@ -793,7 +834,8 @@ impl ProductionController {
                     continue;
                 }
             };
-            self.record_cycle(&conditions, &mut last_reason).await;
+            self.record_cycle(&conditions, &mut last_reason, deadline)
+                .await;
             if !conditions.is_empty() {
                 self.wait_to_retry(&mut attempt, &mut shutdown).await?;
                 continue;
@@ -818,12 +860,12 @@ impl ProductionController {
 
     /// Verify the approved, fixed-name projection without using the watch cache.
     /// The independent platform fence must also cover the in-flight request.
-    async fn check_environment(&self) -> Result<(), RuntimeError> {
+    async fn check_environment(&self) -> Result<Option<ProjectionDeadline>, RuntimeError> {
         use fleet::{profile::PROFILE_NAME, projection::Projection, target::guard};
         use k8s_openapi::api::core::v1::ConfigMap;
         let hold = || RuntimeError::EnvironmentProjectionInvalid;
         let Some(binding) = guard(&self.plan.ir).map_err(|_| hold())? else {
-            return Ok(());
+            return Ok(None);
         };
         let object =
             kube::Api::<ConfigMap>::namespaced(self.kube.client.clone(), &binding.namespace)
@@ -837,23 +879,40 @@ impl ProductionController {
         {
             return Err(hold());
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let checked_at = Instant::now();
+        let wall_now = SystemTime::now();
+        let now = wall_now
+            .duration_since(UNIX_EPOCH)
             .map_err(|_| hold())?
             .as_secs()
             .try_into()
             .map_err(|_| hold())?;
-        Projection::verify(
+        let projection = Projection::verify(
             &binding,
             object.metadata.uid.as_deref().ok_or_else(hold)?,
             object.data.as_ref().ok_or_else(hold)?,
             now,
         )
         .map_err(|_| hold())?;
-        Ok(())
+        let valid_until = projection.valid_until().map_err(|_| hold())?;
+        let seconds = u64::try_from(valid_until).map_err(|_| hold())?;
+        let wall = UNIX_EPOCH
+            .checked_add(Duration::from_secs(seconds))
+            .ok_or_else(hold)?;
+        let monotonic = checked_at
+            .checked_add(wall.duration_since(wall_now).map_err(|_| hold())?)
+            .ok_or_else(hold)?;
+        let deadline = ProjectionDeadline { wall, monotonic };
+        self.diagnostics.constrain_readiness(deadline).await;
+        if deadline.expired() {
+            return Err(hold());
+        }
+        Ok(Some(deadline))
     }
 
-    async fn active_cycle(&self) -> Result<Vec<RuntimeCondition>, CycleControl> {
+    async fn active_cycle(
+        &self,
+    ) -> Result<(Vec<RuntimeCondition>, Option<ProjectionDeadline>), CycleControl> {
         let verified = self.authority.verify(&self.plan).await.map_err(|error| {
             if matches!(error, platform::Error::Inactive) {
                 CycleControl::Continue
@@ -887,9 +946,6 @@ impl ProductionController {
         self.check_environment()
             .await
             .map_err(|_| CycleControl::Retry(ENVIRONMENT_HOLD))?;
-        self.diagnostics
-            .reconciliations
-            .fetch_add(1, Ordering::Relaxed);
         let next = inventory_for(
             &self.config.binding,
             &verified,
@@ -901,13 +957,23 @@ impl ProductionController {
             .publish_inventory(&previous, &verified, next)
             .await
             .map_err(|_| CycleControl::Retry("inventory-publication-failed"))?;
-        Ok(cycle.conditions)
+        // Publication awaits multiple API calls. Its response cannot attest
+        // that the projection still exists with the approved UID and lifetime.
+        let deadline = self
+            .check_environment()
+            .await
+            .map_err(|_| CycleControl::Retry(ENVIRONMENT_HOLD))?;
+        self.diagnostics
+            .reconciliations
+            .fetch_add(1, Ordering::Relaxed);
+        Ok((cycle.conditions, deadline))
     }
 
     async fn record_cycle(
         &self,
         conditions: &[RuntimeCondition],
         last_reason: &mut Option<String>,
+        deadline: Option<ProjectionDeadline>,
     ) {
         let reason = conditions
             .first()
@@ -918,6 +984,7 @@ impl ProductionController {
                 CacheState::Synchronized,
                 conditions,
                 reason.as_deref(),
+                deadline,
             )
             .await;
         if let Some(handler_runtime) = &self.handler_runtime {
@@ -964,6 +1031,7 @@ impl ProductionController {
                 CacheState::Pending,
                 &[],
                 Some(reason),
+                None,
             )
             .await;
         self.wait_to_retry(attempt, shutdown).await
@@ -1254,6 +1322,7 @@ impl ProductionController {
                 CacheState::Pending,
                 &[],
                 Some("activation-draining"),
+                None,
             )
             .await;
         let previous = self.authority.read_inventory().await?;
@@ -2535,6 +2604,7 @@ mod tests {
                     resource_name: Some("target".into()),
                 }],
                 Some("input-unavailable"),
+                None,
             )
             .await;
         diagnostics.apply_cache_shape(2, 123);
@@ -2556,6 +2626,7 @@ mod tests {
                     resource_name: Some("target".into()),
                 }],
                 Some("input-unavailable"),
+                None,
             )
             .await;
         let request = Request::builder().uri("/status").body(())?;
@@ -2612,6 +2683,7 @@ mod tests {
                         },
                     ],
                     &mut last_reason,
+                    None,
                 )
                 .await;
             let (shutdown, mut receiver) = watch::channel(false);
@@ -2648,7 +2720,7 @@ mod tests {
             shutdown.send(true)?;
             waiting.await?;
         }
-        runtime.record_cycle(&[], &mut last_reason).await;
+        runtime.record_cycle(&[], &mut last_reason, None).await;
         let (_, body) = diagnostic_json(&runtime.diagnostics, "/status").await?;
         if body["phase"] != "ready"
             || body["cache"] != "synchronized"
@@ -2677,6 +2749,7 @@ mod tests {
                     resource_name: Some("target".into()),
                 }],
                 &mut None,
+                None,
             )
             .await;
         let (shutdown, mut receiver) = watch::channel(false);
@@ -2724,7 +2797,7 @@ mod tests {
         let mut conditions = vec![condition_for(resource, &error); MAX_DIAGNOSTIC_CONDITIONS + 1];
         let first = conditions.first_mut().ok_or("test condition missing")?;
         first.reason_code = "input-missing".into();
-        runtime.record_cycle(&conditions, &mut None).await;
+        runtime.record_cycle(&conditions, &mut None, None).await;
         let (_, body) = diagnostic_json(&runtime.diagnostics, "/status").await?;
         let retained = body["conditions"].as_array().ok_or("conditions missing")?;
         if retained.len() != MAX_DIAGNOSTIC_CONDITIONS
@@ -2744,7 +2817,13 @@ mod tests {
         for phase in [DiagnosticPhase::Draining, DiagnosticPhase::Inactive] {
             runtime
                 .diagnostics
-                .update(phase, CacheState::Pending, &[], Some("activation-inactive"))
+                .update(
+                    phase,
+                    CacheState::Pending,
+                    &[],
+                    Some("activation-inactive"),
+                    None,
+                )
                 .await;
             let (_, body) = diagnostic_json(&runtime.diagnostics, "/status").await?;
             if body["conditions"] != json!([])
@@ -3810,24 +3889,23 @@ export { deriveKeys };
                 ])
             }
 
-            #[tokio::test]
-            async fn run_cycle_commits_the_real_bundles_written_keys() -> TestResult {
-                let plan = real_plan()?;
-                let policy = policy(&plan);
-                let activation = handler_activation(&plan, &policy, &["handler-derived"])?;
-                let (client, calls) = wire(commit_wire_responses(&activation, &policy)?);
-                let controller = controller(&plan, &activation, client)?;
-                let (unused_client, _unused_calls) = wire(vec![]);
-
-                let mut handler_runtime = crate::handlers::HandlerRuntime::new(
-                    &plan,
+            fn derive_runtime(
+                plan: &CompiledPlan,
+            ) -> Result<crate::handlers::HandlerRuntime, RuntimeError> {
+                crate::handlers::HandlerRuntime::new(
+                    plan,
                     HANDLERS,
                     "apsides-handler-example".into(),
                     Duration::from_millis(1),
                     Duration::from_millis(10),
                     None,
-                )?;
+                )
+            }
 
+            async fn derive_keys(
+                handler_runtime: &mut crate::handlers::HandlerRuntime,
+                controller: &ProductionController,
+            ) -> Result<Vec<RuntimeCondition>, RuntimeError> {
                 let mut observations = BTreeMap::new();
                 observations.insert(
                     "handler-source".to_owned(),
@@ -3845,16 +3923,90 @@ export { deriveKeys };
                     "handler-derived-uid".to_owned(),
                 )]);
 
-                let conditions = handler_runtime
+                handler_runtime
                     .run_cycle(
-                        &plan,
+                        &controller.plan,
                         &observations,
                         &applied_set,
                         &output_uids,
-                        &unused_client,
-                        &controller,
+                        &controller.kube.client,
+                        controller,
                     )
-                    .await?;
+                    .await
+            }
+
+            #[tokio::test]
+            async fn handler_projection_replacement_aborts_commit_and_retries_the_same_input()
+            -> TestResult {
+                let publisher = environment::Publisher::new()?;
+                let plan = publisher.guarded_plan(&real_plan()?)?;
+                let policy = policy(&plan);
+                let activation = handler_activation(
+                    &plan,
+                    &policy,
+                    &["handler-derived", compiler_core::BINDING_NAME],
+                )?;
+                let expires = k8s_openapi::jiff::Timestamp::now().as_second()
+                    + fleet::projection::TTL_SECONDS;
+                let original = publisher.projection("31", expires)?;
+                let mut replaced = original.clone();
+                replaced["metadata"]["uid"] = json!("new-uid");
+                replaced["metadata"]["resourceVersion"] = json!("32");
+                let restored = publisher.projection("33", expires)?;
+                let mut responses = vec![original];
+                let mut attempt = commit_wire_responses(&activation, &policy)?;
+                let applied = attempt.pop().ok_or("missing apply response")?;
+                // The handler's dry-run succeeds. The authority recheck now
+                // sees the same signed data on a different object.
+                responses.extend(attempt.clone());
+                responses.push(replaced);
+                responses.push(restored.clone());
+                responses.extend(attempt);
+                responses.extend([restored, applied]);
+                let (client, calls) = wire(responses);
+                let controller = controller(&plan, &activation, client)?;
+                let mut runtime = derive_runtime(&plan)?;
+                controller.check_environment().await?;
+                assert!(matches!(
+                    derive_keys(&mut runtime, &controller).await,
+                    Err(RuntimeError::EnvironmentProjectionInvalid)
+                ));
+                {
+                    let log = calls.lock().map_err(|_| "calls mutex is poisoned")?;
+                    assert!(log.iter().all(|(m, url, _)| m == Method::GET
+                        || (m == Method::PATCH && url.contains("dryRun=All"))));
+                    assert!(log.iter().any(|(m, url, _)| m == Method::PATCH
+                        && url.contains("fieldManager=apsides-handler-example")));
+                    assert!(
+                        log.last().is_some_and(|(m, url, _)| m == Method::GET
+                            && url.contains(compiler_core::PROFILE_NAME))
+                    );
+                }
+                controller.check_environment().await?;
+                assert!(derive_keys(&mut runtime, &controller).await?.is_empty());
+                let log = calls.lock().map_err(|_| "calls mutex is poisoned")?;
+                let patches = log
+                    .iter()
+                    .filter(|(m, _, _)| m == Method::PATCH)
+                    .collect::<Vec<_>>();
+                let [first, retry, commit] = patches.as_slice() else {
+                    return Err("expected two previews and exactly one commit".into());
+                };
+                assert!(retry.1.contains("dryRun=All") && !commit.1.contains("dryRun"));
+                assert_eq!(first.2, retry.2);
+                assert_eq!(retry.2, commit.2);
+                assert_eq!(commit.2["data"], json!({"a":"1","b":"2"}));
+                Ok(())
+            }
+
+            #[tokio::test]
+            async fn run_cycle_commits_the_real_bundles_written_keys() -> TestResult {
+                let plan = real_plan()?;
+                let policy = policy(&plan);
+                let activation = handler_activation(&plan, &policy, &["handler-derived"])?;
+                let (client, calls) = wire(commit_wire_responses(&activation, &policy)?);
+                let controller = controller(&plan, &activation, client)?;
+                let conditions = derive_keys(&mut derive_runtime(&plan)?, &controller).await?;
                 assert!(
                     conditions.is_empty(),
                     "the handler invocation must succeed with no conditions: {conditions:?}"

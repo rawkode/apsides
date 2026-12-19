@@ -18,14 +18,14 @@ const WORKLOAD: &str = "/api/v1/namespaces/workload/configmaps";
 const INVENTORY: &str = "apsides-inventory-example";
 const PROJECTION_UID: &str = "original-uid";
 
-struct Publisher {
+pub(super) struct Publisher {
     key: Signer,
     binding: ProfileBinding,
     profile: Profile,
 }
 
 impl Publisher {
-    fn new() -> TestResult<Self> {
+    pub(super) fn new() -> TestResult<Self> {
         // Deterministic PKCS#8 v1 test seed, confined to this mock cluster.
         let mut der = vec![48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32];
         der.extend([0x55; 32]);
@@ -56,7 +56,16 @@ impl Publisher {
         })
     }
 
-    fn projection(&self, version: &str, expires: i64) -> TestResult<Value> {
+    pub(super) fn projection(&self, version: &str, expires: i64) -> TestResult<Value> {
+        self.projection_observed_at(version, expires, expires - TTL_SECONDS)
+    }
+
+    fn projection_observed_at(
+        &self,
+        version: &str,
+        expires: i64,
+        observed: i64,
+    ) -> TestResult<Value> {
         let captured = expires - TTL_SECONDS;
         let snapshot = Snapshot {
             source_uid: self.binding.source_uid.clone(),
@@ -67,7 +76,7 @@ impl Publisher {
             profile: self.profile.clone(),
             observation: Capacity {
                 profile_revision: self.profile.profile_revision,
-                observed_at: Timestamp::from_second(captured)?.to_string(),
+                observed_at: Timestamp::from_second(observed)?.to_string(),
                 nodes_total: 4,
                 nodes_ready_schedulable: 3,
             },
@@ -85,8 +94,8 @@ impl Publisher {
             "data":{(PROJECTION_KEY):serde_json::to_string(&signed)?}}))
     }
 
-    fn guarded_plan(&self) -> TestResult<CompiledPlan> {
-        let mut ir = serde_json::to_value(plan()?.ir)?;
+    pub(super) fn guarded_plan(&self, plan: &CompiledPlan) -> TestResult<CompiledPlan> {
+        let mut ir = serde_json::to_value(&plan.ir)?;
         let source = ir["resources"][0]["source"].clone();
         let binding = json!({"id":"binding","apiVersion":"v1","kind":"ConfigMap",
             "namespace":"workload","name":BINDING_NAME,"lifecycle":{"deletionPolicy":"orphan"},
@@ -98,9 +107,11 @@ impl Publisher {
             .as_array_mut()
             .ok_or("missing resources")?
             .push(binding);
-        ir["inputs"] = json!([{"id":"profile","apiVersion":"v1","kind":"ConfigMap",
+        ir["inputs"].as_array_mut().ok_or("missing inputs")?.push(
+            json!({"id":"profile","apiVersion":"v1","kind":"ConfigMap",
             "name":PROFILE_NAME,"namespace":"workload","mode":"observed","projection":["data"],
-            "sensitive":false,"missing":"block-dependent-mutations","source":source}]);
+            "sensitive":false,"missing":"block-dependent-mutations","source":source}),
+        );
         Ok(parse_and_validate(&ir.to_string())?)
     }
 }
@@ -115,6 +126,8 @@ struct Cluster {
     denials: usize,
     replace_on_preview: bool,
     replace_on_observation: bool,
+    replace_during_publication: bool,
+    pause_publication: Option<Arc<tokio::sync::Notify>>,
 }
 
 fn reply(code: u16, data: &Value) -> TestResult<Reply> {
@@ -208,7 +221,12 @@ impl Cluster {
         }
         let mut object = match *method {
             Method::GET => return reply(200, self.objects.get(name).ok_or("object absent")?),
-            Method::PUT if name == INVENTORY => serde_json::from_slice(body)?,
+            Method::PUT if name == INVENTORY => {
+                if self.replace_during_publication {
+                    self.replace_projection()?;
+                }
+                serde_json::from_slice(body)?
+            }
             Method::PATCH if matches!(name, "config" | BINDING_NAME) => {
                 let mut obj = self
                     .objects
@@ -241,7 +259,7 @@ struct Fixture {
 impl Fixture {
     fn new(expires: i64, absent: bool) -> TestResult<Self> {
         let publisher = Publisher::new()?;
-        let plan = publisher.guarded_plan()?;
+        let plan = publisher.guarded_plan(&plan()?)?;
         let policy = policy(&plan);
         let mut activation = activation(&plan, &policy, (!absent).then_some("target-uid"))?;
         let mut claim = activation.approved_claims[0].clone();
@@ -293,6 +311,8 @@ impl Fixture {
                 denials: 0,
                 replace_on_preview: false,
                 replace_on_observation: false,
+                replace_during_publication: false,
+                pause_publication: None,
             })),
         })
     }
@@ -309,11 +329,20 @@ impl Fixture {
                 async move {
                     let (parts, body) = req.into_parts();
                     let bytes = body.collect().await?.to_bytes();
-                    cluster.lock().map_err(|_| "fixture poisoned")?.request(
-                        &parts.method,
-                        &parts.uri,
-                        &bytes,
-                    )
+                    let (response, pause) = {
+                        let mut state = cluster.lock().map_err(|_| "fixture poisoned")?;
+                        let response = state.request(&parts.method, &parts.uri, &bytes);
+                        let pause = if parts.method == Method::PUT {
+                            state.pause_publication.take()
+                        } else {
+                            None
+                        };
+                        (response, pause)
+                    };
+                    if let Some(release) = pause {
+                        release.notified().await;
+                    }
+                    response
                 }
             }),
             "control",
@@ -471,6 +500,132 @@ async fn replacement_during_an_unchanged_cycle_blocks_inventory_and_readiness() 
         let writes = f.state()?.writes.clone();
         assert!(writes.is_empty(), "unexpected writes: {writes:?}");
         hold(&runtime, 0).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn replacement_during_inventory_put_cannot_report_ready() -> TestResult {
+    let f = Fixture::new(Timestamp::now().as_second() + TTL_SECONDS, false)?;
+    f.state()?.replace_during_publication = true;
+    let runtime = f.runtime()?;
+    drive(&runtime, async {
+        let status = wait_for(&runtime, |s| {
+            s["phase"] == "ready" || s["phase"] == "degraded"
+        })
+        .await?;
+        assert_eq!(status["phase"], "degraded");
+        hold(&runtime, 0).await?;
+        let state = f.state()?;
+        // The PUT and earlier repair ran with a valid projection. The
+        // replacement cannot retroactively cancel those in-flight requests.
+        assert_eq!(state.writes, ["config", INVENTORY]);
+        assert_eq!(state.watches, 0);
+        Ok(())
+    })
+    .await
+}
+
+async fn assert_expired_while_idle(runtime: &ProductionController, expires: i64) -> TestResult {
+    assert_eq!(
+        diagnostic_json(&runtime.diagnostics, "/readyz").await?.0,
+        StatusCode::OK
+    );
+    while Timestamp::now().as_second() < expires {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        diagnostic_json(&runtime.diagnostics, "/readyz").await?.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        diagnostic_json(&runtime.diagnostics, "/livez").await?.0,
+        StatusCode::OK
+    );
+    let (_, status) = diagnostic_json(&runtime.diagnostics, "/status").await?;
+    assert_eq!(status["errors"], 0, "the controller must still be waiting");
+    assert_eq!(status["phase"], "degraded");
+    assert_eq!(status["cache"], "pending");
+    assert_eq!(status["lastReasonCode"], "environment-projection-invalid");
+    Ok(())
+}
+
+#[tokio::test]
+async fn readiness_expires_without_waiting_for_the_next_watch_poll() -> TestResult {
+    let expires = Timestamp::now().as_second() + 3;
+    let f = Fixture::new(expires, false)?;
+    let mut runtime = f.runtime()?;
+    runtime.config.poll_interval_millis = MAX_POLL_MILLIS;
+    drive(&runtime, async {
+        wait_for(&runtime, |s| {
+            s["phase"] == "ready" && f.state().is_ok_and(|state| state.watches == 1)
+        })
+        .await?;
+        assert_expired_while_idle(&runtime, expires).await?;
+        assert_eq!(f.state()?.watches, 1);
+        assert_eq!(f.state()?.writes, ["config", INVENTORY]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn capacity_age_ends_readiness_before_the_signed_projection_expires() -> TestResult {
+    let now = Timestamp::now().as_second();
+    let signed_expiry = now + TTL_SECONDS;
+    let f = Fixture::new(signed_expiry, false)?;
+    // A 298s old measurement is valid for two further whole seconds, then
+    // exceeds the 300s ceiling while the signed envelope remains valid.
+    let projection = f
+        .publisher
+        .projection_observed_at("33", signed_expiry, now - 298)?;
+    f.state()?.objects.insert(PROFILE_NAME.into(), projection);
+    let mut runtime = f.runtime()?;
+    runtime.config.poll_interval_millis = MAX_POLL_MILLIS;
+    drive(&runtime, async {
+        wait_for(&runtime, |s| {
+            s["phase"] == "ready" && f.state().is_ok_and(|state| state.watches == 1)
+        })
+        .await?;
+        assert_expired_while_idle(&runtime, now + 3).await?;
+        assert!(Timestamp::now().as_second() < signed_expiry);
+        assert_eq!(f.state()?.watches, 1);
+        assert_eq!(f.state()?.writes, ["config", INVENTORY]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn readiness_expires_while_a_second_inventory_put_is_blocked() -> TestResult {
+    let f = Fixture::new(Timestamp::now().as_second() + TTL_SECONDS, false)?;
+    let runtime = f.runtime()?;
+    drive(&runtime, async {
+        wait_for(&runtime, |s| s["phase"] == "ready").await?;
+        let expires = Timestamp::now().as_second() + 3;
+        let release = Arc::new(tokio::sync::Notify::new());
+        {
+            let mut state = f.state()?;
+            state
+                .objects
+                .insert(PROFILE_NAME.into(), f.publisher.projection("82", expires)?);
+            state.pause_publication = Some(release.clone());
+        }
+        wait_for(&runtime, |_| {
+            f.state()
+                .is_ok_and(|state| state.pause_publication.is_none())
+        })
+        .await?;
+        assert_expired_while_idle(&runtime, expires).await?;
+        release.notify_one();
+        hold(&runtime, 0).await?;
+        assert_eq!(
+            f.state()?.watches,
+            1,
+            "a stale cycle entered the normal watch"
+        );
+        assert_eq!(f.state()?.writes, ["config", INVENTORY, INVENTORY]);
+        Ok(())
     })
     .await
 }
