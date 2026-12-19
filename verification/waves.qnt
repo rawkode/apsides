@@ -6,7 +6,7 @@ module waves {
   pure val graph = Map(1 -> Set(), 2 -> Set(1), 3 -> Set(1), 4 -> Set(2, 3), 5 -> Set(4))
   type Slot = { active: int, pending: int, observed: int, config: bool, service: bool, fresh: bool }
   type Witness = {
-    target: int, request: int, selected: int, approval: int,
+    target: int, request: int, selected: int, approval: int, writers: Set[int],
     evidence: int, approvedEvidence: int, unexpired: bool,
     qa: bool, eu: bool, us: bool, preprod: bool
   }
@@ -26,7 +26,7 @@ module waves {
     }),
     candidate: 1, approval: 0, up: true, retained: Set(), matchedRegistry: true,
     evidence: if (n == 4) 1 else 0, approvedEvidence: 0, unexpired: false,
-    last: { target: 1, request: 1, selected: 1, approval: 0,
+    last: { target: 1, request: 1, selected: 1, approval: 0, writers: Set(),
             evidence: 0, approvedEvidence: 0, unexpired: false,
             qa: false, eu: false, us: false, preprod: false }
   }
@@ -44,6 +44,7 @@ module waves {
   def prerequisites(t, c) = graph.get(t).forall(p => healthy(p, c))
   def ready(t, c) = all {
     s.up, c == s.candidate, prerequisites(t, c),
+    targets.forall(p => slot(p).pending == 0 or slot(p).pending == s.candidate),
     t != 5 or (s.approval == c and s.unexpired and s.evidence == s.approvedEvidence)
   }
 
@@ -60,6 +61,7 @@ module waves {
       s' = { ...s,
         slots: s.slots.set(t, revised),
         last: { target: t, request: c, selected: s.candidate, approval: s.approval,
+                writers: targets.map(p => slot(p).pending),
                 evidence: s.evidence, approvedEvidence: s.approvedEvidence, unexpired: s.unexpired,
                 qa: healthy(1, c), eu: healthy(2, c), us: healthy(3, c), preprod: healthy(4, c) }
       }
@@ -91,7 +93,11 @@ module waves {
   action expire(t) = s' = { ...s, slots: s.slots.set(t, { ...slot(t), fresh: false }) }
   action supersede = all {
     s.up, s.candidate == 1,
-    s' = { ...s, candidate: 2, approval: 0, approvedEvidence: 0, unexpired: false }
+    // Replacement discards old receipts and health. Outstanding write
+    // intents survive until independently drained, including on other targets.
+    s' = { ...s, candidate: 2, approval: 0, approvedEvidence: 0, unexpired: false,
+           slots: targets.mapBy(t => { active: 0, pending: slot(t).pending, observed: 0,
+                                      config: false, service: false, fresh: false }) }
   }
   // A DNS edit after a healthy QA and both staging sites. The reviewer
   // explicitly pins the prior QA and US receipts. Neither is a new write
@@ -142,12 +148,18 @@ module waves {
   val exactApproval = (s.last.target == 5).implies(
     s.last.unexpired and s.last.approvedEvidence == s.last.evidence)
   val noWriteOnRetention = s.retained.forall(t => slot(t).active == 0 and slot(t).pending == 0)
-  val safe = ordered and current and exactApproval and noWriteOnRetention and s.matchedRegistry
+  val drained = s.last.writers.subseteq(Set(0, s.last.request))
+  val safe = ordered and current and drained and exactApproval and noWriteOnRetention and s.matchedRegistry
 
   action mutantStep = any { step, transition(4, 1, false, true) }
 
   // Exercise each missing condition without allowing a skipped predecessor
   // or absent approval to explain the resulting counterexample.
+  // Even QA with no predecessors must wait for an older EU writer.
+  action mutantDrain = any {
+    start(2, 1), supersede,
+    all { s.candidate == 2, slot(2).pending == 1, transition(1, 2, false, true) }
+  }
   action mutantRefresh = any {
     approve(1), health(4, 1),
     all { s.approval == 1, s.unexpired, healthy(4, 1), transition(5, 1, false, true) }
@@ -168,6 +180,8 @@ module waves {
           transition(5, 1, true, true) }
   }
 
+  run supersededWriterTest = checkpoint(1).then(start(2, 1)).then(supersede)
+    .then(transition(1, 2, false, true)).expect(current and ordered and not(drained))
   run staleRegistryTest = checkpoint(3).then(retargetEu)
     .then(confirm(1, 2, false, true)).expect(not(s.matchedRegistry))
   run retainedIsNotAnIntentTest = checkpoint(3).then(retargetEu)

@@ -483,6 +483,14 @@ fn replay_quint_waves_against_the_persistent_journal() -> Test {
                     .step(command)
                     .err()
                     .ok_or_else(|| format!("{name} accepted {command}"))?;
+                if name == "supersededPlan" && command == "start 1 2" {
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("superseded executor needs independent drain"),
+                        "wrong global hold: {error}"
+                    );
+                }
                 if matches!(
                     name.as_str(),
                     "replacedBeforeIntent" | "replacedBeforeActivation" | "approvalExpires"

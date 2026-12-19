@@ -84,7 +84,7 @@ function verify(cwd, name, checker) {
     valid.includes('Checker reports no error up to computation length ' + depth))
   const faults = [['mutantStep', faultDepth]]
   if (name === 'waves') faults.push(['mutantRefresh', 3], ['mutantExpiry', 4], ['mutantService', 2],
-    ['mutantRetention', 2], ['mutantReadback', 2])
+    ['mutantRetention', 2], ['mutantReadback', 2], ['mutantDrain', 3])
   if (name === 'recovery') faults.push(['mutantApproval', 3], ['mutantRevision', 3],
     ['mutantExpiry', 3], ['mutantClaim', 5])
   if (name === 'custody') faults.push(['mutantWindow', 2], ['mutantTicket', 3],
