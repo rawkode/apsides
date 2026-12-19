@@ -1,0 +1,67 @@
+"""Negative tests for the two-site fixture. No cluster, chart cache or container needed."""
+from unittest.mock import patch
+import json
+import unittest
+
+# The entrypoint sets the same isolated fixture imports as the lab.
+from flux_local import staging_wave
+from flux_local.overlay import CHART_IMAGE, IMAGE, check_workload, gateway
+from endpoint import PODINFO_CHART_COMMAND, expected
+from lab import Hold
+
+
+class WorkloadTests(unittest.TestCase):
+    def setUp(self):
+        self.site = staging_wave.EU
+        self.host = "shop.eu.staging.example.com"
+        identity = expected(self.site, self.host)
+        shared = {"namespace": "shop-staging", "hostname": self.host,
+                  "ingressClass": "nginx-internal", "tlsProfile": "staging"}
+        self.entry = {
+            "stage": "staging",
+            "input": {**shared, "clusterBinding": self.site, "id": self.site,
+                      "image": IMAGE, "replicas": 2, "application": "shop"},
+            "route": {**shared, "service": "shop", "port": 80},
+        }
+        self.parent = {"name": "europe", "namespace": "network-system", "sectionName": "https"}
+        self.backend = {"name": "podinfo", "weight": 1, "port": 80}
+        self.route = {"hostnames": [self.host], "parentRefs": [self.parent], "rules": [{"backendRefs": [self.backend]}]}
+        labels = {"app.kubernetes.io/name": "podinfo"}
+        self.service = {"ports": [{"port": 80, "targetPort": "http"}], "selector": labels}
+        self.container = {"image": CHART_IMAGE, "command": list(PODINFO_CHART_COMMAND),
+                          "env": [{"name": "PUBLIC_URL", "value": identity["url"]},
+                                  {"name": "PODINFO_UI_MESSAGE",
+                                   "value": json.dumps(identity, separators=(",", ":"))}],
+                          "ports": [{"name": "http", "containerPort": 8080}]}
+        self.spec = {"replicas": 2, "selector": {"matchLabels": labels},
+                     "template": {"metadata": {"labels": labels}, "spec": {"containers": [self.container]}}}
+        self.objects = {"Deployment": {"spec": self.spec}, "Service": {"spec": self.service},
+                        "HTTPRoute": {"spec": self.route}}
+
+    def check(self):
+        return check_workload(self.site, self.entry, self.objects)
+
+    def test_allow_only_declared_defaults(self):
+        self.assertEqual(gateway(self.site, self.entry), self.parent)
+        before = self.check()
+        self.parent.update(group="gateway.networking.k8s.io", kind="Gateway")
+        self.backend.update(group="", kind="Service")
+        self.assertEqual(before, self.check())
+
+    def test_cross_site_substitution_or_another_process_cannot_supply_health(self):
+        self.check()
+        for obj, key, value in (
+                (self.entry["input"], "clusterBinding", "stg-us"),
+                (self.entry["route"], "ingressClass", "gateway-us"),
+                (self.parent, "name", "america"), (self.parent, "group", "other"),
+                (self.route, "hostnames", ["shop.us.staging.example.com"]),
+                (self.backend, "kind", "Bucket"), (self.backend, "name", "other"),
+                (self.service, "selector", {"app": "other"}),
+                (self.service["ports"][0], "targetPort", "grpc"),
+                (self.container, "command", ["./podinfo"]), (self.container, "image", IMAGE),
+                (self.container, "args", ["--grpc-port=4444"]), (self.spec, "replicas", 3),
+                (self.container["env"][0], "value", "https://other.example.com"),
+                (self.container["env"][1], "value", "{}"),
+                (self.container, "envFrom", [{"configMapRef": {"name": "extra"}}])):
+            with self.subTest(key=key, value=value), patch.dict(obj, {key: value}), self.assertRaises(Hold):
+                self.check()
