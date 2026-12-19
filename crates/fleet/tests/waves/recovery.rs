@@ -282,6 +282,86 @@ fn require_two_fresh_matching_signatures_over_the_interrupted_allocation() -> Te
 }
 
 #[test]
+fn two_stopped_peers_recover_even_if_a_review_superseded_the_second_run() -> Test {
+    let mut lab = Lab::new()?;
+    for cmd in [
+        "start 1 1",
+        "finish 1 1",
+        "health 1 1",
+        "start 2 1",
+        "start 3 1",
+    ] {
+        lab.step(cmd)?;
+    }
+    let eu = stopped(lab.ticket("stg-eu")?, Phase::Staged)?;
+    let us = stopped(lab.ticket("stg-us")?, Phase::Quiesced)?;
+    lab.stop(&eu)?;
+    lab.renew(&eu)?;
+    assert!(lab.authorize(&us.ticket).is_err());
+    lab.step("crash")?;
+    lab.step("recover")?;
+    lab.stop(&us)?;
+    lab.renew(&us)?;
+    lab.step("revalidate 1 3")?;
+    lab.step("health 1 3")?;
+    for stop in [&eu, &us] {
+        let grant = lab.read_recovery(stop)?;
+        lab.resume(&grant)?;
+        let resumed = lab.ticket(&grant.subject.target)?;
+        assert_eq!(resumed.target_digest, stop.ticket.target_digest);
+        assert_eq!(resumed.subject.release, stop.ticket.subject.release);
+        lab.authorize(&resumed)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn superseded_interruption_requires_the_original_sources_target_and_allocation() -> Test {
+    let mut lab = Lab::new()?;
+    lab.step("start 1 1")?;
+    let stop = stopped(lab.ticket("qa")?, Phase::Quiesced)?;
+    let original = lab.review.clone();
+    lab.retain_all()?;
+    let graph = &mut lab.review.resolution;
+    graph
+        .sources
+        .get_mut("application")
+        .ok_or("source")?
+        .revision = "e".repeat(40);
+    graph.candidate_digest = digest(&(&graph.targets["qa"].input.image, &graph.sources))?;
+    for entry in graph.targets.values_mut() {
+        entry.candidate_digest.clone_from(&graph.candidate_digest);
+    }
+    assert_ne!(graph.sources, original.resolution.sources);
+    lab.submit()?;
+    assert!(lab.authorize(&stop.ticket).is_err());
+    lab.stop(&stop)?;
+    // The new source vector cannot inherit an unfinished allocation,
+    // even though its signed release and application image still match.
+    assert!(lab.renew(&stop).is_err());
+    lab.review = original;
+    lab.review.revision = 2;
+    lab.retain_all()?;
+    lab.review.interruptions.insert("qa".into(), digest(&stop)?);
+    let exact = lab.review.clone();
+    lab.review
+        .resolution
+        .targets
+        .get_mut("qa")
+        .ok_or("qa")?
+        .enrollment_digest = digest(&"new transport")?;
+    assert!(lab.submit().is_err());
+    lab.review = exact;
+    lab.submit()?;
+    lab.resume(&lab.read_recovery(&stop)?)?;
+    assert_eq!(
+        lab.ticket("qa")?.subject.release,
+        stop.ticket.subject.release
+    );
+    Ok(())
+}
+
+#[test]
 fn a_second_failure_retires_both_prior_attempts_and_keeps_the_original_binding() -> Test {
     let mut lab = Lab::new()?;
     lab.step("start 1 1")?;

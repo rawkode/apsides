@@ -142,6 +142,8 @@ pub struct Approval {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Ticket {
     pub subject: Subject,
+    /// Frozen source vector and target, even across later review revisions.
+    pub target_digest: String,
     pub executor: String,
     pub issued_at: i64,
     pub nonce: String,
@@ -357,6 +359,14 @@ impl Review {
             input_digest: entry.input_digest.clone(),
             release: release.clone(),
         })
+    }
+
+    fn target_digest(&self, id: &str) -> Result<String> {
+        Ok(digest(&(
+            "apsides.dev/activation-inputs/v1",
+            &self.resolution.sources,
+            self.resolution.checked_target(id)?,
+        ))?)
     }
 
     fn verify_graph(&self, policy: &Policy) -> Result<()> {

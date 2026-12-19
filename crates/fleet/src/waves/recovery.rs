@@ -76,16 +76,12 @@ impl Book {
         let stop = signed.verify(INTERRUPT, &policy.recovery_key)?;
         let ticket = &stop.ticket;
         let target = &ticket.subject.target;
-        // A lapsed reservation may be stopped. It cannot be used to write.
-        let latest = &self
-            .review
-            .as_ref()
-            .ok_or(Error::Invalid("missing review"))?
-            .payload;
+        // A superseded or lapsed reservation may be stopped, never used
+        // to write. Compare to the pending ticket in the witnessed journal.
+        // Its original target digest constrains every subsequent review.
         validate_point(ticket, &stop.point)?;
         require(
-            latest.subject(target)? == ticket.subject
-                && stop.stopped
+            stop.stopped
                 && stop.access_revoked
                 && stop.in_flight == 0
                 && stop.observed_at >= ticket.issued_at
@@ -115,17 +111,10 @@ impl Book {
             let Some(stop) = &state.interrupted else {
                 continue;
             };
-            let old = &self
-                .review
-                .as_ref()
-                .ok_or(Error::Invalid("missing review"))?
-                .payload;
             require(
                 review.issued_at >= stop.observed_at
                     && review.releases.get(id) == Some(&stop.ticket.subject.release)
-                    && old.resolution.sources == review.resolution.sources
-                    && old.resolution.checked_target(id)?
-                        == review.resolution.checked_target(id)?,
+                    && review.target_digest(id)? == stop.ticket.target_digest,
                 "an interrupted allocation must retain its exact source, release and target",
             )?;
             required.insert(id.clone(), digest(stop)?);
@@ -214,6 +203,7 @@ impl Book {
         )?;
         let ticket = Ticket {
             subject: grant.subject.clone(),
+            target_digest: stop.ticket.target_digest.clone(),
             executor: grant.executor.clone(),
             issued_at: now,
             nonce: digest(&(head, grant, now))?,

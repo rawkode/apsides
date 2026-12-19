@@ -292,6 +292,7 @@ impl Book {
         )?;
         let ticket = Ticket {
             subject: self.current(now)?.subject(target)?,
+            target_digest: self.current(now)?.target_digest(target)?,
             executor: executor.into(),
             issued_at: now,
             nonce: digest(&(head, target, executor, now))?,
