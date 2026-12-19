@@ -157,7 +157,7 @@ actionlint .github/workflows/fleet-deploy.yml
 python3 -B -m unittest discover -s examples/fleet/ci -v
 ```
 
-Recorded locally, actionlint passed and all 14 tests passed. The tests exercise the actual
+The tests exercise the actual
 unprivileged caller filter, launcher hash and descriptor shape, then use synthetic environment
 values, mocked HTTPS and a mocked CLI. No workflow, OIDC request or deployment was triggered.
 Live GitHub environment configuration, runner isolation, provider enforcement, durable journal

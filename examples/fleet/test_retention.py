@@ -1,5 +1,6 @@
 """Rollback reads across independent processes and fresh trust boundaries."""
 from copy import deepcopy
+from hashlib import sha256
 import os
 from pathlib import Path
 from shutil import copytree
@@ -7,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from demo import ROOT, digest, run, write
+from demo import EXAMPLE, ROOT, digest, run, write
 from drill.fixture import Fixture, load, now
 from drill.custody import preserve, restore
 
@@ -70,6 +71,35 @@ class ArchiveTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fresh path", result.stderr)
         self.assertEqual(sentinel.read_text(), "keep me")
+
+    def test_custom_handler_round_trip_preserves_bundle_bytes(self):
+        source = EXAMPLE / "signals"
+        catalog = load(self.fixture.catalog)
+        lock = (source / "apsides.lock.json").read_bytes()
+        catalog["sources"]["application"]["lockDigest"] = "sha256:" + sha256(lock).hexdigest()
+        path = self.root / "signals.json"
+        write(path, catalog)
+        aps = self.fixture.aps
+        plan = self.root / "plan.json"
+        write(plan, run(aps, "resolve", "--catalog", path, "--platform", self.platform,
+                        "--snapshots", self.fixture.output / "snapshots"))
+        original = self.root / "before"
+        before = run(aps, "compile", "--plan", plan, "--target", "qa",
+                     "--source", source / "program.tsx", "--output", original)
+        selection = preserve(self.fixture, "qa", "signals", source=source / "program.tsx", catalog=path)
+        restore(self.fixture, selection, self.output)
+        self.assertEqual((source / "refresh.ts").read_bytes(),
+                         (self.output / "source/refresh.ts").read_bytes())
+        restored = self.root / "after"
+        after = run(aps, "compile", "--plan", self.output / "resolution.json", "--target", "qa",
+                    "--source", self.output / "source/program.tsx", "--output", restored)
+        self.assertEqual(before, after)
+        handler, = load(restored / "artifact/ir.json")["handlers"]
+        self.assertEqual(handler["id"], "refresh")
+        bundle = Path("artifact.source/handlers/refresh.js")
+        data = (restored / bundle).read_bytes()
+        self.assertEqual(data, (original / bundle).read_bytes())
+        self.assertEqual(sha256(data).hexdigest(), handler["bundleSha256"])
 
     def test_wrong_target_or_selector(self):
         self.arguments["--target"] = "stg-us"

@@ -5,13 +5,13 @@ from demo import digest, run, write
 from journal import load, now, require
 
 
-def preserve(drill, target, label, *, release=None, trust=None):
+def preserve(drill, target, label, *, release=None, trust=None, source=None, catalog=None):
     store = drill.output / "objects"
     store.mkdir(mode=0o700, exist_ok=True)
     options = ["--release", release, "--trust-policy", trust] if release else []
-    reference = run(drill.aps, "archive", "--target", target, "--source", drill.source,
+    reference = run(drill.aps, "archive", "--target", target, "--source", source or drill.source,
                     "--platform", drill.platform, "--snapshots", drill.output / "snapshots",
-                    "--catalog", drill.output / "original/catalog.json", "--store", store, *options)
+                    "--catalog", catalog or drill.output / "original/catalog.json", "--store", store, *options)
     require(("artifact" in reference) == bool(release), "incomplete archive")
     # Production needs independently backed-up image bytes and dependencies,
     # plus their own proof of custody. This lab has no external storage service.
