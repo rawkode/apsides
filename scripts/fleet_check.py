@@ -102,7 +102,12 @@ def api(work):
     run(PY, "examples/fleet/lab/admission.py")
     run(PY, "-m", "unittest", "discover", "-s", "examples/fleet/previews", "-v")
     run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive_api", "--", "--ignored",
-        "--nocapture", env={**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE)})
+        "--nocapture", env={**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE),
+                             "APSIDES_REACTIVE_REPORT": str(work / "reactive-api.json")})
+    reactive = json.loads((work / "reactive-api.json").read_bytes())
+    if (reactive["fixtures"] != 12 or reactive["invocations"] < 70
+            or reactive["gitPromotion"]["excluded"] != "Helm test hooks"):
+        raise RuntimeError("incomplete reactive evidence")
     run(PY, "examples/fleet/capacity/run.py", "--aps", APS, report=work / "capacity.json")
 
 

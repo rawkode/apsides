@@ -119,10 +119,12 @@ enum Request {
         uid: String,
         version: String,
     },
-    Done,
+    Done {
+        report: Value,
+    },
 }
 
-fn serve(plan: &CompiledPlan, output: &Path, owner: &mut Child) -> Result {
+fn serve(plan: &CompiledPlan, output: &Path, owner: &mut Child) -> Result<Value> {
     let mut input = BufReader::new(owner.stdout.take().ok_or("no request pipe")?);
     let mut reply = owner.stdin.take().ok_or("no reply pipe")?;
     let mut seen = BTreeSet::new();
@@ -185,9 +187,9 @@ fn serve(plan: &CompiledPlan, output: &Path, owner: &mut Child) -> Result {
                 )?;
                 request.payload().clone()
             }
-            Request::Done => {
+            Request::Done { report } => {
                 assert_eq!(seen.len(), plan.ir.handlers.len());
-                return Ok(());
+                return Ok(report);
             }
         };
         serde_json::to_writer(&mut reply, &answer)?;
@@ -221,6 +223,7 @@ fn locked_bundles_reach_the_kubernetes_api() -> Result {
         .arg(example.join("kubernetes/lab.py"))
         .arg(output.join("ir.json"))
         .arg(cache.join("envoy.yaml"))
+        .arg(env!("CARGO_BIN_EXE_aps"))
         .env_clear()
         .env("PATH", std::env::var("PATH")?)
         .env("HOME", temp.path())
@@ -230,7 +233,19 @@ fn locked_bundles_reach_the_kubernetes_api() -> Result {
         .spawn()?;
     let served = serve(&plan, &output, &mut owner);
     let status = owner.wait()?;
-    served?;
+    let report = served?;
     assert!(status.success());
+    let promotion = &report["gitPromotion"];
+    assert_eq!(promotion["wave"], "pre-production");
+    assert_eq!(promotion["effectCount"], 1);
+    assert_eq!(promotion["readBack"], "verified");
+    assert_eq!(promotion["remote"], false);
+    for field in ["staleApproval", "conflict", "replay"] {
+        assert_eq!(promotion[field], "held");
+    }
+    if let Some(path) = std::env::var_os("APSIDES_REACTIVE_REPORT") {
+        let file = fs::File::create_new(path)?;
+        serde_json::to_writer_pretty(file, &report)?;
+    }
     Ok(())
 }

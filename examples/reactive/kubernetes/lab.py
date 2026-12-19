@@ -78,6 +78,10 @@ class Lab:
             data["sequence"] = str(int(item.desired["data"]["sequence"]) + 1)
             if "occurrenceId" in data:
                 data["occurrenceId"] = data["occurrenceId"].rsplit("-", 1)[0] + "-" + data["sequence"]
+        return self.publish(key, data)
+
+    def publish(self, key, data):
+        item = self.inputs[key]
         item.commit({**item.desired, "data": data}, self.lease)
         return self.invoke(key)
 
@@ -100,7 +104,7 @@ class Lab:
         check(live["data"] == result, "unverified output data")
         return Record(key, identity(source), identity(live), data, result)
 
-    def validate(self, *records):
+    def validate(self, *records, subject=RELEASE):
         for record in records:
             source = self.inputs[record.key].read()
             output = self.outputs[record.key].read()
@@ -109,7 +113,7 @@ class Lab:
             if record.key != "config":
                 result = record.result
                 check(result["scenario"] == record.key and result["policyVersion"] == "1"
-                      and result["subjectDigest"] == RELEASE
+                      and result["subjectDigest"] == subject
                       and all(record.data[k] == result[k] for k in (
                           "source", "sequence", "observedAt", "asOf", "expiresAt", "subjectDigest")),
                       "wrong decision binding")
@@ -150,7 +154,8 @@ class Lab:
         return {"effectiveChanges": 1, "outputCheckpoints": self.outputs["config"].writes}
 
 
-def main(ir_path, manifest):
+def main(ir_path, manifest, aps):
+    from promotion import exercise as git_promotion
     ir = json.loads(ir_path.read_bytes())
     with control_plane(USERS) as api:
         install_route(api, manifest)
@@ -162,11 +167,12 @@ def main(ir_path, manifest):
         report = {"version": api.request("/version")["gitVersion"], "fixtures": len(CASES),
                   "config": lab.configure(), "blueGreen": owners.blue_green(), "capacity": capacity(owners),
                   "canary": owners.canary(), "release": release(owners)}
+        report["gitPromotion"] = git_promotion(lab, aps, manifest.parent)
         report["conflicts"] = races(lab.outputs["workflow"])
         report["invocations"] = lab.calls
     print(json.dumps(report), file=sys.stderr)
-    print(json.dumps({"op": "done"}), flush=True)
+    print(json.dumps({"op": "done", "report": report}), flush=True)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))

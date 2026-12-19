@@ -8,10 +8,11 @@ explicit test fixtures. No change reaches a real deployment environment.
 
 ## Run
 
-Use Linux, the repository's compiler prerequisites, Python 3.10+, PyYAML 6,
+Use Linux, Git, the repository's compiler prerequisites, Python 3.12+, PyYAML 6,
 OpenSSL 3, kube-apiserver v1.34.3 and etcd v3.6.5. Allow IPv4 loopback sockets.
 Prepare the existing [compatibility cache](../../../compatibility/README.md)
-once. Only its SHA-256 pinned `envoy.yaml` is needed for this test. For a new
+once. This uses the SHA-256 pinned `envoy.yaml` and offline cache including
+Flux, kubectl, Podinfo and Helm. For a new
 cache the following preparation downloads the public fixtures.
 
 ```sh
@@ -95,9 +96,40 @@ identities without consulting a kubeconfig.
   separate simulated services. This test sends no pages, changes no databases
   and triggers no external jobs.
 
+## From a signed occurrence to a single Git promotion
+
+[The occurrence adapter](promotion.py) starts a fresh `aps fleet inbox` process
+per command. A temporary publisher signs a Podinfo request. The API stores the
+exact authenticated data and the locked promotion handler proposes pre-production.
+The inbox rejects an edited destination. It records the uncertain ticket before
+the owner sees it. Replaying the event cannot advance the next wave.
+
+[The Git owner](git_owner.py) uses an isolated bare repository with no remote.
+It derives a pre-production overlay from the pinned upstream Flux staging
+example. The owner pins the chart, Podinfo image and hostname and disables
+Redis for this exercise. It compares Kustomize output and Helm runtime objects.
+The approval digest includes the exclusion of randomized Helm test hooks.
+The [compatibility suite](../../../compatibility/README.md) records the
+unstable full render separately.
+
+A second domain advances staging and a shared replica count on the same
+branch. The stale ref update fails. An overlapping patch is held. Rerendering
+the winning base changes the plan and requires a fresh fixture approval.
+One local Git transaction checks the old head, installs the new commit and
+creates a unique receipt ref. The harness discards the success response,
+reopens the uncertain inbox, verifies the commit, parent, paths and rendered
+objects, then settles it with an independent receipt key. It rejects a
+different ticket, a receipt from the ingress signer and repeated settlement.
+No status query authorizes redispatch.
+
+The test controls all keys and the exact approval commitment. Production
+needs an independent approver, protected refs, retained owner evidence and
+access controls. A Git receipt confirms the change to desired state. A
+separate partner observation is required for Flux reconciliation and health.
+
 ## Local result and recovery
 
-The API run completed 68 watchdog invocations. All twelve initial results and
+The API run completed 70 watchdog invocations. All twelve initial results and
 their replays matched. It recorded three configuration checkpoints, one
 effective change after initialization, two selector changes and route weights
 of 5, 25, 50, 100 and 0 percent. The pre-production fixture changed once.
