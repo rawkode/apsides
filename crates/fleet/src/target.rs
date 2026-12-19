@@ -121,6 +121,10 @@ impl Resolved {
                             | "ports"
                             | "resources"
                             | "imagePullPolicy"
+                            // The compiler limits these to local HTTP paths on a
+                            // declared TCP port. This profile permits only one.
+                            | "readinessProbe"
+                            | "livenessProbe"
                             | "securityContext"
                     )
                 })

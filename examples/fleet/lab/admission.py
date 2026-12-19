@@ -202,6 +202,34 @@ def register(api, port, proc, namespaces=(APP,)):
                 content_type=PATCH)
 
 
+def probe_changes(body):
+    """Try each change against the authored and server-defaulted nginx Deployment."""
+    for field, changed in (
+            ("readinessProbe", None),
+            ("livenessProbe", None),
+            ("readinessProbe", {"exec": {"command": ["/bin/true"]}}),
+            ("readinessProbe", {"httpGet": {"host": "other.invalid"}}),
+            ("readinessProbe", {"httpGet": {"path": "/elsewhere"}}),
+            ("livenessProbe", {"httpGet": {"port": 8080}}),
+            ("livenessProbe", {"httpGet": {"scheme": "HTTPS"}}),
+            ("livenessProbe", {"httpGet": {"httpHeaders": [{"name": "X-Test", "value": "yes"}]}}),
+            ("readinessProbe", {"periodSeconds": 30}),
+            ("livenessProbe", {"periodSeconds": 10}),
+            ("livenessProbe", {"failureThreshold": 1}),
+            ("startupProbe", {"httpGet": {"path": "/", "port": "http"}})):
+        obj = deepcopy(body)
+        app = obj["spec"]["template"]["spec"]["containers"][0]
+        if changed is None:
+            del app[field]
+        elif "httpGet" in changed and field in app:
+            app[field]["httpGet"].update(changed["httpGet"])
+        elif "exec" in changed or field not in app:
+            app[field] = changed
+        else:
+            app[field].update(changed)
+        yield obj
+
+
 def unreviewed(body):
     """Changes a legitimate writer could submit alongside reviewed fields."""
     obj = deepcopy(body)
@@ -212,9 +240,9 @@ def unreviewed(body):
         obj["spec"]["paused"] = True
         yield obj
         obj = deepcopy(body)
-        container = obj["spec"]["template"]["spec"]["containers"][0]
-        container["readinessProbe"] = {"exec": {"command": ["/bin/true"]}}
+        obj["spec"]["revisionHistoryLimit"] = 10
         yield obj
+        yield from probe_changes(body)
     elif body["kind"] == "ConfigMap":
         yield {**body, "immutable": True}
     elif body["kind"] == "Service":
@@ -268,6 +296,12 @@ def check_writes(api, paths, resources, user):
         if api.request(url) != stored:
             raise AssertionError("a rejected write reached storage")
         if resource["kind"] == "Deployment":
+            spec = stored["spec"]
+            app = spec["template"]["spec"]["containers"][0]
+            if (spec["revisionHistoryLimit"] != 3 or app["readinessProbe"]["periodSeconds"] != 10
+                    or app["livenessProbe"]["periodSeconds"] != 30
+                    or app["livenessProbe"]["httpGet"] != {"port": "http", "path": "/", "scheme": "HTTP"}):
+                raise AssertionError("reviewed probe settings or Kubernetes defaults changed")
             obj = deepcopy(stored)
             obj["metadata"].setdefault("annotations", {})["deployment.kubernetes.io/revision"] = "1"
             held(api.request(url + "?dryRun=All", "PUT", obj, user, (403,)))

@@ -9,6 +9,9 @@ const Shop = () => {
   const image: string = target.image;
   const podinfo = image ===
     "ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0";
+  // Only the pinned static site has a reviewed, dependency-free root page.
+  const nginx = image ===
+    "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83";
   const labels = { app: target.application };
   const metadata = { name: target.application, namespace: target.namespace };
   return (
@@ -25,6 +28,7 @@ const Shop = () => {
         metadata={metadata}
         spec={{
           replicas: target.replicas,
+          ...(nginx ? { revisionHistoryLimit: 3 } : {}),
           selector: { matchLabels: labels },
           template: {
             metadata: { labels },
@@ -43,7 +47,13 @@ const Shop = () => {
                   allowPrivilegeEscalation: false,
                   capabilities: { drop: ["ALL"] },
                 },
-                ports: [{ containerPort: 8080 }],
+                ...(nginx
+                  ? {
+                    ports: [{ name: "http", containerPort: 8080 }],
+                    readinessProbe: { httpGet: { path: "/", port: "http" } },
+                    livenessProbe: { httpGet: { path: "/", port: "http" }, periodSeconds: 30 },
+                  }
+                  : { ports: [{ containerPort: 8080 }] }),
                 env: [
                   { name: "PUBLIC_URL", value: "https://" + target.hostname },
                   ...(podinfo

@@ -145,6 +145,27 @@ fn ports(approved: &mut Value, proposed: &Value) -> Result<()> {
     Ok(())
 }
 
+// A missing approved probe must stay missing. Only add fields the API
+// defaults within the reviewed HTTP action, retaining its named or numeric port.
+fn probe_defaults(container: &mut Value, actual: &Value, field: &str) -> Result<()> {
+    let Some(probe) = container.get_mut(field) else {
+        return Ok(());
+    };
+    defaults(
+        probe,
+        &actual[field],
+        &serde_json::json!({
+            "timeoutSeconds": 1, "periodSeconds": 10,
+            "successThreshold": 1, "failureThreshold": 3
+        }),
+    )?;
+    defaults(
+        probe.get_mut("httpGet").ok_or("expected an HTTP probe")?,
+        &actual[field]["httpGet"],
+        &serde_json::json!({"scheme": "HTTP"}),
+    )
+}
+
 fn deployment(approved: &mut Value, proposed: &Value) -> Result<()> {
     defaults(
         approved,
@@ -178,6 +199,9 @@ fn deployment(approved: &mut Value, proposed: &Value) -> Result<()> {
             }),
         )?;
         ports(container, seen)?;
+        for field in ["readinessProbe", "livenessProbe"] {
+            probe_defaults(container, seen, field)?;
+        }
     }
     Ok(())
 }
@@ -261,4 +285,52 @@ fn check_object(expected: &Value, actual: &Value, old: &Value) -> Result<()> {
         return Err("unapproved workload fields or default changes".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_object;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn kubernetes_only_defaults_the_reviewed_http_probe() {
+        let deployment = |container: Value| {
+            json!({
+                "kind":"Deployment","metadata":{"name":"web"},
+                "spec":{"template":{"spec":{"containers":[container]}}}
+            })
+        };
+        let ports = json!([{"name":"http","containerPort":8080}]);
+        let defaults = json!({
+            "httpGet":{"path":"/","port":"http","scheme":"HTTP"},
+            "periodSeconds":10,"failureThreshold":3,"successThreshold":1,"timeoutSeconds":1
+        });
+        let empty = deployment(json!({"ports":ports}));
+        for field in ["readinessProbe", "livenessProbe"] {
+            let reviewed =
+                deployment(json!({"ports":ports, (field):{"httpGet":{"path":"/","port":"http"}}}));
+            let admitted = deployment(json!({"ports":ports, (field):defaults}));
+            for old in [&Value::Null, &admitted] {
+                assert!(check_object(&reviewed, &admitted, old).is_ok());
+                assert!(check_object(&empty, &admitted, old).is_err());
+                assert!(check_object(&reviewed, &empty, old).is_err());
+                for (name, value) in [
+                    ("failureThreshold", json!(4)),
+                    ("successThreshold", json!(true)),
+                    ("timeoutSeconds", json!(2)),
+                    ("periodSeconds", json!(1)),
+                    ("terminationGracePeriodSeconds", json!(1)),
+                    ("httpGet", json!({"path":"/","port":8080,"scheme":"HTTP"})),
+                ] {
+                    let mut changed = defaults.clone();
+                    changed[name] = value;
+                    let changed = deployment(json!({"ports":ports, (field):changed}));
+                    assert!(
+                        check_object(&reviewed, &changed, old).is_err(),
+                        "{field}.{name}"
+                    );
+                }
+            }
+        }
+    }
 }

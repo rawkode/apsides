@@ -83,6 +83,8 @@ class CompileTest(unittest.TestCase):
         self.deny("service or routing request", target=target)
 
     def test_udp_container_port(self):
+        # Exercise the fleet routing guard independently of HTTP probe validation.
+        self.catalog["image"] = "example.invalid/unprobed@sha256:" + "a" * 64
         pin = self.change("containerPort: 8080", 'containerPort: 8080, protocol: "UDP"')
         self.catalog["sources"]["application"]["lockDigest"] = pin
         self.resolve()
