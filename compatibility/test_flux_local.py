@@ -11,11 +11,33 @@ from flux_local.review import (APP, HELM_LABELS, KUSTOMIZE_LABELS, REF, SYNC_SPE
 from lab import Hold
 from pins import PODINFO, pinned
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / path) for path in ("scripts", "examples/fleet", "examples/reactive/kubernetes")]
+from flux_local.reconcile import APPS, REVIEW, point
 from fleet_drills import FLUX_VALUES, check_flux
 
 
 class ControllerTests(unittest.TestCase):
+    def test_point_checks_both_identities_before_any_write(self):
+        url, rev = "http://127.0.0.1:10000/review.git", "a" * 40
+        existing = {"spec": source_spec(url, rev), "metadata": {"uid": "source"}}
+        us = {"spec": sync_spec("stg-us"), "metadata": {"uid": "sync"}}
+        eu = {**us, "spec": sync_spec("stg-eu")}
+        pair = (rev, "source", "sync")
+
+        class Api:
+            def request(self, path, **kwargs):
+                return deepcopy({REVIEW: source, APPS: overlay}[path])
+
+        # The read-only fake fails immediately on POST or PUT.
+        for source, overlay, prior in (({}, us, None), (existing, {}, None), (existing, eu, None),
+                                       ({}, {}, pair), (existing, us, pair), (existing, {}, pair),
+                                       (existing, eu, ("1" * 40, "source", "sync")),
+                                       (existing, eu, (rev, "source", "retired")),
+                                       (existing, eu, (rev, "retired", "sync"))):
+            with self.subTest(prior=prior, overlay=overlay), self.assertRaises(Hold):
+                point(Api(), url, "b" * 40, site="stg-eu", prior=prior)
+
     def test_source_chain_cannot_follow_another_reference(self):
         url, sha = "http://127.0.0.1:10000/review.git", "a" * 40
         status = {"artifact": {"digest": "sha256:" + "c" * 64}}

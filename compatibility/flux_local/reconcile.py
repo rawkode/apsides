@@ -91,20 +91,30 @@ def commit(repo, release, replicas, marker, message):
     return revision, values
 
 
-def point(api, url, revision, *, site=None):
+def point(api, url, revision, *, site=None, prior=None):
+    """Enroll once in this single-writer lab, then require the exact pair we created."""
     spec = source_spec(url, revision)
     overlay = sync_spec(site)
-    current = get(api, REVIEW)
-    if current:
-        require(current["spec"]["url"] == url and get(api, APPS)["spec"] == overlay, "source changed")
+    current, sync = get(api, REVIEW), get(api, APPS)
+    if prior is None:
+        require(not current and not sync, "refusing to adopt an existing Flux source or overlay")
+        current = api.request(SOURCE_URL, "POST", {
+            "kind": "GitRepository", "apiVersion": SOURCE + "/v1",
+            "metadata": {"name": "review", "namespace": APP}, "spec": spec})
+        sync = api.request(SYNC, "POST", {
+            "kind": "Kustomization", "apiVersion": KUSTOMIZE + "/v1",
+            "metadata": {"name": "apps", "namespace": APP}, "spec": overlay})
+    else:
+        commit_id, source_id, sync_id = prior
+        require(current and sync and current["spec"] == source_spec(url, commit_id)
+                and sync["spec"] == overlay and current["metadata"]["uid"] == source_id
+                and sync["metadata"]["uid"] == sync_id
+                and not any(obj["metadata"].get("deletionTimestamp") for obj in (current, sync)),
+                "source or overlay changed")
         current["spec"] = spec
-        api.request(REVIEW, "PUT", current)
-        return
-    api.request(SOURCE_URL, "POST", {"kind": "GitRepository", "apiVersion": SOURCE + "/v1",
-                "metadata": {"name": "review", "namespace": APP}, "spec": spec})
-    api.request(SYNC, "POST", {"kind": "Kustomization", "apiVersion": KUSTOMIZE + "/v1",
-                "metadata": {"name": "apps", "namespace": APP},
-                "spec": overlay})
+        current = api.request(REVIEW, "PUT", current)
+    require(current["spec"] == spec and sync["spec"] == overlay, "unexpected Flux admission")
+    return revision, current["metadata"]["uid"], sync["metadata"]["uid"]
 
 
 def get(api, path):
@@ -207,11 +217,14 @@ def exercise(api, original, proposal, root):
     prepare(api, original.tools)
     repo, release = adapted(original, proposal, root)
     with git_server(repo) as url:
+        pair = None
+
         def reconcile(alive, replicas, marker, message):
+            nonlocal pair
             revision, values = commit(repo, release, replicas, marker, message)
             require(not flux_synced(get(api, REVIEW), get(api, APPS), get(api, RELEASE), revision,
                                     values, get(api, CHART), namespace=APP), "old green status accepted")
-            point(api, url, revision)
+            pair = point(api, url, revision, prior=pair)
             return until(alive, lambda: observe(api, repo, url, revision, values, marker), "Flux " + message)
 
         with controllers(api, root / "controllers") as running:
