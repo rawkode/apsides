@@ -54,6 +54,29 @@ Each test creates a distinct acceptance cluster and exports its private kubeconf
 
 - Argo CD 3.3.8 uses the isolated parent entry and pulls the approved Git commit. Verify self-heal, prune and Guestbook HTTP. Guestbook lacks a per-replica configuration API.
 - Flux 2.8.5 pulls a GitRepository at the exact commit, reconciles a Kustomization and a HelmRelease with drift detection enabled. The chart comes from the same pinned Git tree. Envoy Gateway 1.8.1 installs the Gateway API. Check HTTPRoute acceptance, Redis write/read, routed Podinfo version and each Pod's message. The upstream source-watcher, external Helm repository and ACME setup are outside this adaptation.
-- Both exercise an invalid handler proposal, a valid staging upgrade, a replica field conflict in server dry-run, controller restart, deliberate drift and rollback by a new commit. Compare a separately named admission probe, the planned fields and the observed Deployment. Inspect spec digests separately for defaults and mutations. B7 and B8 exercise actual Pod configuration modes and a retained rollback ConfigMap in an independent fault fixture. This does not establish Flux retention behavior.
+- Both exercise an invalid handler proposal, a valid staging upgrade, a replica field conflict in server dry-run, controller restart, deliberate drift and rollback by a new commit. Compare a separately named admission probe, the planned fields and the observed Deployment. Inspect spec digests separately for defaults and mutations.
+
+### Configuration delivery and recovery
+
+Both partner scenarios above run the same [configuration experiment](config_delivery.py)
+on their disposable cluster. The reader runs as UID 65532 using the digest-pinned
+Bash base. The application reports its Pod UID, sample number and SHA-256 digests
+of the environment variable, ordinary ConfigMap volume and `subPath` file, in
+that order. The test brackets each sample with live status reads. A restart,
+unexpected replacement, conflicting sample or changed source fails the check.
+
+| Case | Expected application observations |
+| --- | --- |
+| B7 | Start with `AAA`. Edit the source in place and wait for `ABA` in the same container. Only the volume changes. Start a new Pod and require `BBB`. |
+| B8 | Keep the stable Pod on an immutable ConfigMap. Require the candidate to exit with code 7. Confirm a later stable sample, delete the stable Pod with UID and resource version preconditions, then recreate it. All three stable readings must be `AAA` from the same retained ConfigMap. |
+
+An isolated single-node Kubernetes v1.34.3 run with a scheduler, kubelet and
+containerd reproduced both sequences. This checks the consumption modes and
+the availability of a deliberately retained object. It leaves controller
+pruning policy, the rollback retention window and the signed kind runs to be
+verified separately. [Negative tests](test_config_delivery.py) cover stale
+and inconsistent evidence without requiring a cluster. The
+[acceptance driver](partners.rs) also checks the recorded identities, sample
+progression and outcomes.
 
 Check `work/acceptance/results/{argo,flux}-{eu,us}/partner.json` and the enclosing `report.json` for cleanup, approved revisions and observed results. A failed prerequisite, stale condition or probe mismatch blocks qualification. Treat absent or incomplete results as untested. All four tests compiled and were listed locally. No live cluster results are claimed. Production overlays are offline inputs only. Multi-cluster promotion, TLS, operational budgets and additional live operators remain separate qualifications.
