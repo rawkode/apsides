@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -139,6 +140,55 @@ class CompileTest(unittest.TestCase):
         plan["targets"]["qa"]["input"]["hostname"] = "substituted.example.com"
         write(self.plan, plan)
         self.deny("differs from frozen input")
+
+    def test_staging_configmap_permissions_match_enrollment(self):
+        namespace, control = "shop-staging", "apsides-system"
+        projection = "apsides-environment"
+        binding = "apsides-environment-binding"
+        roles = json.loads(subprocess.check_output([
+            sys.executable, "-I", EXAMPLE / "platform/access.py", namespace,
+        ]))["items"]
+        local = [obj for obj in roles if obj["metadata"].get("namespace") == namespace]
+        self.assertEqual(len(local), 4)
+        for key, user, verbs in (("publish", "publisher", ["get", "update"]),
+                                 ("verify", "verifier", ["get"])):
+            name = "apsides-profile-" + key
+            named = {obj["kind"]: obj for obj in local if obj["metadata"]["name"] == name}
+            self.assertEqual(set(named), {"Role", "RoleBinding"})
+            role, assignment = named["Role"], named["RoleBinding"]
+            self.assertEqual(role["rules"], [{"apiGroups": [""], "resources": ["configmaps"],
+                                              "resourceNames": [projection], "verbs": verbs}])
+            self.assertEqual(assignment["roleRef"], {"name": name, "kind": "Role",
+                                                     "apiGroup": "rbac.authorization.k8s.io"})
+            self.assertEqual(assignment["subjects"], [{"kind": "ServiceAccount",
+                                                       "namespace": control, "name": "profile-" + user}])
+
+        for site in ("stg-eu", "stg-us"):
+            with self.subTest(site=site):
+                output = self.root / site
+                run(self.aps, "compile", "--plan", self.plan, "--target", site,
+                    "--source", self.source, "--output", output)
+                surface = json.loads((output / "artifact/surface.json").read_bytes())
+                domain = "shop-" + site
+                self.assertEqual(surface["domain"], {"id": domain, "namespace": namespace,
+                                                    "controlNamespace": control})
+                inventory = "apsides-inventory-" + domain
+                grants = [p for p in surface["permissions"] if p["resource"] == "configmaps"]
+                self.assertCountEqual(grants, [
+                    {"apiGroup": "", "namespace": control, "resource": "configmaps", "verbs": [
+                        {"verb": "get", "names": ["apsides-activation-" + domain, inventory,
+                                                  "apsides-policy-" + domain]},
+                        {"verb": "update", "names": [inventory]},
+                    ]},
+                    {"apiGroup": "", "namespace": namespace, "resource": "configmaps", "verbs": [
+                        {"verb": "create", "allNames": True},
+                        {"verb": "get", "names": [projection]},
+                        {"verb": "list", "names": [projection, binding]},
+                        {"verb": "patch", "names": [binding]},
+                        {"verb": "watch", "names": [projection]},
+                    ]},
+                ])
+                self.assertFalse(any(p["resource"] == "nodes" for p in surface["permissions"]))
 
     def test_changed_observations_do_not_change_inputs(self):
         from demo import sign
