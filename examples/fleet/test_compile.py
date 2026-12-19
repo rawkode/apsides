@@ -87,6 +87,28 @@ class CompileTest(unittest.TestCase):
         self.resolve()
         self.deny("service or routing request")
 
+    def reject_root_ca(self, before, after):
+        pin = self.change(before, after)
+        self.catalog["sources"]["application"]["lockDigest"] = pin
+        self.resolve()
+        self.deny("kube-root-ca.crt is reserved")
+
+    def test_no_managed_root_ca(self):
+        self.reject_root_ca("<Service", '<ConfigMap id="bad-ca" metadata={{name: "kube-root-ca.crt", '
+                            'namespace: target.namespace}} data={{key: "value"}} />\n<Service')
+
+    def copy_reactor(self):
+        for name in ("program.tsx", "refresh.ts", "apsides.lock.json"):
+            (self.root / name).write_bytes((EXAMPLE / "signals" / name).read_bytes())
+
+    def test_no_root_ca_publisher_input(self):
+        self.copy_reactor()
+        self.reject_root_ca('name: "catalogue"', 'name: "kube-root-ca.crt"')
+
+    def test_no_root_ca_handler_output(self):
+        self.copy_reactor()
+        self.reject_root_ca('name: "catalogue-revision"', 'name: "kube-root-ca.crt"')
+
     def reject_rollout(self, declarations, expressions):
         self.change("Service, useConfigMap", "Service, useConfigMap, useSecret")
         self.change("maxInputs: 4", "maxInputs: 16")

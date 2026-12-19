@@ -44,10 +44,8 @@ impl Writer {
                     && i.namespace == ns
                     && !i.sensitive
                     && i.name != super::PROFILE_NAME
-                    && ir
-                        .resources
-                        .iter()
-                        .any(|r| fleet::signals::dependencies(&ir, &r.id).contains(i.id.as_str()))
+                    && (ir.handlers.iter().any(|h| h.inputs.contains(&i.id))
+                        || ir.reactions.iter().any(|r| r.inputs.contains(&i.id)))
             })
         {
             self.signals

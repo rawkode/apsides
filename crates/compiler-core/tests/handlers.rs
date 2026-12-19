@@ -296,6 +296,18 @@ fn handler_output_label_is_rejected_on_any_other_resource() -> TestResult {
 }
 
 #[test]
+fn output_bootstrap_cannot_claim_even_a_matching_checkpoint() -> TestResult {
+    let mut value = fixture();
+    let compiled = plan(&value)?;
+    let handler = compiled.ir.handlers.first().ok_or("missing handler")?;
+    let inputs = std::collections::BTreeMap::from([("settings".to_string(), json!({"mode":"on"}))]);
+    let checkpoint = handler_input_revision(handler, &inputs)?;
+    value["resources"][1]["desired"]["metadata"]["annotations"] =
+        json!({(HANDLER_INPUT_REVISION_ANNOTATION): checkpoint});
+    expect_err(&value, "reserved handler checkpoint")
+}
+
+#[test]
 fn handler_output_resource_must_carry_no_data() -> TestResult {
     let mut value = fixture();
     value["resources"][1]["desired"]["data"] = json!({"leaked": "value"});

@@ -28,6 +28,17 @@ pub fn dependencies<'a>(ir: &'a Ir, resource: &str) -> BTreeSet<&'a str> {
 }
 
 pub(crate) fn validate(ir: &Ir) -> Result<()> {
+    // The Kubernetes root CA publisher owns this name independently.
+    require(
+        !ir.resources
+            .iter()
+            .any(|r| r.kind == "ConfigMap" && r.name == "kube-root-ca.crt")
+            && !ir
+                .inputs
+                .iter()
+                .any(|i| i.kind == "ConfigMap" && i.name == "kube-root-ca.crt"),
+        "kube-root-ca.crt is reserved for the Kubernetes root CA publisher",
+    )?;
     // Inputs from publishers have independently enrolled UIDs. The only
     // second hop in this profile is output -> Deployment revision.
     require(

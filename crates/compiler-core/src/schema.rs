@@ -114,6 +114,30 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+fn reserved_annotations(
+    map: &serde_json::Map<String, Value>,
+    path: &str,
+    source: &str,
+) -> Result<()> {
+    if path.ends_with("/annotations") {
+        for (key, description) in [
+            (
+                crate::HANDLER_INPUT_REVISION_ANNOTATION,
+                "handler checkpoint",
+            ),
+            (REVISION_ANNOTATION, "rollout annotation"),
+        ] {
+            if map.contains_key(key) {
+                return Err(invalid(
+                    source,
+                    &format!("reserved {description} has a compiled writer"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn effect_vocabulary(value: &Value, path: &str, kind: &str, source: &str) -> Result<()> {
     match value {
         Value::Object(map) => {
@@ -125,12 +149,7 @@ fn effect_vocabulary(value: &Value, path: &str, kind: &str, source: &str) -> Res
                     &format!("unsupported effect field at {path}"),
                 ));
             }
-            if path.ends_with("/annotations") && map.contains_key(REVISION_ANNOTATION) {
-                return Err(invalid(
-                    source,
-                    "reserved rollout annotation has a compiled writer",
-                ));
-            }
+            reserved_annotations(map, path, source)?;
             for (key, value) in map {
                 effect_vocabulary(value, &format!("{path}/{key}"), kind, source)?;
             }
@@ -162,12 +181,7 @@ fn custom_effect_vocabulary(value: &Value, path: &str, source: &str) -> Result<(
                     &format!("unsupported custom resource field at {path}"),
                 ));
             }
-            if path.ends_with("/annotations") && map.contains_key(REVISION_ANNOTATION) {
-                return Err(invalid(
-                    source,
-                    "reserved rollout annotation has a compiled writer",
-                ));
-            }
+            reserved_annotations(map, path, source)?;
             if map.len() > 1024 || map.keys().any(|key| key.is_empty() || key.len() > 253) {
                 return Err(invalid(source, "custom resource object is oversized"));
             }
