@@ -209,13 +209,12 @@ def verify(dist, expected, context, extract):
     return prefix
 
 
-def receipt(results, tested, staged_digest, context):
+def report_hashes(results):
     reports = {}
-    inputs = json.loads((results.parent / "inputs.json").read_bytes())
-    require(Path(inputs["aps"]) == tested / "bin/aps", "acceptance used a different CLI")
     for scenario in sorted(SCENARIOS):
         path = results / scenario / "report.json"
-        report = json.loads(path.read_bytes())
+        raw = path.read_bytes()
+        report = json.loads(raw)
         outcome = report["outcome"]
         checks = report.get("checks")
         expected = SCENARIOS[scenario] | {"cnpg-operator-installed"}
@@ -229,7 +228,14 @@ def receipt(results, tested, staged_digest, context):
                         and c["evidence"] for c in checks)
                 and {c["check"] for c in checks} == expected,
                 "failed or incomplete acceptance: " + scenario)
-        reports[scenario] = sha(path)
+        reports[scenario] = hashlib.sha256(raw).hexdigest()
+    return reports
+
+
+def receipt(results, tested, staged_digest, context):
+    inputs = json.loads((results.parent / "inputs.json").read_bytes())
+    require(Path(inputs["aps"]) == tested / "bin/aps", "acceptance used a different CLI")
+    reports = report_hashes(results)
     return {**context, "schemaVersion": "apsides.dev/cli-acceptance/v1",
             "stage": staged_digest, "binary": sha(tested / "bin/aps"), "reports": reports}
 

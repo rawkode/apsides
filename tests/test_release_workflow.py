@@ -1,4 +1,4 @@
-"""Offline release gate regressions. No credentials, signers or remote repository required."""
+"""Offline release regressions with disposable Ed25519 keys and no network access."""
 import base64
 import io
 import json
@@ -9,11 +9,14 @@ import sys
 import tarfile
 import tempfile
 import textwrap
+import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/release"))
+import approval
 import gate
 
 COMMIT = "1" * 40
@@ -154,19 +157,79 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             gate.receipt(results, self.prefix, self.expected, self.context)
 
+    def keys(self, name):
+        private = self.root / (name + ".pem")
+        public = self.root / (name + ".der")
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", private], check=True)
+        subprocess.run(["openssl", "pkey", "-in", private, "-pubout", "-outform", "DER",
+                        "-out", public], check=True)
+        return private, public
+
+    def test_review_requires_the_exact_candidate_and_eight_reports(self):
+        reports = self.reports()
+        evidence = gate.receipt(reports, self.prefix, self.expected, self.context)
+        receipt = self.dist / gate.RECEIPT
+        receipt.write_bytes(gate.encoded(evidence))
+        for run, attempt in (("1", "2"), ("37", "0"), ("37", "3")):
+            with self.subTest(run=run, attempt=attempt), self.assertRaises(ValueError):
+                approval.candidate(self.dist, COMMIT, run, attempt, reports)
+        report = reports / "handler-output/report.json"
+        report.write_bytes(report.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "report mismatch"):
+            approval.candidate(self.dist, COMMIT, "37", "2", reports)
+        (self.dist / gate.ARCHIVE).write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "candidate mismatch"):
+            approval.candidate(self.dist, COMMIT, "37", "2", reports)
+
     def test_actual_signing_gate_refuses_mismatched_inputs(self):
         # Exercise the isolated signer's actual pre-credential handoff guard.
         script = textwrap.dedent(WORKFLOW.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
-        evidence = gate.receipt(self.reports(), self.prefix, self.expected, self.context)
+        results = self.reports()
+        evidence = gate.receipt(results, self.prefix, self.expected, self.context)
         receipt = self.dist / gate.RECEIPT
         receipt.write_bytes(gate.encoded(evidence))
 
+        subject = approval.candidate(self.dist, COMMIT, "37", "2", results)
+        private, public = self.keys("trusted")
+        wrong_private, wrong_public = self.keys("other")
+        token = approval.approve(subject, private)
+        proof = self.dist / "approval.json"
+
         def check(**changes):
-            env = {**ENV, "STAGE": self.expected, "RECEIPT": gate.sha(receipt), **changes}
-            return subprocess.run([sys.executable, "-I", "-c", script], capture_output=True,
-                                  cwd=self.dist, env=env, timeout=10).returncode
+            env = {**ENV, "STAGE": self.expected, "RECEIPT": gate.sha(receipt),
+                   "APPROVER": base64.b64encode(public.read_bytes()).decode(), "APPROVAL": token, **changes}
+            status = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True,
+                                    cwd=self.dist, env=env, timeout=10).returncode
+            self.assertEqual(proof.exists(), status == 0)
+            return status
 
         self.assertEqual(check(), 0)
+        approval.verify(self.dist, subject, public)
+        with self.assertRaises(subprocess.CalledProcessError):
+            approval.verify(self.dist, subject, wrong_public)
+        with self.assertRaisesRegex(ValueError, "does not cover"):
+            approval.verify(self.dist, {**subject, "attempt": "1"}, public)
+        content = json.loads(proof.read_bytes())
+        content["acceptedAt"] = content["payload"]["expiresAt"]
+        proof.write_bytes(gate.encoded(content))
+        with self.assertRaisesRegex(ValueError, "not current"):
+            approval.verify(self.dist, subject, public)
+        proof.unlink()
+        for field in ("APPROVAL", "APPROVER"):
+            for invalid in ("", "invalid", "x" * 300):
+                with self.subTest(field=field, length=len(invalid)):
+                    self.assertNotEqual(check(**{field: invalid}), 0)
+        self.assertNotEqual(check(APPROVAL=approval.approve(subject, wrong_private)), 0)
+        now = int(time.time())
+        for issued in (now - 900, now + 60):
+            with patch.object(approval.time, "time", return_value=issued):
+                signed = approval.approve(subject, private)
+            self.assertNotEqual(check(APPROVAL=signed), 0)
+        for field, value in (("commit", "b" * 40), ("run", "38"), ("attempt", "3"),
+                             ("workflow", "fork"), ("stage", "c" * 64), ("receipt", "d" * 64)):
+            renewed = approval.approve({**subject, field: value}, private)
+            with self.subTest(field=field):
+                self.assertNotEqual(check(APPROVAL=renewed), 0)
         self.assertNotEqual(check(GITHUB_SHA="a" * 40), 0)
         self.assertNotEqual(check(RECEIPT="a" * 64), 0)
         reports = evidence["reports"]
@@ -193,6 +256,10 @@ class ReleaseTests(unittest.TestCase):
                       "github.ref == 'refs/heads/main'", "github.workflow_sha == github.sha",
                       "--deny-self-hosted-runners", "--source-digest", "--signer-digest"):
             self.assertIn(check, sign)
+        for item in ("vars.APSIDES_CLI_APPROVER", "vars.APSIDES_CLI_APPROVAL", "dist/approval.json",
+                     "acceptance.json approval.json; do"):
+            self.assertIn(item, sign)
+        self.assertLess(sign.index('open("xb")'), sign.index("uses: actions/attest@"))
         for action in re.findall(r"uses: (\S+)", WORKFLOW):
             self.assertRegex(action, r"^[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 
