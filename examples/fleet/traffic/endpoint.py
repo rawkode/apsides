@@ -15,6 +15,7 @@ from threading import Thread
 import time
 
 PODINFO = "ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0"
+NGINX = "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83"
 ADDRESS = "127.0.0.1"
 LABEL = "dev.apsides.traffic"
 LIMIT = 8192
@@ -78,7 +79,11 @@ def validate(body, identity, names):
 
 
 @contextmanager
-def instance(values, identity):
+def local_container(image, values):
+    require(image in (PODINFO, NGINX), "unapproved application")
+    require(set(values) <= ({"PODINFO_PORT", "PUBLIC_URL", "PODINFO_UI_MESSAGE"} if image == PODINFO else set()),
+            "unexpected application setting")
+    options = ("--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777") if image == NGINX else ()
     key = secrets.token_hex(16)
     name = "aps-traffic-" + key
     created = False
@@ -86,22 +91,13 @@ def instance(values, identity):
         uid = docker("create", "--pull=never", "--name", name, "--label", LABEL + "=" + key,
                      "--user", "101:101", "--read-only", "--cap-drop=ALL",
                      "--security-opt=no-new-privileges", "--publish", ADDRESS + "::8080",
-                     *(arg for k, v in values.items() for arg in ("-e", k + "=" + v)), PODINFO)
+                     *options, *(arg for k, v in values.items() for arg in ("-e", k + "=" + v)), image)
         created = True
         require(re.fullmatch("[a-f0-9]{64}", uid), "invalid local container ID")
         docker("start", uid)
         mapping = docker("port", uid, "8080/tcp")
         require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", mapping), "unexpected bind address")
         port = int(mapping.split(":")[1])
-        until = time.monotonic() + 20
-        while True:
-            try:
-                validate(backend(port), identity, [uid[:12]])
-                break
-            except OSError:
-                if time.monotonic() >= until:
-                    raise
-                time.sleep(.2)
         yield uid[:12], port
     finally:
         # Include a lost response from create. Never identify a victim just by its name.
@@ -109,6 +105,21 @@ def instance(values, identity):
         require(len(owned) <= 1 and (not created or owned == [uid]), "ambiguous container ownership")
         if owned:
             docker("rm", "-f", owned[0])
+
+
+@contextmanager
+def instance(values, identity):
+    with local_container(PODINFO, values) as (uid, port):
+        until = time.monotonic() + 20
+        while True:
+            try:
+                validate(backend(port), identity, [uid])
+                break
+            except OSError:
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(.2)
+        yield uid, port
 
 
 @contextmanager

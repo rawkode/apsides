@@ -198,9 +198,7 @@ fn serve(plan: &CompiledPlan, output: &Path, owner: &mut Child) -> Result<Value>
     Err("Kubernetes lab request limit exceeded".into())
 }
 
-#[test]
-#[ignore = "starts loopback kube-apiserver and etcd, requires the pinned compatibility cache"]
-fn locked_bundles_reach_the_kubernetes_api() -> Result {
+fn lab(mode: &str) -> Result<Value> {
     let example = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/reactive")
         .canonicalize()?;
@@ -224,6 +222,7 @@ fn locked_bundles_reach_the_kubernetes_api() -> Result {
         .arg(output.join("ir.json"))
         .arg(cache.join("envoy.yaml"))
         .arg(env!("CARGO_BIN_EXE_aps"))
+        .arg(mode)
         .env_clear()
         .env("PATH", std::env::var("PATH")?)
         .env("HOME", temp.path())
@@ -235,6 +234,21 @@ fn locked_bundles_reach_the_kubernetes_api() -> Result {
     let status = owner.wait()?;
     let report = served?;
     assert!(status.success());
+    Ok(report)
+}
+
+fn save(report: &Value) -> Result {
+    if let Some(path) = std::env::var_os("APSIDES_REACTIVE_REPORT") {
+        let file = fs::File::create_new(path)?;
+        serde_json::to_writer_pretty(file, report)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "starts loopback kube-apiserver and etcd, requires the pinned compatibility cache"]
+fn locked_bundles_reach_the_kubernetes_api() -> Result {
+    let report = lab("api")?;
     let promotion = &report["gitPromotion"];
     assert_eq!(promotion["wave"], "pre-production");
     assert_eq!(promotion["effectCount"], 1);
@@ -243,9 +257,20 @@ fn locked_bundles_reach_the_kubernetes_api() -> Result {
     for field in ["staleApproval", "conflict", "replay"] {
         assert_eq!(promotion[field], "held");
     }
-    if let Some(path) = std::env::var_os("APSIDES_REACTIVE_REPORT") {
-        let file = fs::File::create_new(path)?;
-        serde_json::to_writer_pretty(file, &report)?;
-    }
-    Ok(())
+    save(&report)
+}
+
+#[test]
+#[ignore = "requires Docker with pinned images, local Kubernetes API tools and cached Gateway API"]
+fn routing_with_local_application_traffic() -> Result {
+    let report = lab("traffic")?;
+    assert_eq!(
+        report["blueGreen"]["switches"],
+        json!(["blue", "green", "blue"])
+    );
+    assert_eq!(report["canary"]["weights"], json!([5, 25, 50, 100, 0]));
+    assert_eq!(report["canary"]["abort"], "regression");
+    assert_eq!(report["canary"]["dwell"], "simulated");
+    assert_eq!(report["productionTouched"], false);
+    save(&report)
 }

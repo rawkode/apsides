@@ -42,6 +42,15 @@ class EndpointTest(unittest.TestCase):
             endpoint.expected("prod", "shop.example.com")
 
     @patch("endpoint.docker")
+    def test_container_cannot_take_unreviewed_images_or_settings(self, docker):
+        for image, values in (("busybox:latest", {}), (endpoint.NGINX, {"PATH": "/tmp"}),
+                              (endpoint.PODINFO, {"TOKEN": "fixture"})):
+            with self.assertRaises(ValueError):
+                with endpoint.local_container(image, values):
+                    self.fail("unapproved container started")
+        docker.assert_not_called()
+
+    @patch("endpoint.docker")
     def test_mapping_must_be_loopback(self, docker):
         uid = "1" * 64
         docker.side_effect = [uid, "", "0.0.0.0:32145", uid, ""]

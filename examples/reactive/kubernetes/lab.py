@@ -156,25 +156,33 @@ class Lab:
         return {"effectiveChanges": 1, "outputCheckpoints": self.outputs["config"].writes}
 
 
-def main(ir_path, manifest, aps):
-    from promotion import exercise as git_promotion
+def main(ir_path, manifest, aps, mode):
     ir = json.loads(ir_path.read_bytes())
     with control_plane(USERS) as api:
         install_route(api, manifest)
         lab = Lab(api, ir)
-        owners = Owners(lab, RELEASE, BASE)
+        check(mode in ("api", "traffic"), "unknown lab mode")
+        if mode == "traffic":
+            from routed import exercise, STABLE, IMAGES
+            owners = Owners(lab, RELEASE, STABLE, images=IMAGES)
+        else:
+            from promotion import exercise as git_promotion
+            owners = Owners(lab, RELEASE, BASE)
         authorize(api, [*lab.inputs.values(), *lab.outputs.values(), lab.rollout, *owners.objects()])
         owners.initialize()
         lab.fixtures()
-        report = {"version": api.request("/version")["gitVersion"], "fixtures": len(CASES),
-                  "config": lab.configure(), "blueGreen": owners.blue_green(), "capacity": capacity(owners),
-                  "canary": owners.canary(), "release": release(owners)}
-        report["gitPromotion"] = git_promotion(lab, aps, manifest.parent)
-        report["conflicts"] = races(lab.outputs["workflow"])
+        report = {"version": api.request("/version")["gitVersion"], "fixtures": len(CASES)}
+        if mode == "traffic":
+            report.update(exercise(owners))
+        else:
+            report.update(config=lab.configure(), blueGreen=owners.blue_green(), capacity=capacity(owners),
+                          canary=owners.canary(), release=release(owners))
+            report["gitPromotion"] = git_promotion(lab, aps, manifest.parent)
+            report["conflicts"] = races(lab.outputs["workflow"])
         report["invocations"] = lab.calls
     print(json.dumps(report), file=sys.stderr)
     print(json.dumps({"op": "done", "report": report}), flush=True)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])

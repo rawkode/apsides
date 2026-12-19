@@ -56,13 +56,17 @@ class Analysis:
 
 
 class Owners:
-    def __init__(self, lab, release, stable):
+    def __init__(self, lab, release, stable, *, images=None):
         self.lab, self.api, self.release, self.stable = lab, lab.api, release, stable
         self.workloads = {}
         for name in ("qa", "stg-eu", "stg-us", "pre-production", "production", "capacity", "blue", "green"):
             digest = stable if name in ("pre-production", "production", "blue") else release
             spec = deepcopy(lab.rollout.desired["spec"])
-            spec["template"]["spec"]["containers"][0]["image"] = "shop.example/store@" + digest
+            container = spec["template"]["spec"]["containers"][0]
+            container["image"] = (images or {}).get(name, "shop.example/store@" + digest)
+            if images and name in images:
+                check(container["image"].endswith("@" + digest), "unexpected traffic backend")
+                spec["replicas"] = 1
             spec["template"]["metadata"]["labels"] = spec["selector"]["matchLabels"] = {"slot": name}
             owner = name if name in ("capacity", "pre-production", "production") else None
             self.workloads[name] = Object(self.api, owner, "Deployment", "shop-" + name, spec=spec)
