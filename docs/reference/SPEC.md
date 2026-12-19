@@ -306,7 +306,7 @@ Each field has an explicit source category:
 
 For a managed ConfigMap, compiled data is authoritative. An out-of-band edit is drift, not an accepted new configuration revision. Dependent rollout computation MUST use the authoritative desired projection and wait until the corresponding source application succeeds. Persistent external interference is reported as non-convergence.
 
-A handler output's desired state carries only its identity and reserved label; the reconciler never writes its `data`. The handler's written keys are observed live through the output's own input and MAY contribute rollout revisions like observed data.
+A handler output's desired state carries only its identity and reserved label; the reconciler never writes its `data`. The handler's written keys are observed live through the output's own input and MAY contribute rollout revisions like observed data. A rollout that consumes an output MUST wait until its writer and upstream writers have settled on the observed inputs and the controller has confirmed the output claims. An invocation committed in this cycle can only affect a rollout after a fresh observation in a subsequent cycle.
 
 For an observed ConfigMap or Secret, current external data is an authorized input. Its writers can influence the declared reactions, which MUST be disclosed in the capability report. This does not authorize arbitrary target selection.
 

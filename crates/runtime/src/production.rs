@@ -1145,9 +1145,9 @@ impl ProductionController {
         }
 
         let current = crate::collect_observations(&self.plan, &applied, &self.kube).await?;
-        if let Some(handler_runtime) = &self.handler_runtime {
+        let pending_inputs = if let Some(handler_runtime) = &self.handler_runtime {
             let mut handler_runtime = handler_runtime.lock().await;
-            let new_conditions = handler_runtime
+            let cycle = handler_runtime
                 .run_cycle(
                     &self.plan,
                     &current,
@@ -1157,8 +1157,11 @@ impl ProductionController {
                     self,
                 )
                 .await?;
-            conditions.extend(new_conditions);
-        }
+            conditions.extend(cycle.conditions);
+            cycle.pending_inputs
+        } else {
+            BTreeSet::new()
+        };
         for resource in self
             .plan
             .ir
@@ -1166,14 +1169,22 @@ impl ProductionController {
             .iter()
             .filter(|resource| resource.kind != "ConfigMap")
         {
-            let reacts = self
+            let mut desired = resource.desired.clone();
+            let mut reactions = self
                 .plan
                 .ir
                 .reactions
                 .iter()
-                .any(|reaction| reaction.target == resource.id);
-            let mut desired = resource.desired.clone();
-            if reacts {
+                .filter(|r| r.target == resource.id)
+                .peekable();
+            if reactions.peek().is_some() {
+                if reactions.any(|r| r.inputs.iter().any(|id| pending_inputs.contains(id))) {
+                    conditions.push(RuntimeCondition {
+                        reason_code: "handler-output-pending".into(),
+                        resource_name: Some(resource.id.clone()),
+                    });
+                    continue;
+                }
                 let snapshots = snapshots(&self.plan, &current, &applied);
                 match evaluate_rollout(&self.plan, &resource.id, &snapshots, key)
                     .map_err(|error| RuntimeError::Plan(error.to_string()))?
@@ -3966,6 +3977,7 @@ export { deriveKeys };
                         controller,
                     )
                     .await
+                    .map(|cycle| cycle.conditions)
             }
 
             #[tokio::test]
@@ -4187,7 +4199,7 @@ export { consume };
                     ]);
 
                     let (unused_client, _unused_calls) = wire(vec![]);
-                    let conditions = handler_runtime
+                    let cycle = handler_runtime
                         .run_cycle(
                             &plan,
                             &observations,
@@ -4197,8 +4209,9 @@ export { consume };
                             &controller,
                         )
                         .await?;
+                    assert!(cycle.pending_inputs.contains("handler-derived"));
                     assert_eq!(
-                        conditions,
+                        cycle.conditions,
                         [RuntimeCondition {
                             reason_code: "handler-upstream-pending".into(),
                             resource_name: Some("consume".into()),
@@ -4221,7 +4234,7 @@ export { consume };
                     );
                     let (agree_client, _agree_calls) =
                         wire(vec![agreeing_output(&committed_revision(&calls)?)]);
-                    let conditions = handler_runtime
+                    let cycle = handler_runtime
                         .run_cycle(
                             &plan,
                             &observations,
@@ -4232,8 +4245,9 @@ export { consume };
                         )
                         .await?;
                     assert!(
-                        conditions.is_empty(),
-                        "the downstream runs cleanly: {conditions:?}"
+                        cycle.conditions.is_empty() && cycle.pending_inputs.is_empty(),
+                        "the downstream runs cleanly: {:?}",
+                        cycle.conditions
                     );
                     let (last_run, queue_depth) = status(&handler_runtime, "consume")?;
                     assert!(

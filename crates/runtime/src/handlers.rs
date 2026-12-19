@@ -517,6 +517,13 @@ impl HandlerState {
     }
 }
 
+pub(crate) struct HandlerCycle {
+    pub(crate) conditions: Vec<RuntimeCondition>,
+    /// Observations collected before dispatch cannot reflect this cycle's
+    /// commits. These output inputs must wait for a fresh settled observation.
+    pub(crate) pending_inputs: BTreeSet<String>,
+}
+
 pub(crate) struct HandlerRuntime {
     queue_capacity: usize,
     base_backoff: Duration,
@@ -731,13 +738,25 @@ impl HandlerRuntime {
         output_uids: &BTreeMap<String, String>,
         client: &Client,
         controller: &crate::production::ProductionController,
-    ) -> Result<Vec<RuntimeCondition>, RuntimeError> {
+    ) -> Result<HandlerCycle, RuntimeError> {
         let mut conditions = Vec::new();
         self.detect_triggers(plan, observations, client, &mut conditions)
             .await;
-        self.dispatch_ready(plan, applied, output_uids, controller, &mut conditions)
-            .await?;
-        Ok(conditions)
+        let settled = self.settled_handlers(plan, applied);
+        let pending_inputs = Self::pending_inputs(plan, &settled);
+        self.dispatch_ready(
+            plan,
+            applied,
+            output_uids,
+            controller,
+            &settled,
+            &mut conditions,
+        )
+        .await?;
+        Ok(HandlerCycle {
+            conditions,
+            pending_inputs,
+        })
     }
 
     async fn detect_triggers(
@@ -830,11 +849,55 @@ impl HandlerRuntime {
     }
 
     /// The ids of every handler currently [`HandlerState::is_settled`].
-    fn settled_handlers(&self) -> BTreeSet<String> {
-        self.states
+    // A downstream checkpoint can agree with the previous outputs
+    // while their writer is queued. Include every dependency, irrespective
+    // of declaration order. The compiler bounds the acyclic graph to 16 handlers.
+    fn settled_handlers(
+        &self,
+        plan: &CompiledPlan,
+        applied: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let mut settled = BTreeSet::new();
+        loop {
+            let count = settled.len();
+            for handler in &plan.ir.handlers {
+                if !settled.contains(&handler.id)
+                    && self
+                        .states
+                        .get(&handler.id)
+                        .is_some_and(HandlerState::is_settled)
+                    && handler.outputs.iter().all(|id| applied.contains(id))
+                    && upstream_handlers(plan, handler)
+                        .iter()
+                        .all(|id| settled.contains(*id))
+                {
+                    settled.insert(handler.id.clone());
+                }
+            }
+            if settled.len() == count {
+                return settled;
+            }
+        }
+    }
+
+    fn pending_inputs(plan: &CompiledPlan, settled: &BTreeSet<String>) -> BTreeSet<String> {
+        let confirmed: BTreeSet<_> = plan
+            .ir
+            .handlers
             .iter()
-            .filter(|(_, state)| state.is_settled())
-            .map(|(id, _)| id.clone())
+            .filter(|h| settled.contains(&h.id))
+            .flat_map(|h| h.outputs.iter())
+            .collect();
+        plan.ir
+            .inputs
+            .iter()
+            .filter(|i| {
+                i.mode == InputMode::Output
+                    && i.managed_resource_id
+                        .as_ref()
+                        .is_none_or(|id| !confirmed.contains(id))
+            })
+            .map(|i| i.id.clone())
             .collect()
     }
 
@@ -901,13 +964,10 @@ impl HandlerRuntime {
         applied: &BTreeSet<String>,
         output_uids: &BTreeMap<String, String>,
         controller: &crate::production::ProductionController,
+        settled: &BTreeSet<String>,
         conditions: &mut Vec<RuntimeCondition>,
     ) -> Result<(), RuntimeError> {
         let ids: Vec<String> = self.queue_order.iter().cloned().collect();
-        // Taken before any dispatch: a handler dispatched in this same cycle
-        // stays unsettled for the rest of it, since this cycle's
-        // observations of its outputs predate its commit.
-        let settled = self.settled_handlers();
         let mut dispatched_one = false;
         for handler_id in ids {
             let Some(handler) = plan
@@ -927,7 +987,7 @@ impl HandlerRuntime {
             if blocked_by_backoff {
                 continue;
             }
-            if let Some(reason_code) = self.dispatch_blocker(plan, handler, applied, &settled) {
+            if let Some(reason_code) = self.dispatch_blocker(plan, handler, applied, settled) {
                 conditions.push(RuntimeCondition {
                     reason_code: reason_code.into(),
                     resource_name: Some(handler_id.clone()),
@@ -1825,8 +1885,38 @@ mod tests {
                 plan,
                 find(plan, "derive")?,
                 &applied,
-                &runtime.settled_handlers(),
+                &runtime.settled_handlers(plan, &applied),
             ))
+        }
+
+        #[test]
+        fn rollouts_wait_for_the_entire_output_chain_and_live_claims() -> TestResult {
+            let plan = plan()?;
+            let mut runtime = runtime_for(&plan)?;
+            let mut applied: BTreeSet<_> = plan.ir.outputs.iter().map(|o| o.id.clone()).collect();
+            for id in ["fetch-raw", "derive"] {
+                let state = runtime.states.entry(id.into()).or_default();
+                state.known_revision = Some("previous".into());
+                state.current_revision = Some("previous".into());
+            }
+            let pending = |rt: &HandlerRuntime, seen: &BTreeSet<String>| {
+                HandlerRuntime::pending_inputs(&plan, &rt.settled_handlers(&plan, seen))
+            };
+            assert!(pending(&runtime, &applied).is_empty());
+            let upstream = runtime.states.get_mut("fetch-raw").ok_or("missing state")?;
+            upstream.current_revision = Some("next".into());
+            assert_eq!(pending(&runtime, &applied), applied);
+            runtime
+                .states
+                .get_mut("fetch-raw")
+                .ok_or("missing state")?
+                .known_revision = Some("next".into());
+            assert!(pending(&runtime, &applied).is_empty());
+            applied.remove("raw-b");
+            let held = pending(&runtime, &applied);
+            assert!(held.contains("derived") && held.contains("raw-a") && held.contains("raw-b"));
+            assert!(!held.contains("settings"));
+            Ok(())
         }
 
         #[test]
@@ -1870,7 +1960,7 @@ mod tests {
                     &plan,
                     find(&plan, "fetch-raw")?,
                     &applied,
-                    &runtime.settled_handlers()
+                    &runtime.settled_handlers(&plan, &applied)
                 ),
                 None,
                 "the upstream itself is never held by the gate"
