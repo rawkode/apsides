@@ -6,6 +6,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+from unittest.mock import patch
 
 from objects import ROOT, check, refused
 
@@ -63,7 +64,14 @@ def request(lab, lane, sequence):
     lab.validate(record, subject=SUBJECT)
     check(record.result["next"] == "pre-production" and record.result["decision"] == "propose",
           "unexpected promotion request")
-    check(lab.invoke("promotion") == record, "handler replay changed")
+    item = lab.inputs["promotion"]
+    current = item.read()
+    changed = {**current, "data": {**published, "productionApproval": SUBJECT}}
+    calls = lab.calls
+    with patch.object(item, "read", return_value=changed):
+        refused(lambda: lab.invoke("promotion", expected=published), "admitted publication changed")
+    check(lab.calls == calls, "edited signed publication reached V8")
+    check(lab.invoke("promotion", expected=published) == record, "handler replay changed")
     lane.send("dispatch", key=key, decision={**record.result, "next": "production"},
               deny="mismatched occurrence result")
     handoff = lane.send("dispatch", key=key, decision=record.result)
@@ -112,13 +120,37 @@ def exercise(lab, aps, cache):
 
         # A protected test approver retains an exact commitment. A real owner
         # needs its own independently authenticated review and predecessor proofs.
-        def authorize(review):
+        def authorize(review, clock=time.time):
             def guard(candidate, issued):
-                lab.now = int(time.time())
+                before = clock()
+                lab.now = int(before)
                 lab.validate(record, subject=SUBJECT)
-                check(issued == ticket and issued["issuedAt"] <= lab.now < issued["expiresAt"]
+                check(issued == ticket and record.data == envelope["payload"]["data"]
                       and digest([asdict(candidate), record.pin, issued]) == review, "stale Git approval")
+                # The final namespace read can take us past the deadline. Do
+                # not perform more I/O between this sample and update-ref.
+                after = clock()
+                check(issued["issuedAt"] <= before <= after < min(
+                    int(record.result["expiresAt"]), issued["expiresAt"]), "Git authority expired")
             return guard
+
+        def delayed_read(change, review, instant):
+            # Cross the deadline or regress the clock inside the last real GET.
+            reading = ticket["expiresAt"] - 1
+            original = lab.lease
+
+            def delayed_lease():
+                nonlocal reading
+                original()
+                reading = instant
+
+            with patch.object(lab, "lease", delayed_lease):
+                refused(lambda: repo.publish(change, ticket, authorize(review, lambda: reading)),
+                        "Git authority expired")
+            ref = repo.receipt_ref(ticket)
+            check(repo.head() == change.parent
+                  and repo.run("show-ref", "--verify", "--quiet", ref).returncode == 1,
+                  "invalid clock changed Git refs")
 
         def approve(proposal):
             return digest([asdict(proposal), record.pin, ticket])
@@ -135,6 +167,8 @@ def exercise(lab, aps, cache):
         refused(lambda: repo.publish(fresh, ticket, authorize(old)), "stale Git approval")
         check(repo.head() == winner, "old approval advanced Git")
         renewed = approve(fresh)
+        delayed_read(fresh, renewed, ticket["expiresAt"])
+        delayed_read(fresh, renewed, ticket["expiresAt"] - 2)
         check(repo.publish(fresh, ticket, authorize(renewed)), "fresh Git promotion did not land")
         head = recover(lane, repo, fresh, ticket, record, envelope)
         check(repo.git("rev-list", "--count", winner + ".." + head).strip() == b"1",
@@ -142,4 +176,5 @@ def exercise(lab, aps, cache):
         return {"wave": "pre-production", "cursor": sequence, "effectCount": 1,
                 "gitCommit": head, "render": fresh.render, "readBack": "verified",
                 "staleApproval": "held", "conflict": "held", "replay": "held",
+                "delayedExpiry": "held", "clockRollback": "held", "changedInput": "held",
                 "approval": "fixture", "remote": False, "excluded": "Helm test hooks"}

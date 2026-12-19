@@ -106,7 +106,9 @@ def api(work):
                              "APSIDES_REACTIVE_REPORT": str(work / "reactive-api.json")})
     reactive = json.loads((work / "reactive-api.json").read_bytes())
     if (reactive["fixtures"] != 12 or reactive["invocations"] < 70
-            or reactive["gitPromotion"]["excluded"] != "Helm test hooks"):
+            or reactive["gitPromotion"]["excluded"] != "Helm test hooks"
+            or any(reactive["gitPromotion"][key] != "held"
+                   for key in ("delayedExpiry", "clockRollback", "changedInput"))):
         raise RuntimeError("incomplete reactive evidence")
     run(PY, "examples/fleet/capacity/run.py", "--aps", APS, report=work / "capacity.json")
 

@@ -102,7 +102,9 @@ identities without consulting a kubeconfig.
 per command. A temporary publisher signs a Podinfo request. The API stores the
 exact authenticated data and the locked promotion handler proposes pre-production.
 The inbox rejects an edited destination. It records the uncertain ticket before
-the owner sees it. Replaying the event cannot advance the next wave.
+the owner sees it. A simulated admission change to an unused approval field
+is rejected before V8 runs, even if the policy would return the same result.
+Replaying the event cannot advance the next wave.
 
 [The Git owner](git_owner.py) uses an isolated bare repository with no remote.
 It derives a pre-production overlay from the pinned upstream Flux staging
@@ -116,7 +118,10 @@ A second domain advances staging and a shared replica count on the same
 branch. The stale ref update fails. An overlapping patch is held. Rerendering
 the winning base changes the plan and requires a fresh fixture approval.
 One local Git transaction checks the old head, installs the new commit and
-creates a unique receipt ref. The harness discards the success response,
+creates a unique receipt ref. The owner checks time again after the last
+namespace read. Advancing the clock to expiry or moving it backwards during
+that read leaves both refs unchanged. Git cannot enforce an external deadline
+atomically once the local operation is submitted. The harness discards the success response,
 reopens the uncertain inbox, verifies the commit, parent, paths and rendered
 objects, then settles it with an independent receipt key. It rejects a
 different ticket, a receipt from the ingress signer and repeated settlement.

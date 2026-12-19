@@ -83,12 +83,14 @@ class Lab:
     def publish(self, key, data):
         item = self.inputs[key]
         item.commit({**item.desired, "data": data}, self.lease)
-        return self.invoke(key)
+        return self.invoke(key, expected=data)
 
-    def invoke(self, key):
+    def invoke(self, key, *, expected=None):
         item, output = self.inputs[key], self.outputs[key]
         source = item.read()
         data = source["data"]
+        if expected is not None:
+            check(data == expected, "admitted publication changed")
         self.calls += 1
         result = bridge("invoke", id=key, data=data)
         desired = deepcopy(output.desired)
