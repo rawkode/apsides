@@ -11,76 +11,115 @@ INVOCATIONS = {
 }
 
 
+def expect(label, actual, expected):
+    # Python equality silently equates 1, 1.0 and True. Keep JSON types intact.
+    if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise RuntimeError(f"unexpected replay evidence for {label}")
+
+
+def snapshot(commits=0, rollouts=0, gates=1, checkout="false", uid=1):
+    return {"commits": commits, "rollouts": rollouts, "gates": gates,
+            "checkout": checkout, "deploymentUid": uid}
+
+
+def routing(weights, recovery):
+    return {"weights": weights, "observedGreenPer100": [0, *weights],
+            "lastRevision": len(weights) + 1, "recovery": recovery, "failedInFlight": 8}
+
+
+def regional(epoch, east, west, fenced, decisions):
+    assessments = [{"sequence": n, "elapsed": elapsed, "decision": decision}
+                   for n, (elapsed, decision) in enumerate(decisions, start=82)]
+    return {"epoch": epoch, "primary": "east", "east": east, "west": west,
+            "fenced": fenced, "assessments": assessments}
+
+
 def check_vectors(traces, root):
-    if traces.keys() != {"snapshot", "routing", "failover"}:
-        raise RuntimeError("missing or unexpected replay model")
-    for model, records in traces.items():
-        cases = json.loads((root / f"{model}.json").read_bytes())
-        if [record["name"] for record in records] != list(cases):
-            raise RuntimeError(f"unexpected replay cases for {model}")
-        for record in records:
-            commands = cases[record["name"]]
-            encoded = json.dumps(commands, separators=(",", ":"), ensure_ascii=False).encode()
-            if (record["steps"] != len(commands)
-                    or record["commandSha256"] != sha256(encoded).hexdigest()
-                    or record["denied"] != [cmd for cmd in commands if cmd.startswith("!")]):
-                raise RuntimeError(f"replay diverged from {model}/{record['name']}")
-    return {row["name"]: row["observed"] for records in traces.values() for row in records}
-
-
-def check_results(observed):
-    snapshots = ["normalizedReplay", "watchRecovery", "evidenceExpiry", "candidateBinding"]
-    if [[observed[name][key] for key in ("commits", "rollouts", "gates", "checkout", "deploymentUid")]
-            for name in snapshots] != [
-                [2, 1, 0, "true", 1], [1, 0, 0, "false", 2],
-                [0, 0, 1, "false", 1], [0, 0, 1, "false", 1]]:
-        raise RuntimeError("incomplete snapshot recovery")
-    for name, weights, recovery in (("progressive", [5, 25, 50, 100, 0], "abort"),
-                                    ("blueGreen", [100, 0], "rollback-blue")):
-        result = observed[name]
-        if (result["weights"] != weights or result["observedGreenPer100"] != [0, *weights]
-                or result["lastRevision"] != len(weights) + 1 or result["failedInFlight"] != 8
-                or result["recovery"] != recovery):
-            raise RuntimeError(f"incomplete routing recovery for {name}")
-    restored, held = observed["partitionAndFailback"], observed["oldPrimaryAlive"]
     history = [{"position": n, "source_epoch": n} for n in (1, 2)]
-    if (restored["epoch"] != 3 or restored["primary"] != "east" or restored["fenced"] is not False
-            or restored["east"] != history or restored["west"] != history
-            or [a["decision"] for a in restored["assessments"]] != [
-                "recommend-failover", "recommend-failover", "recommend-failback"]
-            or held != {"epoch": 1, "primary": "east", "east": history[:1],
-                        "west": [], "fenced": True, "assessments": []}):
-        raise RuntimeError("incomplete failover or missing fence")
+    outcomes = {
+        "snapshot": {
+            "normalizedReplay": snapshot(commits=2, rollouts=1, gates=0, checkout="true"),
+            "watchRecovery": snapshot(commits=1, gates=0, uid=2),
+            "evidenceExpiry": snapshot(),
+            "candidateBinding": snapshot(),
+        },
+        "routing": {
+            "progressive": routing([5, 25, 50, 100, 0], "abort"),
+            "blueGreen": routing([100, 0], "rollback-blue"),
+        },
+        "failover": {
+            "partitionAndFailback": regional(3, history, history, False, [
+                (30, "recommend-failover"), (90, "recommend-failover"), (90, "recommend-failback")]),
+            "oldPrimaryAlive": regional(1, history[:1], [], True, []),
+        },
+    }
+    if traces.keys() != outcomes.keys():
+        raise RuntimeError("missing or unexpected replay model")
+    for model, observations in outcomes.items():
+        cases = json.loads((root / f"{model}.json").read_bytes())
+        expect(model, list(cases), list(observations))
+        expected = []
+        for name, commands in cases.items():
+            encoded = json.dumps(commands, separators=(",", ":"), ensure_ascii=False).encode()
+            expected.append({
+                "name": name, "steps": len(commands),
+                "commandSha256": sha256(encoded).hexdigest(),
+                "denied": [cmd for cmd in commands if cmd.startswith("!")],
+                "observed": observations[name],
+            })
+        expect(model, traces[model], expected)
+
+
+def check_exercises(exercises):
+    def migration(version, sql):
+        return {"version": version, "checksum": "sha256:" + sha256(sql).hexdigest()}
+
+    def workflow(decision, scans, cleanups):
+        return {"decision": decision, "attempts": {"scan": scans, "tests": 1}, "cleanups": cleanups}
+
+    outcomes = {
+        "delivery": {
+            "proposals": ["staging", "pre-production", "production"],
+            "blocked": ["revoked", "expired", "bad-signature", "id-reuse", "partial-staging",
+                        "wrong-release", "skipped-wave", "no-production-approval"],
+        },
+        "previews": {"survivingRoutes": ["/shop-142-4", "/shop-143-1"],
+                     "blocked": ["fork", "stale-close", "replaced-uid"]},
+        "capacity": {"activeListeners": [2, 5, 2], "hpaWriteBlocked": True, "readyBeforePeak": 5},
+        "incidents": {"cases": 1, "freezes": 1, "readBackAfterLostAck": ["record", "freeze"]},
+        "migrations": {
+            "versions": [
+                migration(8, b"ALTER TABLE orders ADD COLUMN current TEXT; UPDATE orders SET current=legacy;"),
+                migration(9, b"ALTER TABLE orders DROP COLUMN legacy;"),
+            ],
+            "restored": [7, 8], "retainedRows": 2, "manualOnUncertainty": True,
+        },
+        "recoveryDeadline": regional(1, [], [], True, [(180, "recommend-failover"),
+                                                       (181, "hold"), (330, "hold")]),
+        "workflow": {"joined": workflow("complete", 1, 0), "exhausted": workflow("compensate", 3, 1),
+                     "replaced": workflow("manual", 3, 0)},
+    }
+    if exercises.keys() != outcomes.keys():
+        raise RuntimeError("missing or unexpected reactor exercise")
+    for name, expected in outcomes.items():
+        expect(name, exercises[name], expected)
 
 
 def check_replay(report, root):
-    if (report["schemaVersion"] != 1 or report["mode"] != "loopback-only"
-            or not re.fullmatch("[0-9a-f]{64}", report["irSha256"])
-            or report["verified"] != len(INVOCATIONS) or report["invocations"] != INVOCATIONS
-            or report["engine"] != {"compared": sum(INVOCATIONS.values()), "rejected": 2}
-            or report["requests"] != 2328 or report["isolation"] != {
-                "untrustedTLS": "rejected", "missingCredential": 403, "writeToReadOnly": 405}):
-        raise RuntimeError("incomplete HTTPS or engine coverage")
+    if not re.fullmatch("[0-9a-f]{64}", report["irSha256"]):
+        raise RuntimeError("missing compiled plan digest")
+    header = {
+        "schemaVersion": 1, "mode": "loopback-only", "verified": len(INVOCATIONS),
+        "invocations": INVOCATIONS, "engine": {"compared": sum(INVOCATIONS.values()), "rejected": 2},
+        "requests": 2328, "isolation": {"untrustedTLS": "rejected", "missingCredential": 403,
+                                       "writeToReadOnly": 405},
+        "vectors": 8, "steps": 133, "denied": 39,
+    }
+    for key, expected in header.items():
+        expect(key, report[key], expected)
     traces = report["traces"]
-    observations = check_vectors(traces, root)
+    check_vectors(traces, root)
     rows = [row for records in traces.values() for row in records]
     totals = (len(rows), sum(row["steps"] for row in rows), sum(len(row["denied"]) for row in rows))
-    if totals != (8, 133, 39) or totals != (report["vectors"], report["steps"], report["denied"]):
-        raise RuntimeError("unexpected trace coverage")
-    check_results(observations)
-    exercises = report["exercises"]
-    workflow = exercises["workflow"]
-    if (exercises["delivery"]["proposals"] != ["staging", "pre-production", "production"]
-            or "no-production-approval" not in exercises["delivery"]["blocked"]
-            or exercises["previews"]["survivingRoutes"] != ["/shop-142-4", "/shop-143-1"]
-            or exercises["capacity"]["activeListeners"] != [2, 5, 2]
-            or exercises["capacity"]["hpaWriteBlocked"] is not True
-            or exercises["incidents"]["readBackAfterLostAck"] != ["record", "freeze"]
-            or exercises["migrations"]["restored"] != [7, 8]
-            or exercises["migrations"]["manualOnUncertainty"] is not True
-            or [a["decision"] for a in exercises["recoveryDeadline"]["assessments"]] != [
-                "recommend-failover", "hold", "hold"]
-            or [(workflow[key]["decision"], workflow[key]["cleanups"])
-                for key in ("joined", "exhausted", "replaced")] != [
-                    ("complete", 0), ("compensate", 1), ("manual", 0)]):
-        raise RuntimeError("incomplete reactive exercise evidence")
+    expect("totals", totals, (report["vectors"], report["steps"], report["denied"]))
+    check_exercises(report["exercises"])

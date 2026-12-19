@@ -28,7 +28,21 @@ class ReplayCoverage(unittest.TestCase):
             (("traces", "routing", 0, "commandSha256"), "0" * 64),
             (("traces", "routing", 1, "observed", "observedGreenPer100"), [0, 100, 100]),
             (("traces", "failover", 1, "observed", "fenced"), False),
+            (("traces", "failover", 1, "observed", "fenced"), 1),
+            (("traces", "failover", 0, "observed", "assessments", 1, "sequence"), 82),
+            (("traces", "snapshot", 0, "observed", "rollouts"), True),
+            (("exercises", "recoveryDeadline", "primary"), "west"),
+            (("exercises", "recoveryDeadline", "epoch"), 2),
+            (("exercises", "recoveryDeadline", "fenced"), False),
+            (("exercises", "recoveryDeadline", "assessments", 0, "elapsed"), 301),
+            (("exercises", "workflow", "exhausted", "attempts", "scan"), 0),
             (("exercises", "workflow", "replaced", "cleanups"), 1),
+            (("exercises", "workflow", "replaced", "cleanups"), False),
+            (("exercises", "capacity", "readyBeforePeak"), 0),
+            (("exercises", "incidents", "freezes"), 0),
+            (("exercises", "delivery", "blocked"), ["no-production-approval"]),
+            (("exercises", "delivery", "blocked", 0), "expired"),
+            (("exercises", "previews", "blocked"), []),
         ):
             with self.subTest(keys=keys):
                 report = deepcopy(self.report)
