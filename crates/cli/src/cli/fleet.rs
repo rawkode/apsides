@@ -24,8 +24,11 @@ pub enum Action {
         #[arg(long)]
         context: PathBuf,
         /// Pin the exact signed sample from a separate preflight invocation.
-        #[arg(long)]
+        #[arg(long, requires = "retention_digest")]
         placement_digest: Option<String>,
+        /// Pin both release restore probes from the same preflight invocation.
+        #[arg(long, requires = "placement_digest")]
+        retention_digest: Option<String>,
     },
     /// Use one protected durable occurrence lane. Commands carry signed receipts.
     Inbox(Lane),

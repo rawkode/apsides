@@ -109,7 +109,7 @@ def api(work):
         raise RuntimeError("missing bootstrap permission checks")
     if boot["recovery"] != {
             "external": "github-812-2", "logical": "github-812-1", "action": "resize",
-            "oldPermit": "denied", "oldTicket": "denied", "oldPlacement": "denied",
+            "oldPermit": "denied", "oldTicket": "denied", "oldPlacement": "denied", "oldRetention": "denied",
             "missingTransition": "held", "drain": "simulated", "checkpoint": "simulated"}:
         raise RuntimeError("missing fresh-run recovery checks")
     if boot["placement"] != {

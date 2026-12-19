@@ -39,3 +39,29 @@ def restore(drill, selection, output, *, trust=None):
             and reference == load(selection["receipt"])["payload"]["archive"],
             "restored bytes differ from independent receipt")
     return reference
+
+def probe_archives(drill, ticket):
+    """Verify both complete test-signed releases from storage in fresh processes."""
+    from hashlib import sha256
+    proofs, receipts = {}, {}
+    for key, selection in drill.custody.items():
+        folder = drill.output / ("probe-" + digest(ticket)[7:19] + "-" + key)
+        receipts[key] = load(selection["receipt"])
+        reference = restore(drill, selection, folder, trust=drill.trust)
+        artifact = reference["artifact"]
+        signed = folder / "release"
+        expected = load(signed / "release.json")["files"]
+        proofs[key] = {name: "sha256:" + sha256((signed / name).read_bytes()).hexdigest()
+                       for name in (*expected, "release.json", "provenance.sigstore.json")}
+        require(proofs[key] == {**expected, "release.json": artifact["releaseDigest"],
+                                "provenance.sigstore.json": artifact["provenanceDigest"]},
+                "custodian read-back differs from signed release")
+    release = ticket["subject"]["release"]
+    require(proofs["current"]["release.json"] == release["releaseDigest"]
+            and proofs["previous"]["release.json"] != release["releaseDigest"],
+            "missing current or predecessor custody")
+    at = now()
+    status = {"ticketDigest": digest(ticket), "observedAt": at, "expiresAt": at + 240,
+              "readbackDigest": drill.evidence(proofs), **receipts}
+    write(drill.output / "retention.json",
+          drill.waves.sign("retention", "rollback-availability", status))

@@ -189,6 +189,19 @@ fn registry_checks(authority: &Authority, prior: &Ticket) -> Result<()> {
         authority.registry(&wrong, policy),
         "generation precondition",
     )?;
+    let mut substitute = registry.clone();
+    substitute
+        .value
+        .histories
+        .values_mut()
+        .next()
+        .and_then(|h| h.active_allocation.as_mut())
+        .ok_or("no predecessor")?
+        .artifact_digest = digest(&"silent predecessor swap")?;
+    refused(
+        authority.check_entry(&substitute, policy),
+        "archived predecessor differs",
+    )?;
     let mut missing = registry;
     missing.value.histories.clear();
     refused(
@@ -252,13 +265,29 @@ async fn authorized() -> Result<()> {
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
 
     refused(
-        Authority::authenticate(reservation.clone(), Some("superseded")).await,
+        Authority::authenticate(reservation.clone(), Some(("superseded", "superseded"))).await,
         "placement differs from preflight",
     )?;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
     let report: fleet::signature::Signed<fleet::placement::Sample> =
         document(&reservation.descriptor.placement, "placement evidence")?;
-    let authorized = Authority::authenticate(reservation, Some(&digest(&report)?)).await?;
+    let sample = digest(&report)?;
+    let retention = digest(&reservation.retention()?)?;
+    refused(
+        Authority::authenticate(reservation.clone(), Some((&sample, "replaced"))).await,
+        "rollback availability differs from preflight",
+    )?;
+    let sidecar = reservation
+        .descriptor
+        .release
+        .join(release::PROVENANCE_BUNDLE);
+    let saved = fs::read(&sidecar)?;
+    fs::write(&sidecar, b"{}")?;
+    let changed = Authority::authenticate(reservation.clone(), None).await;
+    fs::write(&sidecar, saved)?;
+    refused(changed, "release provenance differs from retained evidence")?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    let authorized = Authority::authenticate(reservation, Some((&sample, &retention))).await?;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     assert_eq!(authorized.actor.environment, "qa");
     assert_eq!(authorized.actor.run_attempt, "1");
@@ -272,6 +301,7 @@ async fn authorized() -> Result<()> {
     // An otherwise valid preflight cannot survive a change in protected policy.
     let paths = &authorized.reservation.descriptor;
     for (file, field, error) in [
+        (&paths.retention, "signature", "rollback proof changed"),
         (
             &paths.identity_policy,
             "actor",

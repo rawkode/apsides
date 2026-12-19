@@ -140,18 +140,7 @@ class ProtectedFixture(Fixture):
     def start_command(self, target):
         return {**super().start_command(target), "executor": "github-812-1"}
 
-    def approve_signed(self, predecessor, pins):
-        # Replace the synthetic release used by the local baseline with the
-        # actual test-signed manifest and trusted-root digest for revision two.
-        review = load(self.waves.folder / "0001.json")["proposal"]["review"]["payload"]
-        old = predecessor["subject"]["release"]
-        entry = review["releases"]["qa"]
-        require(entry == old, "unexpected previous allocation")
-        from fixture import allocation
-        suffix = allocation(old["registryUid"], old["sequence"] + 1)
-        entry.update({**pins, "expectedGeneration": old["generation"],
-                      "generation": "g" + suffix, "transition": "t" + suffix,
-                      "sequence": old["sequence"] + 1})
+    def _approve_signed(self, review):
         self.revision += 1
         at = now()
         review.update({"revision": self.revision, "issuedAt": at, "expiresAt": at + 600,
@@ -160,12 +149,42 @@ class ProtectedFixture(Fixture):
         self.waves.submit({"command": "review", "review": signed})
         self.review_digest = digest(review)
         self.approved = review
-        return self.reserve("qa")
+
+    def stage_signed(self, binary):
+        """Seal two actual manifests from the same IR. Keep separate custody pins."""
+        from copy import deepcopy
+        from custody import preserve
+        from fixture import allocation
+        folder = self.output / "original/qa"
+        probe(binary, "seal", str(folder))
+        self.trust = folder / "trust.json"
+        self.custody = {key: preserve(self, "qa", key, release=folder / name, trust=self.trust)
+                        for key, name in (("previous", "alternate"), ("current", "release"))}
+        review = load(self.waves.folder / "0001.json")["proposal"]["review"]["payload"]
+        prior = load(self.custody["previous"]["receipt"])["payload"]["archive"]["artifact"]
+        entry = review["releases"]["qa"]
+        entry.update({k: prior[k] for k in ("releaseDigest", "trustPolicyDigest")})
+        self._approve_signed(review)
+        predecessor = self.activate("qa")["ticket"]
+        require(predecessor["subject"]["release"] == entry, "unexpected previous allocation")
+
+        review = deepcopy(self.approved)
+        entry = review["releases"]["qa"]
+        pins = load(folder / "pins.json")
+        require(pins["releaseDigest"] != prior["releaseDigest"], "predecessor must differ")
+        suffix = allocation(entry["registryUid"], entry["sequence"] + 1)
+        entry.update({**pins, "expectedGeneration": entry["generation"],
+                      "generation": "g" + suffix, "transition": "t" + suffix,
+                      "sequence": entry["sequence"] + 1})
+        self._approve_signed(review)
+        return predecessor, self.reserve("qa")
 
 
 def prepare_descriptor(api, drill, pending):
+    from custody import probe_archives
     folder = drill.output
     write(folder / "ticket.json", pending["ticket"])
+    probe_archives(drill, pending["ticket"])
     files = {k: str(pending[k]) for k in ("platform", "wavePolicy", "waveDatabase",
                                            "fencePolicy", "fenceDatabase")}
     write(folder / "invocation.json", {
@@ -173,7 +192,7 @@ def prepare_descriptor(api, drill, pending):
         "catalog": str(folder / "original/catalog.json"), "snapshots": str(folder / "snapshots"),
         "ticket": str(folder / "ticket.json"), "activationPermit": pending["permitId"],
         "identityPolicy": str(folder / "identity.json"), "clusterCa": str(api.ca),
-        "placement": str(folder / "placement.json"),
+        "placement": str(folder / "placement.json"), "retention": str(folder / "retention.json"),
         # The test replaces these with paths to the per-attempt TLS issuer.
         "idTokenFile": str(folder / "absent-token"), "providerCa": str(folder / "absent-ca"),
     })
@@ -199,10 +218,7 @@ def exercise(binary, aps, api, output):
         return enroll(api, registry, folder)
 
     with ProtectedFixture(aps, output, prepare=prepare) as drill:
-        compiled = output / "original/qa"
-        probe(binary, "seal", str(compiled))
-        predecessor = drill.activate("qa")["ticket"]
-        pending = drill.approve_signed(predecessor, load(compiled / "pins.json"))
+        predecessor, pending = drill.stage_signed(binary)
         invocation = prepare_descriptor(api, drill, pending)
         data = {"descriptor": invocation, "predecessor": predecessor}
         from placement import checks as placement_checks

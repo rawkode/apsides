@@ -58,6 +58,9 @@ def resume(drill, pending, invocation):
     sample = report(ticket, drill.snapshots[cluster])
     write(drill.output / "placement.json",
           attestation(drill.secrets / (cluster + ".der"), "placement", sample))
-    return {"external": ticket["executor"], "logical": point["logicalExecutor"], "action": grant["action"],
+    refuse("stale or mismatched rollback availability")
+    from custody import probe_archives
+    probe_archives(drill, ticket)
+    return {"oldRetention": "denied", "external": ticket["executor"], "logical": point["logicalExecutor"], "action": grant["action"],
             "oldPermit": "denied", "oldTicket": "denied", "oldPlacement": "denied",
             "missingTransition": "held", "drain": "simulated", "checkpoint": "simulated"}

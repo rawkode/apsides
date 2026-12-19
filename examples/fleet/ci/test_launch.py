@@ -79,6 +79,8 @@ class Activation(unittest.TestCase):
         self.audit = {"anchored": True, "replayed": True, "head": "witness-2"}
         self.assessment = {"evidenceDigest": "sha256:" + "c" * 64, "holds": [], "validUntil": 1020,
                            "ticketDigest": launch.ticket_digest(self.ticket)}
+        self.retention = "sha256:" + "a" * 64
+        self.result["retentionDigest"] = self.retention
         self.authorization_end = 1020
         self.result["placement"] = self.assessment.copy()
         self.commands = []
@@ -101,10 +103,11 @@ class Activation(unittest.TestCase):
         if command == "preflight":
             self.assertFalse(self.token.exists())
             self.assertEqual(args[3:], ["--context", str(self.context)])
-            result = {"assessment": self.assessment, "validUntil": self.authorization_end}
+            result = {"assessment": self.assessment, "validUntil": self.authorization_end,
+                      "retentionDigest": self.retention}
         elif command == "deploy":
             self.assertEqual(args[3:], ["--context", str(self.context), "--placement-digest",
-                                        self.assessment["evidenceDigest"]])
+                                        self.assessment["evidenceDigest"], "--retention-digest", self.retention])
             self.assertEqual(self.token.read_bytes(), b"synthetic.id.token")
             self.assertEqual(self.token.stat().st_mode & 0o777, 0o600)
             if self.failure:
@@ -168,6 +171,20 @@ class Activation(unittest.TestCase):
     def test_marker_write_outlasts_production_approval(self):
         self.pending["approval"]["expiresAt"] = 1001
         self.expire_during_marker_write()
+
+    def test_incomplete_retention_cannot_request_oidc(self):
+        self.retention = "unknown"
+        with self.assertRaises(ValueError):
+            launch.deploy(self.env)
+        self.oidc.assert_not_called()
+        self.assertNotIn("deploy", self.commands)
+
+    def test_mismatched_retention_receipt_cannot_advance(self):
+        self.result["retentionDigest"] = "sha256:" + "b" * 64
+        with self.assertRaises(ValueError):
+            launch.deploy(self.env)
+        self.assertFalse(self.token.exists())
+        self.assertNotIn("audit-waves", self.commands)
 
     def test_mismatched_placement_receipt_cannot_advance(self):
         self.result["placement"]["validUntil"] += 1

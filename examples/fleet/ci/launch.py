@@ -16,7 +16,7 @@ STORE = Path("/var/lib/apsides/fleet")
 RUNTIME = Path("/run/apsides/fleet")
 ADMIN_UID = 0
 STAGES = {"qa", "staging", "pre-production", "production", "preview"}
-PATHS = {"platform", "catalog", "snapshots", "placement", "release", "ticket", "wavePolicy",
+PATHS = {"platform", "catalog", "snapshots", "placement", "retention", "release", "ticket", "wavePolicy",
          "waveDatabase", "fencePolicy", "fenceDatabase", "identityPolicy", "providerCa", "clusterCa"}
 
 
@@ -233,16 +233,19 @@ def deploy(env):
     require(assessment["holds"] == [])
     check_lifetime(lifetime)
     require(re.fullmatch("sha256:[0-9a-f]{64}", pin))
+    retention = preflight["retentionDigest"]
+    require(re.fullmatch("sha256:[0-9a-f]{64}", retention))
     private_write(private / "started", b"await independent read-back\n")
     token = Path(paths["idTokenFile"])
     check_lifetime(lifetime)
     private_write(token, oidc(env, audience, lifetime))
     try:
-        result = invoke(cli, private, ["deploy", "--context", str(context), "--placement-digest", pin])
+        result = invoke(cli, private, ["deploy", "--context", str(context), "--placement-digest", pin,
+                                       "--retention-digest", retention])
     finally:
         token.unlink()
     require(result["schemaVersion"] == "apsides.dev/fleet-attempt/v1")
-    require(result["placement"] == assessment)
+    require(result["placement"] == assessment and result["retentionDigest"] == retention)
     require(result["requiresIndependentReceipt"] is True and result["ticket"] == ticket)
     require(result["outcome"]["status"] in {"committed", "already-committed"})
     require(result["outcome"]["releaseDigest"] == ticket["subject"]["release"]["releaseDigest"])

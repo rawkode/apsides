@@ -83,10 +83,11 @@ pub fn command(action: &Action) -> Result<()> {
         Action::Deploy {
             context,
             placement_digest,
-        } => report::emit(
-            &tokio::runtime::Runtime::new()?
-                .block_on(activation::run(context, placement_digest.as_deref()))?,
-        ),
+            retention_digest,
+        } => report::emit(&tokio::runtime::Runtime::new()?.block_on(activation::run(
+            context,
+            placement_digest.as_deref().zip(retention_digest.as_deref()),
+        ))?),
         Action::Inbox(lane) => journal::inbox(lane),
         Action::Waves(lane) => journal::waves(lane),
         Action::Fence(lane) => journal::fence(lane),

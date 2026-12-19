@@ -13,6 +13,7 @@ use fleet::{
     identity::{Actor, Policy as Identity},
     placement::{Assessment, Sample},
     profile::Cluster,
+    retention::Availability,
     signature::Signed,
     waves::{Action, Journal, Policy, Review, Ticket},
 };
@@ -42,6 +43,7 @@ struct Invocation {
     fence_database: PathBuf,
     activation_permit: String,
     placement: PathBuf,
+    retention: PathBuf,
     identity_policy: PathBuf,
     provider_ca: PathBuf,
     id_token_file: PathBuf,
@@ -68,6 +70,7 @@ pub(crate) struct Authority {
     expires_at: u64,
     deadline: Instant,
     placement: Assessment,
+    retention: Box<Signed<Availability>>,
     identity_digest: String,
 }
 
@@ -129,7 +132,12 @@ impl Reservation {
             return Err("deployment authority inputs changed".into());
         }
         platform.validate(now()?)?;
+        waves.check_custody(&platform)?;
         Ok(())
+    }
+
+    fn retention(&self) -> Result<Signed<Availability>> {
+        document(&self.descriptor.retention, "rollback availability")
     }
 
     fn check_identity(&self, expected: &str) -> Result<()> {
@@ -141,7 +149,7 @@ impl Reservation {
         Ok(())
     }
 
-    fn check_authority(&self) -> Result<i64> {
+    fn check_authority(&self, retention: &Signed<Availability>) -> Result<i64> {
         self.check_policies()?;
         let current = Journal::open(&self.descriptor.wave_database, self.wave_policy.clone())?
             .authorize_live(&self.ticket)?;
@@ -149,12 +157,31 @@ impl Reservation {
             return Err("stale delivery reservation".into());
         }
         let fence_until = self.check_permit()?;
+        let bundle = super::bytes(
+            &self.descriptor.release.join(release::PROVENANCE_BUNDLE),
+            release::payload_limit(release::PROVENANCE_BUNDLE).try_into()?,
+        )?;
+        if self.retention()? != *retention {
+            return Err("rollback proof changed during activation".into());
+        }
         let time = now()?;
+        let proof = retention.check(&self.wave_policy, &self.reviewed, &self.ticket, time)?;
+        let bundle_digest = format!("sha256:{:x}", Sha256::digest(bundle));
+        if proof
+            .current
+            .payload
+            .archive
+            .artifact
+            .as_ref()
+            .is_none_or(|a| a.provenance_digest != bundle_digest)
+        {
+            return Err("release provenance differs from retained evidence".into());
+        }
         current.check_at(time)?;
         if time >= fence_until {
             return Err("writer permit expired".into());
         }
-        Ok(current.expires_at.min(fence_until))
+        Ok(current.expires_at.min(fence_until).min(proof.expires_at))
     }
 
     fn selected(&self) -> Result<&Resolved> {
@@ -339,14 +366,18 @@ pub(super) fn preflight(path: &Path) -> Result<()> {
         .ok_or("missing cluster")?;
     let plan = reservation.approved_plan()?;
     let assessment = reservation.assess(&plan, cluster)?;
-    let valid_until = reservation.check_authority()?.min(assessment.valid_until());
+    let retention = reservation.retention()?;
+    let valid_until = reservation
+        .check_authority(&retention)?
+        .min(assessment.valid_until());
     reservation.check_placement(&assessment, valid_until)?;
-    crate::report::emit(&json!({"assessment":assessment, "validUntil":valid_until}))?;
+    crate::report::emit(&json!({"assessment":assessment, "validUntil":valid_until,
+        "retentionDigest": digest(&retention)?}))?;
     Ok(assessment.allow()?)
 }
 
 impl Authority {
-    async fn authenticate(reservation: Reservation, pin: Option<&str>) -> Result<Self> {
+    async fn authenticate(reservation: Reservation, pins: Option<(&str, &str)>) -> Result<Self> {
         let paths = &reservation.descriptor;
         let platform: Platform = document(&paths.platform, "platform")?;
         platform.validate(now()?)?;
@@ -356,10 +387,16 @@ impl Authority {
         let identity_digest = digest(&policy)?;
         let placement = reservation.assess(&plan, &cluster)?;
         placement.allow()?;
-        if pin.is_some_and(|digest| digest != placement.evidence_digest()) {
-            return Err("placement differs from preflight".into());
+        let retention = Box::new(reservation.retention()?);
+        if let Some((sample, proof)) = pins {
+            if sample != placement.evidence_digest() {
+                return Err("placement differs from preflight".into());
+            }
+            if proof != digest(&retention)? {
+                return Err("rollback availability differs from preflight".into());
+            }
         }
-        let authority_end = reservation.check_authority()?;
+        let authority_end = reservation.check_authority(&retention)?;
         reservation.check_placement(&placement, authority_end)?;
         let placement_end = placement.valid_until();
         let placement_deadline = deployment_deadline(
@@ -374,7 +411,7 @@ impl Authority {
             &reservation.ticket.executor,
             || {
                 reservation.check_identity(&identity_digest)?;
-                let until = reservation.check_authority()?;
+                let until = reservation.check_authority(&retention)?;
                 reservation.check_placement(&placement, until)?;
                 if Instant::now() >= placement_deadline {
                     return Err("expired placement deadline".into());
@@ -388,13 +425,14 @@ impl Authority {
             Client::try_from(config.clone()).map_err(|_| "invalid deployment transport")?;
         let deadline = deployment_deadline(
             grant.expires_at,
-            reservation.check_permit()?,
+            reservation.check_authority(&retention)?,
             reservation.reviewed.expires_at,
         )?;
         let result = Self {
             reservation,
             deadline: deadline.min(placement_deadline),
             placement,
+            retention,
             identity_digest,
             cluster,
             config,
@@ -457,7 +495,17 @@ impl Authority {
     ) -> Result<()> {
         let approved = &self.reservation.ticket.subject.release;
         let source = &verified.manifest().source;
+        let stored = self
+            .retention
+            .payload
+            .current
+            .payload
+            .archive
+            .artifact
+            .as_ref()
+            .ok_or("missing rollback artifact")?;
         if verified.release_digest() != approved.release_digest
+            || verified.provenance_digest() != stored.provenance_digest
             || verified.trust_policy_digest() != approved.trust_policy_digest
             || source.repository != format!("https://github.com/{}", self.actor.repository)
             || source.commit != self.actor.sha
@@ -486,11 +534,13 @@ impl Authority {
         {
             return Err("registry identity, domain or policy changed".into());
         }
-        let active = state
+        let installed = state
             .histories
             .get(&binding.domain)
-            .and_then(|h| h.active_allocation.as_ref())
-            .map(|a| &a.generation_id);
+            .and_then(|h| h.active_allocation.as_ref());
+        let active = installed.map(|a| &a.generation_id);
+        let retention = &self.retention.payload;
+        let ticket = &self.reservation.ticket;
         if let Some(transition) = state.transitions.get(&release.transition) {
             let allocation = transition.allocation();
             if transition.domain_id() != binding.domain
@@ -511,10 +561,19 @@ impl Authority {
             {
                 return Err("cannot resume a different pending or superseded generation".into());
             }
+            // Once committed, the active generation is the candidate. The
+            // original predecessor is still bound by the transition record.
+            retention.check_baseline(
+                ticket,
+                transition.inputs.previous.as_ref().map(|p| &p.allocation),
+            )?;
         } else if state.next_sequence != release.sequence
             || active != release.expected_generation.as_ref()
         {
             return Err("generation precondition changed since review".into());
+        }
+        if active == release.expected_generation.as_ref() {
+            retention.check_baseline(ticket, installed)?;
         }
         Ok(())
     }
@@ -586,7 +645,7 @@ impl Authority {
         self.reservation.check_identity(&self.identity_digest)?;
         let until = self
             .reservation
-            .check_authority()?
+            .check_authority(&self.retention)?
             .min(verified.valid_until()?)
             .min(i64::try_from(self.expires_at)?)
             .min(self.placement.valid_until());
@@ -636,10 +695,10 @@ fn deploy_arguments(ticket: &Ticket, release: PathBuf) -> Deploy {
     }
 }
 
-pub(super) async fn run(path: &Path, pin: Option<&str>) -> Result<Value> {
+pub(super) async fn run(path: &Path, pins: Option<(&str, &str)>) -> Result<Value> {
     platform::install_rustls_ring_provider()?;
     let reservation = Reservation::load(document(path, "trusted activation descriptor")?)?;
-    let authority = Authority::authenticate(reservation, pin).await?;
+    let authority = Authority::authenticate(reservation, pins).await?;
     let ticket = &authority.reservation.ticket;
     let args = deploy_arguments(ticket, authority.reservation.descriptor.release.clone());
     let outcome = timeout_at(
@@ -650,7 +709,7 @@ pub(super) async fn run(path: &Path, pin: Option<&str>) -> Result<Value> {
     .map_err(|_| "activation expired. Preserve the pending ticket until independent read-back")??;
     Ok(
         json!({"schemaVersion":"apsides.dev/fleet-attempt/v1","ticket":ticket,
-        "actor":authority.actor,"placement":authority.placement,"outcome":outcome,"requiresIndependentReceipt":true}),
+        "actor":authority.actor,"placement":authority.placement,"retentionDigest":digest(&authority.retention)?,"outcome":outcome,"requiresIndependentReceipt":true}),
     )
 }
 

@@ -9,8 +9,7 @@ from tempfile import TemporaryDirectory
 from components import ROOT, require, scheduled_api, until
 
 sys.path.insert(0, str(ROOT / "examples/fleet/drill"))
-from activation import (CLUSTER, TARGET, ProtectedFixture, enroll, executable, prepare_descriptor,
-                        probe)
+from activation import CLUSTER, TARGET, ProtectedFixture, enroll, executable, prepare_descriptor
 from journal import attestation, digest, load, now, write
 from placement import headroom, report
 
@@ -227,9 +226,7 @@ def rollout(api, deployed, node_ids, approved):
 
 def exercise(api, drill, binary):
     folder = drill.output / "original/qa"
-    probe(binary, "seal", str(folder))
-    predecessor = drill.activate("qa")["ticket"]
-    pending = drill.approve_signed(predecessor, load(folder / "pins.json"))
+    _, pending = drill.stage_signed(binary)
     invocation = prepare_descriptor(api, drill, pending)
     pin = pending["ticket"]["subject"]["release"]["irDigest"]
     plan = load(folder / "artifact/ir.json")
