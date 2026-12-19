@@ -8,6 +8,22 @@ ticket system or production credential is required.
 
 ## Run from the repository root
 
+For the full comparison run `cuenv task fleetTest`. It writes an unsigned report under
+`work/fleet-evidence/contracts-*/https.json`. The [Rust driver](../../../crates/cli/tests/reactive_api.rs)
+compiles the program once, checks the IR file digest and verifies each handler bundle. For
+each worker decision, it feeds the same synthetic input to the production V8 engine with
+the declared watchdog and memory limits. It compares the output before the adapter can act.
+For both malformed checkout inputs the engine must report the expected validation error
+and write nothing. The report's `engine.compared` includes those two rejections.
+The [acceptance check](../../../scripts/fleet_replay.py) verifies case names and order,
+command hashes, refusals, observed results and coverage of all 12 handlers. The pipe is
+private to the test owner. Workers never get the pipe, the HTTPS client or its credentials.
+
+### Standalone Deno replay
+
+To inspect the services separately, run the following commands without the Rust comparison.
+This mode omits the `engine` field.
+
 Use a trusted checkout and the [local compiler prerequisites](../../../README.md#local-compiler).
 The recorded run used Deno 2.9.5, OpenSSL 3 and jq. The runner needs permission to bind random
 ports on `127.0.0.1`. The driver reads one private build directory and the worker entry point.
