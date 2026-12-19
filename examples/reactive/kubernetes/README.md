@@ -34,7 +34,7 @@ used by the runtime. Handlers receive only the trigger and observed ConfigMap
 data. They have a single output grant and no network resolver. Their buffered
 result is returned only on success.
 
-The [API driver](lab.py) runs in a separate process with an empty temporary home.
+The [API driver](reactive_lab.py) runs in a separate process with an empty temporary home.
 It selects only the HTTPRoute CRD from the pinned Envoy Gateway 1.8.1 manifest,
 which contains Gateway API 1.5.1. It installs neither Envoy nor an ingress
 controller. The test owner creates the initial objects before granting

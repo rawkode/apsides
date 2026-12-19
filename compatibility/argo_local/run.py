@@ -33,20 +33,29 @@ def private(args):
     os.umask(0o077)
     root = Path.cwd()
     unpack(args.images, root / "bin")
-    with lab(args.cache, live=True) as renderer, repository(root) as (url, commit), control_plane(USERS) as api:
+    users = USERS
+    if args.plan:
+        from argo_local.advisor import Capacity, REACTORS
+        users = (*USERS, *REACTORS)
+    with lab(args.cache, live=True) as renderer, repository(root) as (url, commit), control_plane(users) as api:
         config = install(api, renderer.root / "argocd.yaml", url)
         with processes(root, config) as check:
-            return exercise(api, renderer, url, commit, check)
+            advisor = Capacity(api, args.plan) if args.plan else None
+            return exercise(api, renderer, url, commit, check, advisor)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--images", type=Path, required=True)
+    parser.add_argument("--plan", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--inside", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not args.inside:
-        sys.exit(launch(["--cache", str(args.cache.resolve()), "--images", str(args.images.resolve())]))
+        options = ["--cache", str(args.cache.resolve()), "--images", str(args.images.resolve())]
+        if args.plan:
+            options.extend(["--plan", str(args.plan.resolve())])
+        sys.exit(launch(options))
     try:
         result = private(args)
     except Exception as exc:
@@ -57,4 +66,6 @@ if __name__ == "__main__":
         sys.exit(1)
     finally:
         reap()
-    print(json.dumps(result, separators=(",", ":")))
+    if args.plan:
+        result = {"op": "done", "report": result}
+    print(json.dumps(result, separators=(",", ":")), flush=True)

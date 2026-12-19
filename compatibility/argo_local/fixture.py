@@ -20,7 +20,7 @@ APPLICATIONS = CONTROL + "/applications"
 DEPLOY = f"/apis/apps/v1/namespaces/{NS}/deployments/{NS}"
 SERVICE = f"/api/v1/namespaces/{NS}/services/{NS}"
 MARKER = f"/api/v1/namespaces/{NS}/configmaps/retired-marker"
-USERS = ("application-controller", "sync", "monitor", "drift")
+USERS = ("application-controller", "sync", "guestbook-health", "drift")
 
 
 @contextmanager
@@ -39,7 +39,9 @@ def repository(root):
         repo = str(folder / ".git")
         environment = env
 
-    def commit(files):
+    def commit(files, *, parent=None, guard=None):
+        if parent is not None:
+            require(git("rev-parse", "HEAD") == parent, "wrong review base")
         for path in folder.glob("helm-guestbook/**/*"):
             if path.is_file() and path.relative_to(folder).as_posix() not in files:
                 path.unlink()
@@ -49,8 +51,13 @@ def repository(root):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         git("add", "--all")
+        if guard:
+            guard()
         git("-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "commit", "-m", "review")
-        return git("rev-parse", "HEAD")
+        sha = git("rev-parse", "HEAD")
+        if parent is not None:
+            require(git("rev-parse", sha + "^") == parent, "wrong review parent")
+        return sha
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         worker = Thread(target=server.serve_forever, daemon=True)
@@ -95,9 +102,9 @@ def install(api, manifest, url):
                             {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": verbs}])
     grant(api, NS, "drift", [{"apiGroups": ["apps"], "resources": ["deployments"],
                               "verbs": ["patch"], "resourceNames": [NS]}])
-    grant(api, NS, "monitor", [{"apiGroups": ["apps"], "resources": ["deployments/status"],
+    grant(api, NS, "guestbook-health", [{"apiGroups": ["apps"], "resources": ["deployments/status"],
                                 "verbs": ["update"], "resourceNames": [NS]}])
-    for path, user in ((DEPLOY, USERS[0]), (DEPLOY, "monitor"), (SERVICE, "drift"), (APPLICATIONS + "/" + APP, "sync")):
+    for path, user in ((DEPLOY, USERS[0]), (DEPLOY, "guestbook-health"), (SERVICE, "drift"), (APPLICATIONS + "/" + APP, "sync")):
         api.request(path, "PATCH", {}, user=user, content_type="application/merge-patch+json", expect=(403,))
     api.request("/api/v1/namespaces/argocd/secrets", user="sync", expect=(403,))
     control = "/api/v1/namespaces/argocd"

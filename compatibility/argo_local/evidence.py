@@ -45,7 +45,7 @@ def monitor(api, obj):
     count = obj["spec"]["replicas"]
     obj["status"] = {"observedGeneration": obj["metadata"]["generation"], "replicas": count,
                      "availableReplicas": count, "updatedReplicas": count, "readyReplicas": count}
-    api.request(DEPLOY + "/status", "PUT", obj, user="monitor", expect=(200, 409))
+    api.request(DEPLOY + "/status", "PUT", obj, user="guestbook-health", expect=(200, 409))
 
 
 def conditional(obj, changes):
@@ -150,7 +150,7 @@ class Drill:
                 "failed source changed live state")
 
 
-def exercise(api, renderer, url, commit, check):
+def exercise(api, renderer, url, commit, check, advisor=None):
     version = api.request("/version")["gitVersion"]
     require(version == "v" + KUBE, "wrong API version")
     drill = Drill(api, renderer, url, check)
@@ -159,11 +159,15 @@ def exercise(api, renderer, url, commit, check):
     drill.target(first)
     before = drill.converge(initial, marker=True)
     del files["helm-guestbook/fixture-values.json"]
-    failed = commit(files)
+    failed = commit(files, parent=first)
     drill.missing_value(failed)
 
-    files, _, updated = prepare(renderer, "argo", "stg-us", 3, False)
-    second = commit(files)
+    replicas = advisor.propose(before) if advisor else 3
+    files, values, updated = prepare(renderer, "argo", "stg-eu", replicas, False)
+    guard = advisor.guard if advisor else None
+    second = commit(files, parent=failed, guard=guard)
+    if advisor:
+        advisor.guard()
     drill.target(second)
     changed = drill.converge(updated, marker=False)
     # Argo records operation start times at second precision. Demand a new operation.
@@ -177,7 +181,10 @@ def exercise(api, renderer, url, commit, check):
     generations = [obj["metadata"]["generation"] for obj in sequence]
     require(generations == [1, 2, 3, 4], "unexpected Deployment writes")
     check()
-    return {"passed": True, "argo": "v3.3.8", "kubernetes": version,
+    report = {"passed": True, "argo": "v3.3.8", "kubernetes": version,
             "commits": [first, failed, second], "missingValues": "ComparisonError", "markerPruned": True,
             "generations": generations, "replicas": [obj["spec"]["replicas"] for obj in sequence],
             "stableUIDs": True, "selfHealed": True, "readiness": "simulated"}
+    if advisor:
+        report.update(advisor.evidence(values, failed, second))
+    return report

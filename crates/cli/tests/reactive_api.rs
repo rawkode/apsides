@@ -216,13 +216,27 @@ fn lab(mode: &str) -> Result<Value> {
     assert!(!plan.ir.test_only);
     assert_eq!(plan.ir.handlers.len(), 12);
     let cache = Path::new(&std::env::var("APSIDES_COMPAT_CACHE")?).canonicalize()?;
-    let mut owner = Command::new("python3")
-        .arg("-I")
-        .arg(example.join("kubernetes/lab.py"))
-        .arg(output.join("ir.json"))
-        .arg(cache.join("envoy.yaml"))
-        .arg(env!("CARGO_BIN_EXE_aps"))
-        .arg(mode)
+    let mut command = Command::new("python3");
+    command.arg("-IB");
+    if mode == "argo" {
+        let images = Path::new(&std::env::var("APSIDES_ARGO_CACHE")?).canonicalize()?;
+        command
+            .arg(example.join("../../compatibility/argo_local/run.py"))
+            .arg("--images")
+            .arg(images)
+            .arg("--cache")
+            .arg(cache)
+            .arg("--plan")
+            .arg(output.join("ir.json"));
+    } else {
+        command
+            .arg(example.join("kubernetes/reactive_lab.py"))
+            .arg(output.join("ir.json"))
+            .arg(cache.join("envoy.yaml"))
+            .arg(env!("CARGO_BIN_EXE_aps"))
+            .arg(mode);
+    }
+    let mut owner = command
         .env_clear()
         .env("PATH", std::env::var("PATH")?)
         .env("HOME", temp.path())
@@ -257,6 +271,20 @@ fn locked_bundles_reach_the_kubernetes_api() -> Result {
     for field in ["staleApproval", "conflict", "replay"] {
         assert_eq!(promotion[field], "held");
     }
+    save(&report)
+}
+
+#[test]
+#[ignore = "requires unprivileged network namespaces, API tools and the Argo and Redis caches"]
+fn capacity_reaches_argo_cd() -> Result {
+    let report = lab("argo")?;
+    assert_eq!(report["fixtures"], 12);
+    assert_eq!(report["invocations"], 26);
+    assert_eq!(report["decision"]["replicas"], 3);
+    assert_eq!(report["decision"]["hpa"], "held");
+    assert_eq!(report["decision"]["stale"], "held");
+    assert_eq!(report["replicas"], json!([2, 3, 1, 3]));
+    assert_eq!(report["readiness"], "simulated");
     save(&report)
 }
 
