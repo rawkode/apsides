@@ -112,6 +112,16 @@ def api(work):
     run(PY, "-B", "-m", "unittest", "discover", "-s", "examples/fleet/scheduling", "-v")
     check_scheduling(run(PY, "-B", "examples/fleet/scheduling/run.py", report=work / "scheduling.json"))
     run(PY, "examples/fleet/lab/admission.py")
+    cohort = run(PY, "-B", "examples/fleet/lab/cohort.py", report=work / "preview-cohort.json")
+    if (cohort["epoch"] != 2 or cohort["targets"] != {
+            "pr-142": {"generation": 2, "hostname": "shop-pr-142-28ec703a0936.next.preview.example.com"},
+            "pr-143": {"generation": 2, "hostname": "shop-pr-143-43ec92eb0a0c.next.preview.example.com"}}
+            or cohort["pendingActivation"] != "abandoned"
+            or cohort["lateEnrollment"] != "fenced then enrolled without writer"
+            or cohort["staleProjection"] != "held" or cohort["drain"] != "simulated"
+            or cohort["readiness"] != "unmeasured" or cohort["audit"]["replayed"] is not True
+            or cohort["audit"]["anchored"] is not True):
+        raise RuntimeError("missing shared preview cutover evidence")
     check_signals(reactive_test(work / "signals.json", "fleet_handler_crosses_admission"))
     inputs = {**os.environ, "APSIDES_COMPAT_CACHE": str(CACHE)}
     for name, check in (("handoff", check_handoff), ("routing", check_edge)):

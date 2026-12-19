@@ -58,3 +58,24 @@ The drill temporarily grants each identity permission to list Secrets in `kube-s
 The protected activation path validates the independent review, wave reservation and activation permit, then exchanges the scoped identity and checks the live source and projection. The test invokes the release verifier and registry checks on the resulting authority. It covers a mismatched run attempt, wrong ticket, changed source revision, bad permit, payload tampering, a differently signed release with the same IR, a changed trust policy, registry replacement, incorrect allocation, missing predecessor, telemetry drift and profile freeze.
 
 The compiled QA plan is real. The local test signs two releases under a temporary Sigstore trust root. An empty base layer, a non-runnable architecture header and the release crate's test compiler closure exercise image and provenance verification. The previous registry allocation is simulated and hydrated through the platform model. No registry push, workload deployment, production issuer or external token exchange occurs. The test runs only against loopback and discards the temporary keys and cluster on exit.
+
+## Shared preview profile
+
+`cuenv task fleetApiTest` runs [the cohort exercise](../lab/cohort.py) on
+one disposable Kubernetes API. PRs 142 and 143 hold separate writer identities
+and apply their compiled resources concurrently. A second activation for 143
+is interrupted after the predecessor is quiescent. A signed PR 144 enrollment
+races with a freeze. The stale command and its retry must both fail.
+
+The API must reject publication while either member is undrained. After
+independent abandonment and drain, read back the new zone and witness the
+epoch. Only then admit PR 144 to membership. It has no approved release and
+cannot write. Reapprove and resume 142 while 143 still has an unexpired
+projection signed for the old epoch. Check that the 143 Deployment has not
+changed before refreshing its projection. Finally require both new hostnames,
+the original Deployment UIDs, one new generation apiece, no old writer access
+and a successful audit. `preview-cohort.json` records the results.
+
+The lab supplies synthetic drain and registry evidence. It measures API
+admission, resource identity, configuration and recovery. It does not create
+real pull requests, run preview images, test public DNS or certify readiness.

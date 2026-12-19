@@ -25,23 +25,29 @@ ROLE = "rbac.authorization.k8s.io"
 DENIED = "Apsides profile admission held this operation"
 
 
-def prepare(server, registry, output):
-    sample = json.loads((output / "snapshots/qa-01.json").read_bytes())["payload"]
+def prepare(server, registry, output, *, cluster="qa-01", targets=("qa",)):
+    sample = json.loads((output / "snapshots" / (cluster + ".json")).read_bytes())["payload"]
     server.apply(HERE / "platform" / "profiles.yaml")
     _, source = create(server, CONTROL, {"profile.json": json.dumps(sample["profile"]),
                                         "observations.json": json.dumps(sample["observation"])})
-    namespace, projection = create(server, APP, None)
     role_label(server, CONTROL, "source")
-    role_label(server, APP, "projection")
+    names = []
+    for name in targets:
+        entry = registry["targets"][name]
+        if entry["clusterBinding"] != cluster:
+            raise AssertionError("unrelated cluster")
+        names.append(entry["namespace"])
+        namespace, projection = create(server, entry["namespace"], None)
+        role_label(server, entry["namespace"], "projection")
+        entry.update(namespaceUid=namespace, projectionUid=projection)
     wait_admission(server)
     access = server.folder / "reader.json"
-    write(access, resources([APP]))
+    write(access, resources(names))
     server.apply(access)
-    registry["clusters"]["qa-01"].update(endpoint=server.endpoint, sourceUid=source,
+    registry["clusters"][cluster].update(endpoint=server.endpoint, sourceUid=source,
         caSha256="sha256:" + sha256(server.ca.read_bytes()).hexdigest(),
         kubeSystemUid=server.request(NS + "kube-system")["metadata"]["uid"])
-    registry["targets"]["qa"].update(namespaceUid=namespace, projectionUid=projection)
-    return {"qa-01": server.request(cm_url(CONTROL))["metadata"]["resourceVersion"]}
+    return {cluster: server.request(cm_url(CONTROL))["metadata"]["resourceVersion"]}
 
 
 def account(server, name, namespace, rules, home=CONTROL):
