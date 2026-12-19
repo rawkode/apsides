@@ -74,9 +74,10 @@ def normalized(obj):
 class Staging(Fixture):
     """The API and traffic are real. The release registry and QA remain fixtures."""
 
-    def __init__(self, aps, output, servers):
+    def __init__(self, aps, output, servers, *, account=account_for):
         super().__init__(aps, output, self.enroll)
         self.servers = servers
+        self.account = account
         self.users = {}
         self.previous = None
         self.applied = {}
@@ -90,7 +91,7 @@ class Staging(Fixture):
         versions = {}
         for target, api in self.servers.items():
             enroll(api, registry, output, target)
-            self.users[target] = account_for(api)
+            self.users[target] = self.account(api)
         write(self.platform, registry)
         for target, api in self.servers.items():
             capture = cli(self.aps, api, output, target, "capture", "reader",

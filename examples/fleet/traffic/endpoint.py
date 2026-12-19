@@ -16,6 +16,11 @@ import time
 
 PODINFO = "ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0"
 NGINX = "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83"
+# Only the flags in the reviewed, isolated Flux staging overlay may override
+# the diagnostic image's default command. Never run arbitrary manifest argv.
+PODINFO_CHART_COMMAND = ("./podinfo", "--port=8080", "--prefix=/", "--cert-path=/data/cert",
+                         "--port-metrics=9797", "--grpc-port=9999", "--grpc-service-name=podinfo",
+                         "--level=info", "--random-delay=false", "--random-error=false")
 ADDRESS = "127.0.0.1"
 LABEL = "dev.apsides.traffic"
 LIMIT = 8192
@@ -104,10 +109,11 @@ class StaleConfiguration(ValueError):
 
 
 @contextmanager
-def local_container(image, values):
+def local_container(image, values, *, argv=()):
     require(image in (PODINFO, NGINX), "unapproved application")
     require(set(values) <= ({"PODINFO_PORT", "PUBLIC_URL", "PODINFO_UI_MESSAGE"} if image == PODINFO else set()),
             "unexpected application setting")
+    require(argv == () or (image == PODINFO and argv == PODINFO_CHART_COMMAND), "unreviewed command")
     options = ("--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777") if image == NGINX else ()
     key = secrets.token_hex(16)
     name = "aps-traffic-" + key
@@ -116,7 +122,7 @@ def local_container(image, values):
         uid = docker("create", "--pull=never", "--name", name, "--label", LABEL + "=" + key,
                      "--user", "101:101", "--read-only", "--cap-drop=ALL",
                      "--security-opt=no-new-privileges", "--publish", ADDRESS + "::8080",
-                     *options, *(arg for k, v in values.items() for arg in ("-e", k + "=" + v)), image)
+                     *options, *(arg for k, v in values.items() for arg in ("-e", k + "=" + v)), image, *argv)
         created = True
         require(re.fullmatch("[a-f0-9]{64}", uid), "invalid local container ID")
         docker("start", uid)
@@ -133,8 +139,8 @@ def local_container(image, values):
 
 
 @contextmanager
-def instance(values, identity):
-    with local_container(PODINFO, values) as (uid, port):
+def instance(values, identity, *, argv=()):
+    with local_container(PODINFO, values, argv=argv) as (uid, port):
         until = time.monotonic() + 20
         while True:
             try:

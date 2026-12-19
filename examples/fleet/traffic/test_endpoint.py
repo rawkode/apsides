@@ -87,6 +87,11 @@ class EndpointTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 with endpoint.local_container(image, values):
                     self.fail("unapproved container started")
+        for image, argv in ((endpoint.NGINX, endpoint.PODINFO_CHART_COMMAND),
+                            (endpoint.PODINFO, ("./podinfo", "--port=8080", "--other"))):
+            with self.assertRaises(ValueError):
+                with endpoint.local_container(image, {}, argv=argv):
+                    self.fail("unreviewed command started")
         docker.assert_not_called()
 
     @patch("endpoint.docker")

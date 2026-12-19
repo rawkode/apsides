@@ -103,10 +103,19 @@ def ready(obj, condition="Ready"):
                         for c in rows))
 
 
+class _ValuesDumper(yaml.SafeDumper):
+    def represent_str(self, value):
+        # The pinned controller's YAML encoder emits "" for the empty UI colour.
+        return self.represent_scalar("tag:yaml.org,2002:str", value, style='"' if value == "" else None)
+
+
+_ValuesDumper.add_representer(str, _ValuesDumper.represent_str)
+
+
 def flux_config_digest(values):
     # chartutil v1.22.1 DigestValues uses sorted YAML. Only claim parity for
     # the reviewed Podinfo value shapes, with live v1.5.3 as the oracle.
-    encoded = yaml.safe_dump(values, sort_keys=True, width=4096).encode()
+    encoded = yaml.dump(values, Dumper=_ValuesDumper, sort_keys=True, width=4096).encode()
     return "sha256:" + sha256(encoded).hexdigest()
 
 
