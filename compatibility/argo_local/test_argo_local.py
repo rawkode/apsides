@@ -1,0 +1,77 @@
+"""Offline negative controls. No cluster, network access or credentials required."""
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from argo_local.evidence import tracked, verified
+from argo_local.fixture import APP, NS
+from argo_local.images import checked
+from argo_local.sandbox import verify_private
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        sha = "1" * 40
+        self.spec = {"source": {"targetRevision": sha, "path": NS}, "destination": {"namespace": NS}}
+        self.app = {"spec": deepcopy(self.spec), "status": {
+            "sourceType": "Helm", "health": {"status": "Healthy"},
+            "sync": {"revision": sha, "status": "Synced", "comparedTo": deepcopy(self.spec)},
+            "operationState": {"phase": "Succeeded", "operation": {"initiatedBy": {"automated": True}},
+                               "syncResult": {"revision": sha}, "startedAt": "new", "finishedAt": "done"},
+            "resources": [{"name": NS, "namespace": NS, "kind": kind, "status": "Synced"}
+                          for kind in ("Deployment", "Service")]}}
+        self.assertTrue(verified(self.app, self.spec, False, "old"))
+
+    def test_earlier_operation_is_insufficient_for_healing(self):
+        self.assertFalse(verified(self.app, self.spec, False, "new"))
+        self.app["status"]["operationState"]["syncResult"]["revision"] = "2" * 40
+        self.assertFalse(verified(self.app, self.spec, False, "old"))
+
+    def test_manual_or_in_progress_cannot_prove_auto_sync(self):
+        manual = deepcopy(self.app)
+        manual["status"]["operationState"]["operation"]["initiatedBy"] = {"username": "fixture"}
+        self.assertFalse(verified(manual, self.spec, False, "old"))
+        self.app["operation"] = {"sync": {}}
+        self.assertFalse(verified(self.app, self.spec, False, "old"))
+
+    def test_compared_source_is_bound_to_the_requested_chart(self):
+        self.app["status"]["sync"]["comparedTo"]["source"]["path"] = "other"
+        self.assertFalse(verified(self.app, self.spec, False, "old"))
+
+    def test_inventory_and_tracking_must_match(self):
+        self.assertFalse(verified(self.app, self.spec, True, "old"))
+        self.app["status"]["resources"][0]["namespace"] = "another"
+        self.assertFalse(verified(self.app, self.spec, False, "old"))
+        obj = {"kind": "Service", "apiVersion": "v1", "metadata": {"name": NS, "namespace": NS,
+               "annotations": {"argocd.argoproj.io/tracking-id": f"{APP}:/Service:{NS}/{NS}"},
+               "managedFields": [{"manager": "argocd-controller"}]}}
+        self.assertTrue(tracked(obj))
+        obj["metadata"]["managedFields"][0]["manager"] = "other"
+        self.assertFalse(tracked(obj))
+
+
+class IsolationTests(unittest.TestCase):
+    def test_shared_network_and_extra_interface_are_each_refused(self):
+        status = "NoNewPrivs: 1\n" + "".join(f"Cap{field}: 0\n" for field in ("Inh", "Prm", "Eff", "Bnd", "Amb"))
+        with (patch("argo_local.sandbox.os.getuid", return_value=1000),
+              patch("argo_local.sandbox.Path.read_text", return_value=status),
+              patch("argo_local.sandbox.socket.if_nameindex") as interfaces):
+            interfaces.return_value = [(1, "lo")]
+            with self.assertRaisesRegex(RuntimeError, "isolation"):
+                verify_private(Path("/proc/self/ns/net").stat().st_ino)
+            interfaces.return_value.append((2, "eth0"))
+            with self.assertRaisesRegex(RuntimeError, "isolation"):
+                verify_private(0)
+
+    def test_cache_tampering_stops_before_extraction(self):
+        digest = sha256(b"example").hexdigest()
+        with self.assertRaises(ValueError):
+            checked(b"changed", digest, 7)
+
+
+if __name__ == "__main__":
+    unittest.main()
