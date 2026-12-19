@@ -16,7 +16,9 @@ The signing job takes no checkout and executes no candidate files. It checks mai
 
 ## Approve one run
 
-A release custodian supplies a dedicated Ed25519 **public** key in DER SubjectPublicKeyInfo format. Pin its one-line base64 representation (`openssl base64 -A -in approver.der`) in the protected configuration variable `APSIDES_CLI_APPROVER` ahead of time. Distribute the same public key independently to consumers. Keep the private key outside Actions and off the build runners. Restrict key rotation and workflow changes to trusted maintainers. Anyone who can replace the workflow or the trusted key controls this check.
+**Signing is disabled until a reviewed workflow change pins the public key.** A release custodian supplies a dedicated Ed25519 public key in DER SubjectPublicKeyInfo format. Maintainers check its SHA-256 fingerprint (`openssl dgst -sha256 approver.der`) with the custodian over an independent channel. Pin its one-line base64 representation (`openssl base64 -A -in approver.der`) in the `trusted_approver_der` literal of the isolated signing step. Rotation requires the same review. Clearing the pin disables signing. Give consumers the public key independently, along with its approved commit range.
+
+Keep the private key outside Actions and off the build runners. The operator delivering an approval through the environment cannot change the trust root there. Protect workflow changes independently from environment administration. A maintainer who can unilaterally replace the workflow could also change its approval logic.
 
 While the signing job waits for approval, obtain `RUN`, `ATTEMPT` and the full `COMMIT` from the protected run. From a trusted checkout use a fresh directory and download the exact artifacts. Compare the manifest and receipt SHA-256 values to the acceptance job summary and the two matching build outputs. Review the eight reports and confirm the intended changes. Never execute the candidate on the signing workstation.
 

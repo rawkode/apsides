@@ -193,12 +193,21 @@ class ReleaseTests(unittest.TestCase):
         private, public = self.keys("trusted")
         wrong_private, wrong_public = self.keys("other")
         token = approval.approve(subject, private)
+        # Simulate reviewed key enrollment in memory. Environment variables
+        # alone must never change the signing job's trust root.
+        def provision(der):
+            enrolled, replaced = re.subn(r'^trusted_approver_der = "[A-Za-z0-9+/=]*"$',
+                                         f'trusted_approver_der = "{der}"', script, flags=re.MULTILINE)
+            self.assertEqual(replaced, 1)
+            return enrolled
+
+        enrolled = provision(base64.b64encode(public.read_bytes()).decode())
         proof = self.dist / "approval.json"
 
-        def check(**changes):
+        def check(program=enrolled, **changes):
             env = {**ENV, "STAGE": self.expected, "RECEIPT": gate.sha(receipt),
-                   "APPROVER": base64.b64encode(public.read_bytes()).decode(), "APPROVAL": token, **changes}
-            status = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True,
+                   "APPROVAL": token, **changes}
+            status = subprocess.run([sys.executable, "-I", "-c", program], capture_output=True,
                                     cwd=self.dist, env=env, timeout=10).returncode
             self.assertEqual(proof.exists(), status == 0)
             return status
@@ -215,11 +224,15 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not current"):
             approval.verify(self.dist, subject, public)
         proof.unlink()
-        for field in ("APPROVAL", "APPROVER"):
-            for invalid in ("", "invalid", "x" * 300):
-                with self.subTest(field=field, length=len(invalid)):
-                    self.assertNotEqual(check(**{field: invalid}), 0)
-        self.assertNotEqual(check(APPROVAL=approval.approve(subject, wrong_private)), 0)
+        for invalid in ("", "invalid", "x" * 300):
+            self.assertNotEqual(check(APPROVAL=invalid), 0)
+            self.assertNotEqual(check(provision(invalid)), 0)
+        alternate = approval.approve(subject, wrong_private)
+        substituted = base64.b64encode(wrong_public.read_bytes()).decode()
+        self.assertNotEqual(check(APPROVAL=alternate), 0)
+        self.assertNotEqual(check(APPROVAL=alternate, APPROVER=substituted,
+                                  APSIDES_CLI_APPROVER=substituted), 0)
+        self.assertNotEqual(check(provision(""), APPROVAL=alternate, APPROVER=substituted), 0)
         now = int(time.time())
         for issued in (now - 900, now + 60):
             with patch.object(approval.time, "time", return_value=issued):
@@ -256,7 +269,8 @@ class ReleaseTests(unittest.TestCase):
                       "github.ref == 'refs/heads/main'", "github.workflow_sha == github.sha",
                       "--deny-self-hosted-runners", "--source-digest", "--signer-digest"):
             self.assertIn(check, sign)
-        for item in ("vars.APSIDES_CLI_APPROVER", "vars.APSIDES_CLI_APPROVAL", "dist/approval.json",
+        self.assertNotIn("vars.APSIDES_CLI_APPROVER", sign)
+        for item in ("vars.APSIDES_CLI_APPROVAL", "dist/approval.json",
                      "acceptance.json approval.json; do"):
             self.assertIn(item, sign)
         self.assertLess(sign.index('open("xb")'), sign.index("uses: actions/attest@"))

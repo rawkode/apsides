@@ -140,7 +140,6 @@ jobs:
         env:
           STAGE: ${{ needs.stage.outputs.stage }}
           RECEIPT: ${{ needs.acceptance.outputs.receipt }}
-          APPROVER: ${{ vars.APSIDES_CLI_APPROVER }}
           APPROVAL: ${{ vars.APSIDES_CLI_APPROVAL }}
           GH_TOKEN: ${{ github.token }}
         working-directory: dist
@@ -193,7 +192,10 @@ jobs:
           payload = {key: stage[key] for key in ("run", "attempt", "workflow", "commit")}
           payload.update(schemaVersion="apsides.dev/cli-approval/v1", issuedAt=issued, expiresAt=issued+900,
                          stage=env["STAGE"], receipt=env["RECEIPT"])
-          key = base64.b64decode(env["APPROVER"], validate=True)
+          # Provision this public key only through a reviewed workflow change.
+          # The empty pin disables attestation even for an approved environment.
+          trusted_approver_der = ""
+          key = base64.b64decode(trusted_approver_der, validate=True)
           signature = base64.b64decode(match[2], validate=True)
           require(len(key) == 44 and key.startswith(bytes.fromhex("302a300506032b6570032100")))
           require(len(signature) == 64 and base64.b64encode(signature).decode() == match[2])
