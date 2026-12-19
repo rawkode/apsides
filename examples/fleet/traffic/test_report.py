@@ -84,6 +84,8 @@ class ReportTest(unittest.TestCase):
         after = {k: sample(k, True) for k in sites}
         report = {
             "audit": {"anchored": True, "replayed": True}, "productionTouched": False,
+            "mode": "local-containers-and-isolated-apis", "approval": "test keys",
+            "qa": "simulated", "registry": "simulated",
             "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",
             "editedIR": "rejected", "sameInput": "unchanged", "equivalentEdit": "unchanged",
             "restart": "unchanged", "staging": before,
@@ -111,6 +113,18 @@ class ReportTest(unittest.TestCase):
                 row["evidenceDigest"] = probe_digest(row)
                 with self.subTest(site=site, field=key), self.assertRaises(RuntimeError):
                     check_traffic(changed)
+        for delta in (0, 1):
+            changed = deepcopy(report)
+            row = changed["retarget"]["newEvidence"]["stg-eu"]
+            row["observedAt"] = after["stg-us"]["expiresAt"] + delta
+            row["expiresAt"] = row["observedAt"] + 120
+            row["tlsValidUntil"] = row["expiresAt"] + 60
+            row["evidenceDigest"] = probe_digest(row)
+            with self.subTest(delay=delta), self.assertRaisesRegex(RuntimeError, "common validity"):
+                check_traffic(changed)
+        for key in ("qa", "registry", "approval", "mode"):
+            with self.subTest(scope=key), self.assertRaises(RuntimeError):
+                check_traffic({**report, key: "real"})
         copied = deepcopy(report)
         copied["retarget"]["newEvidence"]["stg-us"] = before["stg-us"]
         with self.assertRaises(RuntimeError):

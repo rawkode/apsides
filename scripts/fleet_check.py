@@ -257,10 +257,16 @@ def check_probes(old, new):
         for name, row in observations.items():
             check_probe(row, name, rotated)
         eu, us = observations["stg-eu"], observations["stg-us"]
+        if max(r["observedAt"] for r in observations.values()) >= min(r["expiresAt"] for r in observations.values()):
+            raise RuntimeError("staging observations have no common validity window")
+        if len({r[k] for r in observations.values() for k in ("serviceUid", "deploymentUid")}) != 4:
+            raise RuntimeError("ambiguous object identities")
         if (eu["reviewDigest"] != us["reviewDigest"] or eu["candidateDigest"] != us["candidateDigest"]
                 or any(eu[k] == us[k] for k in ("serviceUid", "deploymentUid", "certificateSha256",
                                                 "inputDigest", "irDigest"))):
             raise RuntimeError("staging sites were not independently verified under one review")
+    if max(r["observedAt"] for r in old.values()) >= min(r["observedAt"] for r in new.values()):
+        raise RuntimeError("staging reviews out of order")
     for site in old:
         if (new[site]["reviewDigest"] == old[site]["reviewDigest"]
                 or new[site]["observationSequence"] <= old[site]["observationSequence"]
@@ -274,7 +280,9 @@ def check_probes(old, new):
 
 
 def check_traffic(summary):
-    if (summary["audit"]["replayed"] is not True or summary["audit"]["anchored"] is not True
+    if (summary["mode"] != "local-containers-and-isolated-apis" or summary["approval"] != "test keys"
+            or summary["qa"] != "simulated" or summary["registry"] != "simulated"
+            or summary["audit"]["replayed"] is not True or summary["audit"]["anchored"] is not True
             or summary["productionTouched"] is not False or summary["editedIR"] != "rejected"
             or any(summary[key] != "unchanged" for key in ("sameInput", "equivalentEdit", "restart"))
             or summary["partialPromotion"] != "held" or summary["outage"] != "held"
