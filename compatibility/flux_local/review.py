@@ -15,6 +15,13 @@ KUSTOMIZE_LABELS = {"kustomize.toolkit.fluxcd.io/name": "apps",
 HELM_LABELS = {"helm.toolkit.fluxcd.io/name": APP, "helm.toolkit.fluxcd.io/namespace": APP}
 
 
+def sync_spec(site=None):
+    if site is None:
+        return deepcopy(SYNC_SPEC)
+    require(site in ("stg-eu", "stg-us"), "unexpected staging overlay")
+    return {**deepcopy(SYNC_SPEC), "path": "./reviewed/" + site}
+
+
 def source_spec(url, revision):
     require(re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/review\.git", url), "foreign Git endpoint")
     return {"url": url, "interval": "5s", "ref": {"branch": "main", "commit": revision}, "timeout": "60s"}
@@ -32,11 +39,11 @@ def owners(obj, *path):
     return result
 
 
-def verify_chain(url, revision, approved, src, sync, release, chart, retired):
+def verify_chain(url, revision, approved, src, sync, release, chart, retired, *, site=None):
     expected = deepcopy(approved)
     chart_spec = expected["chart"]["spec"]
     chart_spec.setdefault("version", "*")
-    require(src["spec"] == source_spec(url, revision) and sync["spec"] == SYNC_SPEC
+    require(src["spec"] == source_spec(url, revision) and sync["spec"] == sync_spec(site)
             and canonical(release["spec"]) == canonical(expected) and chart["spec"] == chart_spec
             and chart_spec["sourceRef"] == REF and chart_spec["chart"] == "./chart"
             and chart_spec["reconcileStrategy"] == "Revision"

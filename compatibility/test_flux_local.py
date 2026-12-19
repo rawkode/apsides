@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from flux_local.binaries import PINS, verified
-from flux_local.review import (APP, HELM_LABELS, KUSTOMIZE_LABELS, REF, SYNC_SPEC, source_spec,
+from flux_local.review import (APP, HELM_LABELS, KUSTOMIZE_LABELS, REF, SYNC_SPEC, source_spec, sync_spec,
                                verify_chain, verify_workload)
 from lab import Hold
 from pins import PODINFO, pinned
@@ -30,6 +30,12 @@ class ControllerTests(unittest.TestCase):
                  "status": {"history": [{"version": 1, "namespace": APP, "name": APP, "chartName": APP}]}},
                 {"spec": chart, "metadata": tracked(HELM_LABELS, "helm-controller"), "status": status}, None]
         verify_chain(url, sha, approved, *args)
+        staging = deepcopy(args)
+        staging[1]["spec"] = sync_spec("stg-eu")
+        verify_chain(url, sha, approved, *staging, site="stg-eu")
+        for site in ("stg-us", None, "stg-eu/../stg-us", "production"):
+            with self.subTest(site=site), self.assertRaises(Hold):
+                verify_chain(url, sha, approved, *staging, site=site)
         for resource, field, bad in ((0, "url", "http://127.0.0.1:20000/review.git"),
                                      (1, "sourceRef", {**REF, "name": "other"}), (3, "chart", "./other"),
                                      (3, "sourceRef", {**REF, "namespace": "other"})):

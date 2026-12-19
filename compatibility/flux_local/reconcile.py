@@ -12,7 +12,7 @@ from pins import PODINFO
 from git_owner import IMAGE, MAIN
 from demo import canonical, digest
 from readback import admitted_spec
-from .review import APP, SYNC_SPEC, owners, source_spec, verify_chain, verify_workload
+from .review import APP, owners, source_spec, sync_spec, verify_chain, verify_workload
 from .controllers import HELM, KUSTOMIZE, SOURCE, controllers, git_server, prepare
 
 BASE = "namespaces/" + APP + "/"
@@ -50,18 +50,22 @@ def adapted(repo, proposal, root):
     require(spec["chart"]["spec"]["version"] == PODINFO and spec["test"]["enable"] is False
             and values["replicaCount"] == 3 and not values["redis"]["enabled"],
             "unexpected reviewed release")
-    # Pin only the local chart, in the same Git commit and namespace.
+    localize(spec)
+    local = copy(repo)
+    local.path = root / "flux.git"
+    shutil.copytree(repo.path, local.path)
+    local.env = {**repo.env, "HOME": str(local.path)}
+    return local, release
+
+
+def localize(spec):
+    """Pin the local chart in the same Git revision. This lab has no kubelet."""
     spec.update({"chart": {"spec": {"chart": "./chart", "reconcileStrategy": "Revision",
                                     "interval": "5s", "sourceRef": {"kind": "GitRepository",
                                                                      "name": "review"}}},
                  "interval": "5s", "timeout": "30s", "driftDetection": {"mode": "enabled"}})
     for stage in ("install", "upgrade"):
         spec[stage] = {"disableWait": True, "disableWaitForJobs": True}
-    local = copy(repo)
-    local.path = root / "flux.git"
-    shutil.copytree(repo.path, local.path)
-    local.env = {**repo.env, "HOME": str(local.path)}
-    return local, release
 
 
 def commit(repo, release, replicas, marker, message):
@@ -87,11 +91,12 @@ def commit(repo, release, replicas, marker, message):
     return revision, values
 
 
-def point(api, url, revision):
+def point(api, url, revision, *, site=None):
     spec = source_spec(url, revision)
+    overlay = sync_spec(site)
     current = get(api, REVIEW)
     if current:
-        require(current["spec"]["url"] == url, "source changed")
+        require(current["spec"]["url"] == url and get(api, APPS)["spec"] == overlay, "source changed")
         current["spec"] = spec
         api.request(REVIEW, "PUT", current)
         return
@@ -99,7 +104,7 @@ def point(api, url, revision):
                 "metadata": {"name": "review", "namespace": APP}, "spec": spec})
     api.request(SYNC, "POST", {"kind": "Kustomization", "apiVersion": KUSTOMIZE + "/v1",
                 "metadata": {"name": "apps", "namespace": APP},
-                "spec": SYNC_SPEC})
+                "spec": overlay})
 
 
 def get(api, path):
@@ -119,7 +124,7 @@ def until(alive, ready, label, timeout=55):
     raise TimeoutError(label)
 
 
-def observe(api, repo, url, revision, values, marker):
+def observe(api, repo, url, revision, values, marker, *, site=None):
     paths = (REVIEW, APPS, RELEASE, CHART, MARKER, DEPLOYMENT, SERVICE, ROUTE)
     first = [get(api, path) for path in paths]
     src, sync, release, chart, retired, deployment, service, route = first
@@ -129,8 +134,9 @@ def observe(api, repo, url, revision, values, marker):
         return None
     if any(obj.get("metadata", {}).get("deletionTimestamp") for obj in first):
         return None
-    approved = json.loads(repo.git("show", revision + ":reviewed/release.yaml"))["spec"]
-    verify_chain(url, revision, approved, src, sync, release, chart, retired)
+    path = sync_spec(site)["path"].removeprefix("./")
+    approved = json.loads(repo.git("show", revision + ":" + path + "/release.yaml"))["spec"]
+    verify_chain(url, revision, approved, src, sync, release, chart, retired, site=site)
     expected = repo.tools.render(repo.tools.root / "podinfo.tgz", APP, values, skip_tests=True)
     desired = select(expected, "Deployment", APP)["spec"]
     require(len(expected) == 3 and repo.head() == revision and approved["values"] == values
