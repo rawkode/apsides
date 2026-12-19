@@ -195,6 +195,15 @@ equal(secretSeed.uri, secretSeed.value, "required keys contain deterministic syn
 const otherNamespace = fixtureInputData(secretIr.inputs[0]!, secretIr.resources.map((resource) => ({ ...resource, namespace: "other" })));
 equal(Object.keys(otherNamespace).join(","), "value", "Secret refs in another namespace do not add keys");
 
+const configInput = { ...secretIr.inputs[0]!, kind: "ConfigMap" };
+const publicSeed = fixtureInputData(configInput, secretIr.resources);
+equal(Object.keys(publicSeed).sort().join(","), "public,value", "only the matching public key is seeded");
+equal(publicSeed.public, publicSeed.value, "deterministic selected key");
+for (const other of [{ ...configInput, namespace: "other" }, { ...configInput, name: "other" }]) {
+  equal(Object.keys(fixtureInputData(other, secretIr.resources)).join(","), "value", "ignore unrelated consumers");
+}
+throws(() => deploymentWithEnv([{ name: "NOT=NAME", value: "flag" }]), "invalid Deployment environment");
+
 const originalData: Record<string, string> = { key: "before" };
 const snapDomain = domain("snapshot");
 snapDomain.manage(new ConfigMap({ metadata: { name: "snap", namespace: "workload" }, data: originalData }), { source });

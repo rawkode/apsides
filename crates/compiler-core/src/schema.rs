@@ -418,9 +418,11 @@ fn deployment_env_contract(value: &Value, source: &str) -> Result<()> {
                 _ => false,
             };
             if !valid
-                || variable["name"]
-                    .as_str()
-                    .is_none_or(|n| n.is_empty() || !names.insert(n))
+                || variable["name"].as_str().is_none_or(|n| {
+                    n.is_empty()
+                        || !n.bytes().all(|b| (b' '..=b'~').contains(&b) && b != b'=')
+                        || !names.insert(n)
+                })
             {
                 return Err(invalid(
                     source,

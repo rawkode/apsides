@@ -95,7 +95,7 @@ impl FixtureRelease {
         let fixtures = read("fixtures.json")?;
         let overlay = read("fixture-overlay.json")?;
         let coverage = read("fixture-coverage.json")?;
-        require_fixture_workloads(&plan)?;
+        require_fixture_workloads(&plan, &fixtures)?;
         let checked = validate_coverage(&plan, &fixtures, &overlay, &coverage)?;
         Ok(Self {
             root: root.to_path_buf(),
@@ -182,7 +182,40 @@ fn verified_document(root: &Path, name: &str, expected: &str) -> Result<Value> {
 
 /// Every container of every Deployment must run the local fixture image and
 /// never pull.
-fn require_fixture_workloads(plan: &CompiledPlan) -> Result<()> {
+fn seeded_key(
+    plan: &CompiledPlan,
+    fixtures: &Value,
+    namespace: &str,
+    kind: &str,
+    reference: &Value,
+) -> bool {
+    let Some(key) = reference["key"].as_str() else {
+        return false;
+    };
+    let matches = |name: &str, ns: &str, resource_kind: &str| {
+        reference["name"] == name && namespace == ns && kind == resource_kind
+    };
+    if let Some(resource) = plan
+        .ir
+        .resources
+        .iter()
+        .find(|r| matches(&r.name, &r.namespace, &r.kind))
+    {
+        // Handler output resources have metadata only. Synthesizing data
+        // here would silently take ownership from their handler.
+        return resource.desired["data"][key].is_string();
+    }
+    plan.ir.inputs.iter().any(|item| {
+        item.mode == InputMode::Observed
+            && matches(&item.name, &item.namespace, &item.kind)
+            && fixtures["inputs"]
+                .as_array()
+                .and_then(|inputs| inputs.iter().find(|seed| seed["inputId"] == item.id))
+                .is_some_and(|seed| seed["state"] == "present" && seed["data"][key].is_string())
+    })
+}
+
+fn require_fixture_workloads(plan: &CompiledPlan, fixtures: &Value) -> Result<()> {
     for resource in plan
         .ir
         .resources
@@ -194,6 +227,28 @@ fn require_fixture_workloads(plan: &CompiledPlan) -> Result<()> {
             .iter()
             .flat_map(|field| spec[field].as_array().cloned().unwrap_or_default());
         for container in containers {
+            if ["command", "args", "readinessProbe"]
+                .iter()
+                .any(|field| container.get(*field).is_some())
+            {
+                return input(format!(
+                    "FixtureRequired: {} needs a workload-specific command or readiness probe",
+                    resource.id
+                ));
+            }
+            for var in container["env"].as_array().into_iter().flatten() {
+                for (kind, field) in [("ConfigMap", "configMapKeyRef"), ("Secret", "secretKeyRef")]
+                {
+                    if let Some(reference) = var["valueFrom"].get(field)
+                        && !seeded_key(plan, fixtures, &resource.namespace, kind, reference)
+                    {
+                        return input(format!(
+                            "FixtureRequired: {} requires a {kind} key absent from the initial fixture",
+                            resource.id
+                        ));
+                    }
+                }
+            }
             if container["image"] != FIXTURE_IMAGE || container["imagePullPolicy"] != "Never" {
                 return input(format!(
                     "{} does not run the local fixture image {FIXTURE_IMAGE} with imagePullPolicy Never",
@@ -354,7 +409,7 @@ mod tests {
                 .count(),
             plan.ir.reactions.len()
         );
-        require_fixture_workloads(&plan)?;
+        require_fixture_workloads(&plan, &fixtures)?;
         Ok(())
     }
 
@@ -407,12 +462,50 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_workloads_require_compatible_images_and_known_environment_keys() -> Result<()> {
+        let mut ir = testing::ir();
+        let container =
+            &mut ir["resources"][1]["desired"]["spec"]["template"]["spec"]["containers"][0];
+        container["env"] = json!([{"name":"FLAGS","valueFrom":{"configMapKeyRef":{"name":"external","key":"flags"}}}]);
+        let plan = compiler_core::parse_and_validate(&ir.to_string())?;
+        let (mut fixtures, _, _) = testing::fixture_documents(&plan)?;
+        assert!(require_fixture_workloads(&plan, &fixtures).is_err());
+        fixtures["inputs"][0]["data"]["flags"] = json!("on");
+        require_fixture_workloads(&plan, &fixtures)?;
+        for (key, value) in [
+            ("command", json!(["nginx"])),
+            ("args", json!(["serve"])),
+            (
+                "readinessProbe",
+                json!({"httpGet":{"port":8080,"path":"/ready"}}),
+            ),
+            (
+                "env",
+                json!([{"name":"FLAGS","valueFrom":{"configMapKeyRef":{"name":"unavailable","key":"flags"}}}]),
+            ),
+        ] {
+            let mut changed = ir.clone();
+            let c = &mut changed["resources"][1]["desired"]["spec"]["template"]["spec"]["containers"]
+                [0];
+            c["ports"] = json!([{"containerPort":8080}]);
+            c[key] = value;
+            let plan = compiler_core::parse_and_validate(&changed.to_string())?;
+            assert!(
+                matches!(require_fixture_workloads(&plan,&fixtures),
+                Err(error) if error.to_string().contains("FixtureRequired")),
+                "{key}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn production_workload_images_are_refused() -> Result<()> {
         let mut ir = testing::ir();
         ir["resources"][1]["desired"]["spec"]["template"]["spec"]["containers"][0]["image"] =
             json!("registry.example/api@sha256:abc");
         let plan = compiler_core::parse_and_validate(&ir.to_string())?;
-        assert!(require_fixture_workloads(&plan).is_err());
+        assert!(require_fixture_workloads(&plan, &json!({})).is_err());
         Ok(())
     }
 
@@ -519,6 +612,33 @@ await Deno.writeTextFile(`${{destination}}/fixture-coverage.json`, JSON.stringif
 
     fn read_json(path: &std::path::Path) -> Result<Value> {
         Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    }
+
+    #[test]
+    fn observed_public_keys_are_seeded_but_handler_data_is_never_fabricated() -> Result<()> {
+        for name in ["settings", "flags"] {
+            let mut production = cross_language_ir();
+            production["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0]["env"] =
+                json!([{"name":"PUBLIC","valueFrom":{"configMapKeyRef":{"name":name,"key":"on"}}}]);
+            let destination = tempfile::tempdir()?;
+            run_fixtures_ts(&production, destination.path())?;
+            let ir = read_json(&destination.path().join("fixture-ir.json"))?;
+            let fixtures = read_json(&destination.path().join("fixtures.json"))?;
+            let plan = compiler_core::parse_and_validate(&ir.to_string())?;
+            let checked = require_fixture_workloads(&plan, &fixtures);
+            if name == "settings" {
+                checked?;
+                assert_eq!(
+                    fixtures["inputs"][0]["data"]["on"],
+                    "synthetic-config-settings"
+                );
+            } else {
+                assert!(matches!(checked, Err(e) if e.to_string().contains("FixtureRequired")));
+                assert_eq!(fixtures["inputs"].as_array().map(Vec::len), Some(1));
+                assert!(fixtures["inputs"][0]["data"].get("on").is_none());
+            }
+        }
+        Ok(())
     }
 
     #[test]

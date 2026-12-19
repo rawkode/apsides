@@ -953,7 +953,8 @@ export const fixtureInputData = (
   resources: readonly { readonly kind: string; readonly namespace: string; readonly desired: unknown }[],
 ): Readonly<Record<string, string>> => {
   const keys = new Set<string>();
-  if (input.kind === "Secret") {
+  if (input.kind === "Secret" || input.kind === "ConfigMap") {
+    const ref = input.kind === "Secret" ? "secretKeyRef" : "configMapKeyRef";
     for (const resource of resources) {
       if (resource.kind !== "Deployment" || resource.namespace !== input.namespace) continue;
       const desired = record(resource.desired, "fixture Deployment");
@@ -963,10 +964,10 @@ export const fixtureInputData = (
         for (const entry of env === undefined ? [] : array(env, "fixture env")) {
           const valueFrom = record(entry, "fixture env entry").valueFrom;
           if (valueFrom === undefined) continue;
-          const secret = record(valueFrom, "fixture valueFrom").secretKeyRef;
-          if (secret === undefined) continue;
-          const reference = record(secret, "fixture secretKeyRef");
-          if (reference.name === input.name) keys.add(text(reference.key, "fixture Secret key"));
+          const selected = record(valueFrom, "fixture valueFrom")[ref];
+          if (selected === undefined) continue;
+          const reference = record(selected, `fixture ${ref}`);
+          if (reference.name === input.name) keys.add(text(reference.key, "fixture key"));
         }
       }
     }
@@ -1278,6 +1279,7 @@ const validateContainer = (value: unknown, index: number): ContainerDefinition =
     const item = record(entry, envContext);
     exact(item, ["name", "value", "valueFrom"], envContext);
     const name = text(item.name, `${envContext}.name`);
+    if (!/^[\x20-\x3c\x3e-\x7e]+$/.test(name)) throw new Error("invalid Deployment environment variable name");
     if (envNames.has(name)) throw new Error(`duplicate Deployment environment variable name: ${name}`);
     envNames.add(name);
     const hasValue = Object.prototype.hasOwnProperty.call(item, "value");

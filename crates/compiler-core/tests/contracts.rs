@@ -265,9 +265,11 @@ fn public_workload_keys_and_pod_identity_are_narrow_kubelet_inputs() -> Result<(
             ["valueFrom"] = bad.clone();
         assert!(parse_and_validate(&invalid.to_string()).is_err(), "{bad}");
     }
-    ir["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0]["env"][1]["name"] =
-        json!("POD_UID");
-    assert!(parse_and_validate(&ir.to_string()).is_err());
+    for bad in ["POD_UID", "A=B", "LINE\nBREAK", ""] {
+        ir["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0]["env"][1]["name"] =
+            json!(bad);
+        assert!(parse_and_validate(&ir.to_string()).is_err());
+    }
     Ok(())
 }
 

@@ -73,6 +73,13 @@ data. Do not interpolate user input into code. The shop fixture validates the
 public values before writing its response and keeps the server configuration
 constant. Never serve credentials or sensitive configuration this way.
 
+For generic cluster tests the compiler seeds matching observed ConfigMap and
+Secret keys. It leaves handler-owned data to the handler. The test driver
+reports `FixtureRequired` before creating a cluster for unavailable keys,
+custom commands, arguments or readiness probes that the generic fixture
+image cannot satisfy. Exercise application behavior with the original image
+in a dedicated acceptance scenario.
+
 ## Hooks declare inputs
 
 `useConfigMap` and `useSecret` declare named observations in the controller's
