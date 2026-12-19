@@ -5,7 +5,7 @@ use crate::cli::fleet::Store;
 use compiler_core::digest;
 use fleet::{
     profile::Snapshot,
-    waves::{Diagnosis, Journal, Policy},
+    waves::{Destination, Diagnosis, Journal, Policy},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -34,19 +34,30 @@ fn compare(plan: &Resolution, delivery: &Diagnosis) -> Result<Value> {
                 changes
             },
         );
-        targets.insert(id, json!({
-            "changes":drift, "stage":resolved.stage, "cluster":input.cluster_binding,
-            "namespace":input.namespace, "hostname":input.hostname, "ingressClass":input.ingress_class,
-            "tlsProfile":input.tls_profile, "replicas":input.replicas,
-            "replicaOrigin":resolved.replica_origin, "replicaSources":resolved.replica_sources,
-            "inputDigest":resolved.input_digest, "candidateDigest":resolved.candidate_digest,
-            "requires":resolved.requires,
-        }));
+        targets.insert(
+            id,
+            json!({
+                "changes":drift, "stage":resolved.stage, "destination":Destination::from(resolved),
+                "hostname":input.hostname, "ingressClass":input.ingress_class,
+                "tlsProfile":input.tls_profile, "replicas":input.replicas,
+                "replicaOrigin":resolved.replica_origin, "replicaSources":resolved.replica_sources,
+                "inputDigest":resolved.input_digest, "candidateDigest":resolved.candidate_digest,
+                "requires":resolved.requires,
+            }),
+        );
     }
     let retired: Vec<_> = delivery
         .targets
-        .keys()
-        .filter(|id| !targets.contains_key(id))
+        .iter()
+        .filter_map(|(id, reviewed)| {
+            plan.targets
+                .get(id)
+                .is_none_or(|t| {
+                    t.stage != reviewed.stage
+                        || Destination::from(t) != reviewed.reviewed_destination
+                })
+                .then_some(id)
+        })
         .collect();
     let current = digest(plan)?;
     let state = match &delivery.plan_digest {
@@ -77,7 +88,8 @@ pub(super) fn inspect(inputs: &Inputs, store: &Store) -> Result<Value> {
     let delivery = Journal::diagnose(&store.database, &policy)?;
     let at = delivery.as_of;
     let mut clusters = BTreeMap::new();
-    if platform.validate(at).is_ok() {
+    let valid = platform.validate(at).is_ok();
+    if valid {
         for (id, cluster) in &platform.clusters {
             let result = snapshots.get(id).map_or_else(
                 || json!({"state":"unavailable", "reason":"missing or malformed cluster snapshot"}),
@@ -96,7 +108,8 @@ pub(super) fn inspect(inputs: &Inputs, store: &Store) -> Result<Value> {
     let output = json!({
         "schemaVersion":"apsides.dev/fleet-diagnosis/v1", "diagnosticOnly":true,
         "delivery":delivery, "clusters":clusters, "plan":plan,
-        "enrollmentMatchesPolicy":policy.check_custody(&platform).is_ok(),
+        "platformValid":valid,
+        "enrollmentMatchesPolicy":valid && policy.check_custody(&platform).is_ok(),
     });
     let end = now()?;
     if end < at || end >= delivery.checkpoint_expires_at {

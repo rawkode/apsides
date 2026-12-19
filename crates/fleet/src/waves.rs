@@ -15,7 +15,7 @@ use crate::{
     uid,
 };
 use compiler_core::digest;
-pub use diagnosis::{Diagnosis, Lifecycle, Observation, TargetHistory};
+pub use diagnosis::{Destination, Diagnosis, Lifecycle, Observation, TargetHistory};
 pub use recovery::{Action, INTERRUPT, Interruption, OBSERVE_RECOVERY, RECOVERY, Recovery};
 use serde::{Deserialize, Serialize};
 use std::{

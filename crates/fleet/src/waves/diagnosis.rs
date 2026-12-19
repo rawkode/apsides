@@ -37,10 +37,40 @@ pub enum Observation {
     Matched,
 }
 
+/// Identity of the physical destination reviewed for a stable catalog key.
+/// Updating a profile or an image in place leaves the destination unchanged.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Destination {
+    pub cluster: String,
+    pub domain: String,
+    pub namespace: String,
+    pub namespace_uid: String,
+    pub projection_uid: String,
+    pub pull_request: Option<u64>,
+    pub preview_lifecycle: Option<u64>,
+}
+
+impl From<&super::Resolved> for Destination {
+    fn from(target: &super::Resolved) -> Self {
+        let input = &target.input;
+        Self {
+            cluster: input.cluster_binding.clone(),
+            domain: input.domain.clone(),
+            namespace: input.namespace.clone(),
+            namespace_uid: input.profile.namespace_uid.clone(),
+            projection_uid: input.profile.projection_uid.clone(),
+            pull_request: target.preview.as_ref().map(|p| p.pull_request),
+            preview_lifecycle: target.preview.as_ref().map(|p| p.lifecycle),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetHistory {
     pub stage: Stage,
+    pub reviewed_destination: Destination,
     pub lifecycle: Lifecycle,
     pub health: Observation,
     pub health_age_seconds: Option<i64>,
@@ -140,6 +170,7 @@ impl Book {
             .or(progress.recovered.as_ref());
         Ok(TargetHistory {
             stage: target.stage,
+            reviewed_destination: Destination::from(target),
             lifecycle,
             health: observation,
             health_age_seconds: health.map(|h| now.saturating_sub(h.observed_at)),

@@ -80,6 +80,7 @@ class DiagnosisTest(unittest.TestCase):
         self.update("stg-eu", rotate)
         plan = self.diagnose()["plan"]
         self.assertEqual(plan["state"], "changed")
+        self.assertEqual(plan["retirementReviewRequired"], [])
         targets = plan["targets"]
         self.assertEqual([t for t in targets if targets[t]["changes"]], ["stg-eu"])
         self.assertEqual(targets["stg-eu"]["changes"], ["enrollment", "input"])
@@ -105,6 +106,41 @@ class DiagnosisTest(unittest.TestCase):
         for name in ("qa-01", "stg-eu", "stg-us", "prod-01"):
             self.assertNotIn("sample", clusters[name])
         self.assertEqual(clusters["preprod-01"]["state"], "current")
+
+    def test_reopening_the_same_preview_requires_retiring_its_prior_lifecycle(self):
+        target = self.platform["targets"]["pr-142"]
+        previous = target["namespace"]
+        target["preview"]["lifecycle"] = 2
+        name = "shop-pr-142-" + digest(["example/shop", 142, 2])[7:19]
+        target.update(domain=name, namespace=name, dnsLabel=name, namespaceUid="ns-new",
+                      projectionUid="projected-new")
+        report = self.diagnose()
+        self.assertIs(report["platformValid"], True)
+        self.assertIs(report["enrollmentMatchesPolicy"], False)
+        self.assertEqual(report["plan"]["retirementReviewRequired"], ["pr-142"])
+        old = report["delivery"]["targets"]["pr-142"]["reviewedDestination"]
+        new = report["plan"]["targets"]["pr-142"]["destination"]
+        self.assertEqual((old["namespace"], old["previewLifecycle"]), (previous, 1))
+        self.assertEqual((new["namespace"], new["previewLifecycle"]), (name, 2))
+        self.assertEqual(old["pullRequest"], new["pullRequest"])
+
+    def test_replacement_behind_an_unchanged_name_requires_retirement_review(self):
+        for field in ("namespaceUid", "projectionUid"):
+            with self.subTest(field=field):
+                target = self.platform["targets"]["stg-us"]
+                old = target[field]
+                target[field] = "replacement"
+                report = self.diagnose()
+                self.assertEqual(report["plan"]["retirementReviewRequired"], ["stg-us"])
+                target[field] = old
+
+    def test_invalid_inventory_cannot_report_a_policy_match(self):
+        self.platform["clusters"]["stg-eu"]["endpoint"] = "http://invalid.example"
+        report = self.diagnose()
+        self.assertIs(report["platformValid"], False)
+        self.assertIs(report["enrollmentMatchesPolicy"], False)
+        self.assertEqual(report["clusters"], {})
+        self.assertEqual(report["plan"]["state"], "unresolved")
 
     def test_inventory_change_requires_review_for_target_retirement(self):
         del self.platform["targets"]["pr-142"]
