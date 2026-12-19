@@ -206,3 +206,50 @@ def check_edge(report):
     if ([(s["generation"], s["desired"], s["decision"], s["backend"]) for s in samples] != expected
             or [s["revision"] for s in samples] != ["shop-v1"] * 9 + ["shop-v2"] * 3 + ["shop-v1"]):
         raise RuntimeError("incorrect revision during cutover or rollback")
+
+
+def check_source_custody(folder, report):
+    """Cross-check each disk reconstruction with the original witnessed review."""
+    def load(path):
+        return json.loads(path.read_bytes())
+
+    def digest(value):
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
+        return "sha256:" + sha256(raw).hexdigest()
+
+    targets = ["pr-142", "pr-143", "preprod", "prod", "qa", "stg-eu", "stg-us"]
+    original = load(folder / "delivery/0001.json")["proposal"]["review"]["payload"]
+    request = load(folder / "rollback-request.json")
+    recovery = report["recovery"]
+    if (recovery["custody"] != {"selectionDigest": digest(request), "rebuiltTargets": targets,
+                                "releaseGrade": False, "externalReceipts": "simulated",
+                                "exactReviewedCompilations": len(targets)}
+            or sorted(request["payload"]) != targets
+            or recovery["candidate"] == recovery["restored"]
+            or recovery["restored"] != original["resolution"]["candidateDigest"]
+            or sorted(recovery["rollbackGenerations"]) != ["qa", "stg-us"]
+            or not all(g.endswith("-3") for g in recovery["rollbackGenerations"].values())):
+        raise RuntimeError("rollback selection differs from the witnessed candidate")
+    for target in targets:
+        root = folder / "recovered" / target
+        address = request["payload"][target]
+        if not re.fullmatch("sha256:[0-9a-f]{64}", address):
+            raise RuntimeError("malformed rollback address")
+        index = load(folder / "objects" / address[7:])
+        record = load(root / "compiled/review.json")
+        if (digest(index) != address or "release" in index or (root / "release").exists()
+                or index["selected"] != original["resolution"]["targets"][target]
+                or load(root / "resolution.json") != original["resolution"]
+                or digest(record) != original["releases"][target]["releaseDigest"]):
+            raise RuntimeError("source-only rollback did not reproduce the exact baseline")
+
+
+def check_release_custody(report):
+    if report != {
+            "testSignedReleases": 2, "journalUnchanged": True, "externalReceipts": "simulated",
+            "damagedFilesDenied": ["release.json", "provenance.sigstore.json", "sbom.json",
+                                   "controller.oci.tar", "apsides-controller", "build-inputs.json", "ir.json"],
+            "changedTrust": "denied", "missingTrust": "denied", "sourceOnlyActivation": "denied",
+            "wrongSigner": "denied", "expired": "denied", "wrongTicket": "denied",
+            "missingPredecessor": "denied", "shortWindow": "denied"} or report["journalUnchanged"] is not True:
+        raise RuntimeError("incomplete protected rollback controls")

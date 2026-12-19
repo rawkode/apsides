@@ -65,3 +65,46 @@ def probe_archives(drill, ticket):
               "readbackDigest": drill.evidence(proofs), **receipts}
     write(drill.output / "retention.json",
           drill.waves.sign("retention", "rollback-availability", status))
+
+
+def archive_fleet(drill):
+    """Store every target before upgrade. Keep only digests in the rollback request."""
+    selectors = {}
+    for target in drill.plan["targets"]:
+        stored = preserve(drill, target, target)
+        selectors[target] = stored["manifest"]
+    # The simulated change authority reviews this exact set separately from
+    # the local archive. Never select an unverified "latest" in the store.
+    proof = drill.waves.sign("review", "drill-rollback-request", selectors)
+    write(drill.output / "rollback-request.json", proof)
+    return digest(proof)
+
+
+def recover_fleet(drill, request_digest):
+    """Rebuild a candidate after discarding the in-memory compilation."""
+    from concurrent.futures import ThreadPoolExecutor
+    request = load(drill.output / "rollback-request.json")
+    require(digest(request) == request_digest, "rollback selection changed")
+    selectors = request["payload"]
+    approved = load(drill.waves.folder / "0001.json")["proposal"]["review"]["payload"]
+    require(selectors.keys() == approved["releases"].keys(), "missing target archive")
+    work = drill.output / "recovered"
+    work.mkdir(mode=0o700)
+
+    def rebuild(target):
+        selection = {"receipt": drill.output / "evidence" / (target + "-custody.json"),
+                     "target": target, "manifest": selectors[target]}
+        root = work / target
+        reference = restore(drill, selection, root)
+        plan = root / "resolution.json"
+        entry = load(root / "source/apsides.lock.json")["entry"]
+        review = run(drill.aps, "compile", "--plan", plan, "--target", target,
+                     "--source", root / "source" / entry, "--output", root / "compiled")
+        require("artifact" not in reference and load(plan) == approved["resolution"]
+                and digest(review) == approved["releases"][target]["releaseDigest"],
+                "recompiled rollback differs from the witnessed baseline")
+        return target, review
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reviews = dict(pool.map(rebuild, selectors))
+    return load(work / "qa/resolution.json"), reviews

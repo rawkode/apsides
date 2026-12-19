@@ -428,12 +428,15 @@ def interruption(drill):
 
 def rollback(drill):
     """An external effect succeeded but the executor never sent its acknowledgement."""
+    from custody import archive_fleet, recover_fleet
+    request = archive_fleet(drill)
+    before = drill.plan["candidateDigest"]
+    del drill.original
     catalog = load(CATALOG)
     catalog["sources"]["application"]["revision"] = "2" * 40
     catalog["image"] = catalog["image"].split("@")[0] + "@" + digest("synthetic-upgrade")
     changed = drill.compile("upgrade", catalog)
-    original = drill.original
-    require(changed[0]["candidateDigest"] != original[0]["candidateDigest"], "candidate did not change")
+    require(changed[0]["candidateDigest"] != before, "candidate did not change")
     drill.review(changed)
     drill.activate("qa")
     late = drill.reserve("stg-us")
@@ -445,6 +448,8 @@ def rollback(drill):
     require("recovered" in recovered["progress"]["stg-us"] and not recovered["eligible"],
             "unacknowledged release incorrectly authorized promotion")
     drill.waves.submit(drill.start_command("stg-eu"), reject="recovery requires fresh approval")
+    original = recover_fleet(drill, request)
+    require(original[0]["candidateDigest"] == before, "retained candidate changed")
     drill.review(original)
     restored = {}
     for target in ("qa", "stg-us"):
@@ -456,7 +461,10 @@ def rollback(drill):
                 "rollback did not reapprove the original input at a higher generation")
         restored[target] = fresh["release"]["generation"]
     return {"candidate": changed[0]["candidateDigest"], "restored": original[0]["candidateDigest"],
-            "recoveredHead": recovered["head"], "rollbackGenerations": restored}
+            "recoveredHead": recovered["head"], "rollbackGenerations": restored,
+            "custody": {"selectionDigest": request, "rebuiltTargets": sorted(original[1]),
+                        "releaseGrade": False, "externalReceipts": "simulated",
+                        "exactReviewedCompilations": len(original[1])}}
 
 
 def exercise(aps, output):

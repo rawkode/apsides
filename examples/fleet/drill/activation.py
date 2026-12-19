@@ -224,6 +224,8 @@ def exercise(binary, aps, api, output):
         from placement import checks as placement_checks
         placement = placement_checks(api, drill, pending, invocation, lambda: probe(
             binary, "insufficient_capacity", {**data, "credential": ""}))
+        from custody_checks import checks as custody_checks
+        custody = custody_checks(drill, invocation)
         api.identities["probe"] = token(api)
         with overgrant(api, "probe", "kube-system", "list", "secrets", subject=SUBJECT):
             probe(binary, "overgrant", {**data, "credential": token(api)})
@@ -249,7 +251,7 @@ def exercise(binary, aps, api, output):
         return {"kubernetes": api.request("/version")["gitVersion"],
                 "target": "qa", "bootstrap": "verified", "overgrant": "denied", "projectionWrite": 403,
                 "issuedOvergrant": "denied", "executor": "bound", "protectedWrites": 0,
-                "placement": placement, "recovery": recovery,
+                "placement": placement, "recovery": recovery, "custody": custody,
                 "release": "test-signed", "issuer": "synthetic", "provider": "loopback TLS",
                 "registry": "simulated predecessor", "sourceDrift": "denied", "freeze": "denied",
                 "workloadDeployed": False, "deliveryAudit": drill.waves.audit()["replayed"]}

@@ -9,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 
-from fleet_drills import check_argo, check_claim, check_edge, check_flux, check_handoff, check_restore, check_scheduling, check_signals
+from fleet_drills import (check_argo, check_claim, check_edge, check_flux, check_handoff,
+                          check_release_custody, check_restore, check_scheduling, check_signals,
+                          check_source_custody)
 
 ROOT = Path(__file__).resolve().parents[1]
 APS = ROOT / "target/debug/aps"
@@ -80,7 +82,8 @@ def contracts(work):
     with tempfile.TemporaryDirectory(prefix="aps-waves-") as folder:
         root = Path(folder)
         run(PY, "examples/fleet/demo.py", "--output", root / "matrix", report=work / "matrix.json")
-        run(PY, "examples/fleet/drill/fixture.py", "--output", root / "run", report=work / "drill.json")
+        rebuilt = run(PY, "examples/fleet/drill/fixture.py", "--output", root / "run", report=work / "drill.json")
+        check_source_custody(root / "run", rebuilt)
         lane = root / "run/delivery"
         flags = ["--policy", lane / "policy.json", "--database", lane / "state.db"]
         heads = [run(APS, "fleet", name, *flags, report=work / (name + ".json"))
@@ -103,6 +106,7 @@ def api(work):
     run(PY, "examples/fleet/exchange/test_live.py", report=work / "exchange.json")
     check_claim(run(PY, "-B", "examples/fleet/drill/registry.py", report=work / "recovery-registry.json"))
     boot = run(PY, "examples/fleet/drill/activation.py", report=work / "bootstrap.json")
+    check_release_custody(boot["custody"])
     if (boot["overgrant"] != "denied" or boot["bootstrap"] != "verified"
             or boot["issuedOvergrant"] != "denied" or boot["executor"] != "bound"
             or boot["protectedWrites"] != 0):
