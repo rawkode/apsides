@@ -532,6 +532,37 @@ fn two_handlers_cannot_write_the_same_output() -> TestResult {
     expect_err(&value, "already has a writer handler")
 }
 
+#[test]
+fn consumed_outputs_need_a_writer_with_or_without_unrelated_handlers() -> TestResult {
+    for has_unrelated_handler in [false, true] {
+        let mut value = fixture();
+        value["reactions"] = json!([{
+            "id": "rollout-flags", "op": "rollout", "inputs": ["output-flags"],
+            "target": "api", "source": source()
+        }]);
+        if has_unrelated_handler {
+            value["handlers"][0]["outputs"] = json!([]);
+        } else {
+            value["handlers"] = json!([]);
+        }
+        expect_err(
+            &value,
+            "consumed output output-flags requires a writer handler",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn handlers_cannot_consume_an_output_without_a_declared_writer() -> TestResult {
+    let mut value = chained_fixture()?;
+    value["handlers"][0]["outputs"] = json!([]);
+    expect_err(
+        &value,
+        "consumed output output-flags requires a writer handler",
+    )
+}
+
 // --- B3: an output's rolloutOn test plan carries only the scenarios that
 // apply to a handler output, never the full Observed set. ---
 

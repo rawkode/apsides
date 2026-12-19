@@ -863,6 +863,26 @@ fn validate_handlers(
             )?;
         }
     }
+    // Wiring an output only declares an observation. A consumer also
+    // needs a unique writer, even when there are no other handlers.
+    let consumed = ir
+        .reactions
+        .iter()
+        .flat_map(|r| &r.inputs)
+        .chain(ir.handlers.iter().flat_map(|h| &h.inputs));
+    for id in consumed {
+        if let Some(input) = inputs.get(id)
+            && input.mode == InputMode::Output
+        {
+            require(
+                input
+                    .managed_resource_id
+                    .as_deref()
+                    .is_some_and(|output| claimed_outputs.contains(output)),
+                format!("consumed output {id} requires a writer handler"),
+            )?;
+        }
+    }
     require(
         egress_hosts.len() <= MAX_EGRESS_HOSTS,
         format!("domain exceeds maxEgressHosts budget of {MAX_EGRESS_HOSTS}"),
