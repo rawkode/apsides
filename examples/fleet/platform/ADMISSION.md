@@ -40,4 +40,12 @@ An admission response is one authorization decision. It does not cancel requests
 
 ## Exercise
 
+The [pinned nginx example](../program.tsx) uses the static root page for both
+HTTP probes. Admission checks the named port, reviewed path and revision history
+limit. It recognizes Kubernetes v1.34 HTTP defaults only within an approved probe.
+The lab checks the default 10-second readiness period and the explicit 30-second
+liveness period. Attempts to add or remove a probe, change its action, host,
+headers, scheme, port or timing, or reset history are held on create and update.
+This checks admission and stored objects. Kubelet behavior requires a running workload.
+
 With the [lab tools](../previews/README.md) and a current debug CLI, run `python3 examples/fleet/lab/admission.py`. It starts a fresh v1.34.3 API server and etcd, generates an exclusive client CA, obtains real bound-to-account Kubernetes tokens and serves the compiled CLI endpoint. The run checks pending and wrong identities, signed projection corruption, admitted creates and updates, negative create and update dry runs for extra fields, preservation of stored state, trusted controller updates, frozen writer denial on the root CA name, rejected mutation and deletion, publication before and after cohort drain, mismatched telemetry, changed digest, the frozen writer and loss of the endpoint. The external writer drain, checkpoint custody and release inventory are test fixtures. No workload scheduling or application traffic is involved.

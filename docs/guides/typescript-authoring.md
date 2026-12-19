@@ -63,10 +63,24 @@ Declare `rolloutOn` separately to replace Pods when the effective data changes.
 
 For a read-only root filesystem you can request one memory-backed `emptyDir`
 with a positive whole MiB limit such as `4Mi`. Mount it once at `/tmp` and
-include the scratch budget in the container memory limit. Use a local HTTP
-readiness path such as `/health/ready` on a declared TCP port. The path accepts
-letters, numbers, hyphens and underscores in each segment. The compiler rejects
-host overrides, extra probe actions, shared mounts and additional volume sources.
+include the scratch budget in the container memory limit. Shared mounts and
+additional volume sources fail compilation.
+
+For HTTP `readinessProbe` and `livenessProbe`, use a local path such as `/`
+or `/health/ready`. A segment accepts letters, numbers, hyphens and underscores.
+Use a port number or name such as `http` that resolves to one declared TCP
+port in that container. A name may contain up to 15 lowercase ASCII letters,
+digits and interior hyphens. Include at least one letter and avoid consecutive
+hyphens. Quoted numbers, host overrides, custom headers and other probe actions
+fail compilation.
+A failing readiness probe removes the Pod from ready endpoints. A failing
+liveness probe can restart the container. Keep external dependencies out of
+liveness checks.
+
+An optional `spec.revisionHistoryLimit` on a Deployment controls how many
+old ReplicaSets Kubernetes may keep after a rollout completes. Zero removes
+rollback history after cleanup. Omission leaves the server default in effect.
+Keep [release archives](../../crates/fleet/RETENTION.md) independently.
 
 `command` and `args` are reviewed string arrays. Treat values and flags as
 data. Do not interpolate user input into code. The shop fixture validates the
@@ -76,7 +90,7 @@ constant. Never serve credentials or sensitive configuration this way.
 For generic cluster tests the compiler seeds matching observed ConfigMap and
 Secret keys. It leaves handler-owned data to the handler. The test driver
 reports `FixtureRequired` before creating a cluster for unavailable keys,
-custom commands, arguments or readiness probes that the generic fixture
+custom commands, arguments or health probes that the generic fixture
 image cannot satisfy. Exercise application behavior with the original image
 in a dedicated acceptance scenario.
 

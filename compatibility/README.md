@@ -28,16 +28,42 @@ Only ConfigMap, Deployment and Service are eligible. The sole implicit field is 
 
 ## Observed offline boundaries
 
-Local run on Linux x86-64, Helm 3.17.3, kubectl 1.34.3 and Kustomize 5.7.1. The 28 cases comprise 23 successful renders or reads, four unstable render rejections and one expected upstream error. Five imports passed, 17 were rejected by design, six were untested. The two control-chart versions change the Helm capabilities input only. No Kubernetes 1.33 cluster was tested.
+Local run on Linux x86-64, Helm 3.17.3, kubectl 1.34.3 and Kustomize 5.7.1. The 28 cases comprise 23 successful renders or reads, four unstable render rejections and one expected upstream error. Eight imports passed, 14 were rejected by design and six were untested. The two control-chart versions change the Helm capabilities input only. No Kubernetes 1.33 cluster was tested.
 
 | Source | Observed result |
 |---|---|
-| Argo examples | The unmodified parent chart fails at `.destination.namespace`. Selecting only the original Guestbook entry and supplying a destination renders one Application with the commit pinned. Guestbook retains an unsupported revision history limit and probes. The hooks fixture fails on its first hook. Each complete lightweight app imports independently. |
+| Argo examples | The unmodified parent chart fails at `.destination.namespace`. Selecting only the original Guestbook entry and supplying a destination renders one Application with the commit pinned. The upstream Guestbook default uses a mutable image. Its three digest-pinned profiles preserve the full Deployment and Service, including revision history and both HTTP probes. The hooks fixture fails on its first hook. Each complete lightweight app imports independently. |
 | Flux Helm example | Both unmodified Kustomize overlays resolve. Podinfo 6.17.0 with their values has randomly named Helm test Pods. The explicitly separate runtime render uses `--skip-tests`, reviewed hosts, counts and image digests. It includes Redis and HTTPRoute. The full release remains unstable, and the runtime subset also fails native import. |
 | Additional coverage | Both Flux multi-tenancy tenant overlays render. cert-manager, Prometheus, External Secrets and legacy ingress-nginx defaults repeat. Unsupported objects block import. Grafana defaults differ between runs. These are offline results only. |
-| Local controls | Five real compiler round trips include the two lightweight ConfigMaps, two capability-dependent chart outputs and a chart omitting delegated replicas. A random control fails repeatability. No omission was accepted. |
+| Local controls | Three local compiler round trips cover two capability-dependent outputs and the omission of delegated replicas. A random control fails repeatability. No omission was accepted. |
 
 The fast suite covers A1 stale health and revisions, A2 source identity, A3 competing local Git commits, B2 strict substitutions, B3 missing keys and precedence, B4 digest mismatch, B5 field omission, B6 scoped normalization, C5 error suppression, and negative ownership and parsing cases. The B3 model is limited to public map values and literal top-level target paths. The approved override also runs through Helm. These are failure-contract tests. They do not reproduce every upstream bug, cover distributed merge queues or qualify a live HPA handoff.
+
+## Complete Guestbook import
+
+The [upstream chart](https://github.com/argoproj/argocd-example-apps/tree/8088f4c0d970abb09e250248cc97e35623447cb5/helm-guestbook)
+uses a named Service target and the same named port for both probes.
+[The values](lab.py) change the image tag to include a reviewed digest and
+supply 2 replicas for EU staging, 3 for US staging and 6 for production.
+[Offline qualification](qualify.py) renders each profile twice and compares
+both complete objects with the TSX compiler output. The only normalization
+is the `helm-guestbook` destination namespace. The three plans have distinct
+digests. The upstream templates remain unchanged.
+
+With the offline prerequisites and the [local API tools](../examples/fleet/previews/README.md),
+run this check separately or as part of `cuenv task fleetApiTest`.
+
+```sh
+python3 -B compatibility/guestbook_api.py --cache work/compatibility/cache --aps target/debug/aps
+```
+
+The disposable Kubernetes v1.34.3 API accepted all six objects with
+`dryRun=All` and `fieldValidation=Strict`. Each follow-up GET returned
+`NotFound`. The check verifies the reviewed fields and server probe defaults.
+It creates a temporary namespace in that API and starts no Guestbook Pods.
+It leaves workload security, readiness, rollback, Argo ownership and the
+additional [fleet enrollment](../examples/fleet/platform/ADMISSION.md)
+requirements unqualified. Keep one writer per object.
 
 ## Disposable controller tests
 
