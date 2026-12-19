@@ -18,13 +18,17 @@ use std::{
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Files a compilation must write, each of which must match byte for byte.
-const BOUND: [&str; 6] = [
+const BOUND: [&str; 10] = [
     "ir.json",
     "plan.json",
     "manifest.json",
     "surface.json",
     "source/build-inputs.json",
     "controller/Cargo.lock",
+    "controller/Cargo.toml",
+    "workspace/Cargo.toml",
+    "workspace/crates/runtime/src/lib.rs",
+    "workspace/crates/engine/src/lib.rs",
 ];
 
 fn compile(source: &Path, output: &Path) -> Result {
@@ -42,6 +46,156 @@ fn compile(source: &Path, output: &Path) -> Result {
         )
         .into());
     }
+    Ok(())
+}
+
+#[test]
+fn failed_offline_lock_resolution_does_not_publish_a_manifest() -> Result {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/web-application/program.tsx")
+        .canonicalize()?;
+    let temp = tempfile::tempdir()?;
+    let empty = temp.path().join("empty-cargo-home");
+    fs::create_dir(&empty)?;
+    let out = temp.path().join("interrupted");
+    let result = Command::new(env!("CARGO_BIN_EXE_aps"))
+        .arg("compile")
+        .arg("--source")
+        .arg(source)
+        .arg("--output")
+        .arg(&out)
+        .env("CARGO_HOME", empty)
+        .output()?;
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("could not lock the generated controller offline"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(out.join("controller/Cargo.lock").is_file());
+    assert!(!out.join("manifest.json").try_exists()?);
+    Ok(())
+}
+
+#[test]
+fn local_verification_requires_regular_recorded_inputs_and_lock() -> Result {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/web-application/program.tsx")
+        .canonicalize()?;
+    let directory = tempfile::tempdir()?;
+    let out = directory.path().join("compiled");
+    compile(&source, &out)?;
+    let verify = || {
+        Command::new(env!("CARGO_BIN_EXE_aps"))
+            .arg("verify")
+            .arg("--artifact")
+            .arg(&out)
+            .output()
+    };
+    assert!(verify()?.status.success());
+    let path = out.join("manifest.json");
+    let original = fs::read(&path)?;
+    for required in ["controller/Cargo.lock", "source/build-inputs.json"] {
+        let mut incomplete: serde_json::Value = serde_json::from_slice(&original)?;
+        incomplete["files"]
+            .as_object_mut()
+            .ok_or("files missing")?
+            .remove(required)
+            .ok_or("expected file missing")?;
+        fs::write(&path, serde_json::to_vec(&incomplete)?)?;
+        let refused = verify()?;
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(required));
+        fs::write(&path, &original)?;
+    }
+    for name in [
+        "controller/Cargo.lock",
+        "source/build-inputs.json",
+        "source",
+        "manifest.json",
+    ] {
+        let item = out.join(name);
+        let saved = out.join("saved-bytes");
+        fs::rename(&item, &saved)?;
+        assert!(!verify()?.status.success());
+        std::os::unix::fs::symlink(&saved, &item)?;
+        assert!(
+            !verify()?.status.success(),
+            "accepted symbolic link at {name}"
+        );
+        fs::remove_file(&item)?;
+        fs::rename(&saved, &item)?;
+        assert!(verify()?.status.success());
+    }
+    Ok(())
+}
+
+#[test]
+fn embedded_sources_must_match_both_the_manifest_and_the_plan() -> Result {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/reactive/program.tsx")
+        .canonicalize()?;
+    let temp = tempfile::tempdir()?;
+    let out = temp.path().join("compiled");
+    compile(&source, &out)?;
+    let verify = || {
+        Command::new(env!("CARGO_BIN_EXE_aps"))
+            .arg("verify")
+            .arg("--artifact")
+            .arg(&out)
+            .output()
+    };
+    assert!(verify()?.status.success());
+    let path = out.join("manifest.json");
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let name = "controller/src/handlers/config.js";
+    let item = out.join(name);
+    let mut incomplete = manifest.clone();
+    incomplete["files"]
+        .as_object_mut()
+        .ok_or("files missing")?
+        .remove(name)
+        .ok_or("config handler missing")?;
+    fs::write(&path, serde_json::to_vec(&incomplete)?)?;
+    assert!(!verify()?.status.success(), "handler omitted from manifest");
+    let saved = out.join("saved-handler");
+    fs::rename(&item, &saved)?;
+    std::os::unix::fs::symlink(&saved, &item)?;
+    assert!(!verify()?.status.success(), "unlisted handler symlink");
+    fs::write(&path, serde_json::to_vec(&manifest)?)?;
+    assert!(!verify()?.status.success(), "listed handler symlink");
+    fs::remove_file(&item)?;
+    fs::rename(&saved, &item)?;
+    assert!(verify()?.status.success());
+
+    // Rehashing a local file cannot override the validated program.
+    let extra = "controller/src/lib.rs";
+    for name in [
+        name,
+        "controller/src/main.rs",
+        "controller/src/ir.json",
+        extra,
+    ] {
+        let item = out.join(name);
+        let mut changed = manifest.clone();
+        let original = (name != extra).then(|| fs::read(&item)).transpose()?;
+        let bytes = b"// different source";
+        fs::write(&item, bytes)?;
+        if name == extra {
+            assert!(!verify()?.status.success(), "unlisted extra source");
+        }
+        changed["files"][name] = packaging::digest::digest(bytes).into();
+        fs::write(&path, serde_json::to_vec(&changed)?)?;
+        assert!(!verify()?.status.success(), "accepted rewritten {name}");
+        if let Some(bytes) = original {
+            fs::write(&item, bytes)?;
+        } else {
+            fs::remove_file(&item)?;
+        }
+        fs::write(&path, serde_json::to_vec(&manifest)?)?;
+    }
+    assert!(verify()?.status.success());
     Ok(())
 }
 

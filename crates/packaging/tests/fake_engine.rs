@@ -9,8 +9,8 @@
 #![cfg(unix)]
 
 use packaging::{
-    Cache, Overrides, Request, Validator, build_with, controller_manifest, digest::digest,
-    rusty_v8::Fetch, sources,
+    Cache, Overrides, Request, Validator, build_with, digest::digest, rusty_v8::Fetch, sources,
+    workspace,
 };
 use serde_json::{Value, json};
 use std::{
@@ -218,6 +218,16 @@ fn assets_tree(assets: &Path, save: &Path) -> TestResult<String> {
     for (path, _) in sources::collect(&checkout)? {
         write(&assets.join(&path), fs::read(checkout.join(&path))?)?;
     }
+    for name in packaging::context::ALLOWED_CRATES {
+        let path = assets.join("crates").join(name);
+        if name != "runtime" && !path.exists() {
+            write(
+                &path.join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\n"),
+            )?;
+            write(&path.join("src/lib.rs"), "")?;
+        }
+    }
     let runtime = assets.join("crates/runtime");
     write(
         &runtime.join("Cargo.toml"),
@@ -241,12 +251,11 @@ fn assets_tree(assets: &Path, save: &Path) -> TestResult<String> {
 }
 
 /// The artifact `aps compile` would have written, by path.
-fn artifact(runtime: &Path) -> TestResult<BTreeMap<String, Vec<u8>>> {
-    let runtime_json = serde_json::to_string(runtime.to_str().ok_or("non-UTF-8 path")?)?;
+fn artifact(assets: &Path) -> TestResult<BTreeMap<String, Vec<u8>>> {
     let mut artifact = BTreeMap::from([
         (
             "controller/Cargo.toml".to_owned(),
-            controller_manifest(&runtime_json).into_bytes(),
+            workspace::CONTROLLER_MANIFEST.as_bytes().to_vec(),
         ),
         (
             "controller/Cargo.lock".to_owned(),
@@ -258,6 +267,9 @@ fn artifact(runtime: &Path) -> TestResult<BTreeMap<String, Vec<u8>>> {
         ),
         ("controller/src/ir.json".to_owned(), b"{}\n".to_vec()),
     ]);
+    let portable = tempfile::tempdir()?;
+    workspace::emit(assets, portable.path())?;
+    collect(portable.path(), "", &mut artifact)?;
     let files: BTreeMap<&String, String> = artifact
         .iter()
         .map(|(path, bytes)| (path, digest(bytes)))
@@ -271,7 +283,8 @@ fn artifact(runtime: &Path) -> TestResult<BTreeMap<String, Vec<u8>>> {
 
 /// A fake host cargo: `cargo metadata` names the controller it was asked
 /// about, and `cargo vendor` vendors one crate.
-fn host_cargo(tools: &Path, runtime: &Path) -> TestResult<PathBuf> {
+fn host_cargo(tools: &Path) -> TestResult<PathBuf> {
+    let runtime = Path::new("@CONTROLLER@/../workspace/crates/runtime");
     let metadata = tools.join("metadata.json");
     write(
         &metadata,
@@ -356,8 +369,7 @@ impl Fixture {
         let tools = root.join("tools");
         let save = tools.join("runtime-base.tar");
         let runtime_reference = assets_tree(&assets, &save)?;
-        let runtime = assets.join("crates/runtime");
-        let cargo = host_cargo(&tools, &runtime)?;
+        let cargo = host_cargo(&tools)?;
         let sbom = cyclonedx(&tools)?;
         let podman = engine(
             &tools.join("podman/podman"),
@@ -393,7 +405,7 @@ impl Fixture {
         Ok(Self {
             cache: root.join("rusty-v8-cache"),
             directory,
-            artifact: artifact(&runtime)?,
+            artifact: artifact(&assets)?,
             receipt: receipt()?,
             assets,
             profile,

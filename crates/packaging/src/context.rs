@@ -16,6 +16,7 @@ use crate::{
     fs::{copy_tree, file_manifest, read_regular, write_new},
     redact::TAIL_LINES,
     rusty_v8::{self, CONTEXT_PATH, Fetch},
+    workspace::{self, CONTROLLER_MANIFEST},
 };
 use release::RustyV8;
 use serde_json::Value;
@@ -47,9 +48,8 @@ pub const ALLOWED_CRATES: [&str; 8] = [
 /// The suffix appended to the artifact's name for its context directory.
 pub const SUFFIX: &str = ".native-context";
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
-const MAX_LOCK_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_LOCK_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_CRATE_MANIFEST_BYTES: u64 = 1024 * 1024;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(300);
 const VENDOR_TIMEOUT: Duration = Duration::from_mins(15);
 /// Target kinds compiled into the controller, whose sources must be copied.
@@ -63,19 +63,6 @@ fn fail(detail: impl Into<String>) -> Error {
 
 fn io_fail(action: &str, path: &Path) -> impl FnOnce(io::Error) -> Error {
     move |error| fail(format!("cannot {action} {}: {error}", path.display()))
-}
-
-/// The generated controller's `Cargo.toml` for a runtime crate at
-/// `runtime_path_json`, a path already quoted as a JSON string.
-///
-/// There is no `tokio` dependency: `main.rs` is synchronous and calls
-/// `runtime::start`, which builds its own tokio runtime after Landlock
-/// lockdown.
-#[must_use]
-pub fn controller_manifest(runtime_path_json: &str) -> String {
-    format!(
-        "[package]\nname = \"controller\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\nruntime = {{ path = {runtime_path_json} }}\n"
-    )
 }
 
 /// What [`prepare`] needs.
@@ -223,7 +210,11 @@ pub fn prepare(inputs: &ContextInputs<'_>) -> Result<Context> {
         &assets,
         "the artifact",
     )?;
-    let closure = crate_closure(&artifact_metadata, &assets, &verified.manifest_path)?;
+    let closure = crate_closure(
+        &artifact_metadata,
+        &artifact.join("workspace"),
+        &verified.manifest_path,
+    )?;
     let (archive, pin) = rusty_v8::resolve(
         &assets,
         inputs.platform.rust_target(),
@@ -240,7 +231,8 @@ pub fn prepare(inputs: &ContextInputs<'_>) -> Result<Context> {
         .tempdir_in(parent)
         .map_err(io_fail("create a staging directory in", parent))?;
     let stage = staging.path();
-    stage_sources(stage, &artifact, &assets, &closure.crates, &verified.lock)?;
+    stage_controller(stage, &artifact, &verified.lock)?;
+    workspace::stage(&assets, stage, &closure.crates, &verified.recorded)?;
     check_controller_sources(stage, &verified.recorded)?;
     let staged_archive = stage.join(CONTEXT_PATH);
     copy_file(&archive, &staged_archive)?;
@@ -314,8 +306,7 @@ fn verify(inputs: &ContextInputs<'_>, artifact: &Path, assets: &Path) -> Result<
         .validator
         .verify_artifact(artifact)
         .map_err(|error| fail(format!("the artifact failed verification: {error}")))?;
-    let lock_path = artifact.join("controller/Cargo.lock");
-    let lock = read_regular(&lock_path, MAX_LOCK_BYTES).map_err(io_fail("read", &lock_path))?;
+    let lock = workspace::lock(artifact)?;
     let recorded = recorded_files(artifact)?;
     if recorded.get("controller/Cargo.lock") != Some(&digest(&lock)) {
         return Err(fail(
@@ -324,22 +315,7 @@ fn verify(inputs: &ContextInputs<'_>, artifact: &Path, assets: &Path) -> Result<
         ));
     }
     let manifest_path = artifact.join("controller/Cargo.toml");
-    let runtime = assets.join("crates/runtime");
-    let runtime = runtime
-        .canonicalize()
-        .map_err(io_fail("resolve", &runtime))?;
-    let runtime_json = runtime
-        .to_str()
-        .and_then(|path| serde_json::to_string(path).ok())
-        .ok_or_else(|| fail(format!("{} is not a UTF-8 path", runtime.display())))?;
-    let generated = read_regular(&manifest_path, MAX_CRATE_MANIFEST_BYTES)
-        .map_err(io_fail("read", &manifest_path))?;
-    if generated != controller_manifest(&runtime_json).as_bytes() {
-        return Err(fail(
-            "generated controller/Cargo.toml differs from the supported runtime dependency \
-             contract",
-        ));
-    }
+    workspace::verify(assets, artifact, &recorded)?;
     Ok(Verified {
         ir_digest,
         lock,
@@ -564,24 +540,14 @@ pub(crate) fn crate_closure(
     Ok(Closure { crates, v8 })
 }
 
-/// Writes the controller, the workspace manifest and the trusted crates into
-/// `stage`.
-fn stage_sources(
-    stage: &Path,
-    artifact: &Path,
-    assets: &Path,
-    crates: &[String],
-    lock: &[u8],
-) -> Result<()> {
+/// Write only the generated controller into `stage`.
+fn stage_controller(stage: &Path, artifact: &Path, lock: &[u8]) -> Result<()> {
     let write = |relative: &str, bytes: &[u8]| {
         let path = stage.join(relative);
         create_parent(&path)?;
         write_new(&path, bytes, 0o644).map_err(io_fail("write", &path))
     };
-    write(
-        "controller/Cargo.toml",
-        controller_manifest("\"../workspace/crates/runtime\"").as_bytes(),
-    )?;
+    write("controller/Cargo.toml", CONTROLLER_MANIFEST.as_bytes())?;
     write("controller/Cargo.lock", lock)?;
     let tree = |from: &Path, to: &Path| {
         copy_tree(from, to).map_err(|error| {
@@ -595,20 +561,6 @@ fn stage_sources(
         &artifact.join("controller/src"),
         &stage.join("controller/src"),
     )?;
-    let read =
-        |path: &Path| read_regular(path, MAX_CRATE_MANIFEST_BYTES).map_err(io_fail("read", path));
-    write("workspace/Cargo.toml", &read(&assets.join("Cargo.toml"))?)?;
-    for name in crates {
-        let crate_root = assets.join("crates").join(name);
-        write(
-            &format!("workspace/crates/{name}/Cargo.toml"),
-            &read(&crate_root.join("Cargo.toml"))?,
-        )?;
-        tree(
-            &crate_root.join("src"),
-            &stage.join("workspace/crates").join(name).join("src"),
-        )?;
-    }
     Ok(())
 }
 
@@ -834,16 +786,22 @@ pub(crate) mod tests {
             let artifact = directory.path().join(out).join("build");
             let controller = artifact.join("controller");
             fs::create_dir_all(controller.join("src"))?;
-            let runtime_json =
-                serde_json::to_string(runtime.canonicalize()?.to_str().ok_or("non UTF-8 path")?)?;
-            fs::write(
-                controller.join("Cargo.toml"),
-                controller_manifest(&runtime_json),
-            )?;
+            fs::write(controller.join("Cargo.toml"), CONTROLLER_MANIFEST)?;
+            for name in ALLOWED_CRATES {
+                if name != "runtime" {
+                    let path = assets.join("crates").join(name);
+                    fs::create_dir_all(path.join("src"))?;
+                    fs::write(
+                        path.join("Cargo.toml"),
+                        format!("[package]\nname = \"{name}\"\n"),
+                    )?;
+                    fs::write(path.join("src/lib.rs"), "")?;
+                }
+            }
             fs::write(controller.join("Cargo.lock"), LOCK)?;
             fs::write(controller.join("src/main.rs"), "fn main() {}\n")?;
             fs::write(controller.join("src/ir.json"), "{}\n")?;
-            let mut files = BTreeMap::new();
+            let mut files = workspace::emit(&assets, &artifact)?;
             for name in ["Cargo.lock", "Cargo.toml", "src/ir.json", "src/main.rs"] {
                 files.insert(
                     format!("controller/{name}"),
@@ -857,7 +815,7 @@ pub(crate) mod tests {
             let tools = directory.path().join("tools");
             fs::create_dir_all(&tools)?;
             let metadata = metadata_json(
-                &assets.canonicalize()?,
+                &artifact.join("workspace").canonicalize()?,
                 &controller.canonicalize()?,
                 &Value::Null,
             );
@@ -918,8 +876,8 @@ pub(crate) mod tests {
     #[test]
     fn the_generated_manifest_is_the_emitter_contract() {
         assert_eq!(
-            controller_manifest("\"/src/apsides/crates/runtime\""),
-            "[package]\nname = \"controller\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\nruntime = { path = \"/src/apsides/crates/runtime\" }\n"
+            CONTROLLER_MANIFEST,
+            "[package]\nname = \"controller\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\nruntime = { path = \"../workspace/crates/runtime\" }\n"
         );
     }
 
@@ -1068,6 +1026,97 @@ pub(crate) mod tests {
             error.detail,
             "generated controller/Cargo.toml differs from the supported runtime dependency contract"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn controller_workspace_is_checked_before_host_cargo_even_with_a_rewritten_manifest()
+    -> TestResult {
+        for (path, body) in [
+            ("workspace/Cargo.toml", Some("[workspace]\n")),
+            (
+                "workspace/crates/runtime/src/lib.rs",
+                Some("// substituted\n"),
+            ),
+            ("workspace/crates/runtime/src/lib.rs", None),
+            ("workspace/crates/runtime/src/unexpected.rs", Some("")),
+            ("workspace/crates/runtime/build.rs", Some("fn main() {}\n")),
+            ("workspace/.cargo/config.toml", Some("")),
+            (".cargo/config.toml", Some("")),
+            ("controller/.cargo/config.toml", Some("")),
+            ("controller/build.rs", Some("fn main() {}\n")),
+        ] {
+            let fixture = Fixture::new()?;
+            let mut files = recorded_files(&fixture.artifact)?;
+            let changed = fixture.artifact.join(path);
+            if let Some(bytes) = body {
+                create_parent(&changed)?;
+                fs::write(&changed, bytes)?;
+                files.insert(path.into(), digest(bytes.as_bytes()));
+            } else {
+                fs::remove_file(&changed)?;
+                files.remove(path);
+            }
+            fs::write(
+                fixture.artifact.join("manifest.json"),
+                serde_json::to_vec(&json!({"files":files}))?,
+            )?;
+            let err = fixture.prepare().err().ok_or(path)?;
+            assert!(
+                err.detail
+                    .contains("workspace differs from the installed runtime sources")
+                    || err.detail.contains("unexpected controller build input"),
+                "wrong failure for {path}: {err}"
+            );
+            assert!(fixture.leftovers()?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn removing_a_source_after_verification_fails_native_staging() -> TestResult {
+        let f = Fixture::new()?;
+        let source = "crates/runtime/src/optional.rs";
+        let bytes = b"// compiled only in tests\n";
+        fs::write(f.assets.join(source), bytes)?;
+        let path = format!("workspace/{source}");
+        fs::write(f.artifact.join(&path), bytes)?;
+        let mut recorded = recorded_files(&f.artifact)?;
+        recorded.insert(path, digest(bytes));
+        workspace::verify(&f.assets, &f.artifact, &recorded)?;
+        fs::remove_file(f.assets.join(source))?;
+        let stage = tempfile::tempdir()?;
+        let err = workspace::stage(&f.assets, stage.path(), &["runtime".into()], &recorded)
+            .err()
+            .ok_or("staged an incomplete workspace")?;
+        assert!(err.detail.contains("changed during preparation"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn portable_sources_must_be_regular_and_independently_recorded() -> TestResult {
+        for path in [
+            "workspace",
+            "workspace/crates/runtime",
+            "workspace/crates/runtime/src/lib.rs",
+        ] {
+            let f = Fixture::new()?;
+            let item = f.artifact.join(path);
+            let real = f.directory.path().join("same-bytes");
+            fs::rename(&item, &real)?;
+            symlink(&real, &item)?;
+            let error = f.prepare().err().ok_or(path)?;
+            assert!(error.detail.contains("workspace"), "{path}: {error}");
+        }
+        let f = Fixture::new()?;
+        let mut files = recorded_files(&f.artifact)?;
+        files
+            .remove("workspace/crates/runtime/src/lib.rs")
+            .ok_or("missing fixture source")?;
+        assert!(workspace::verify(&f.assets, &f.artifact, &files).is_err());
+        fs::write(f.assets.join("crates/runtime/build.rs"), "fn main() {}\n")?;
+        let error = f.prepare().err().ok_or("implicit build script")?;
+        assert!(error.detail.contains("build.rs"), "{error}");
         Ok(())
     }
 
@@ -1250,12 +1299,8 @@ pub(crate) mod tests {
         let directory = tempfile::tempdir()?;
         let controller = directory.path().join("controller");
         fs::create_dir_all(controller.join("src"))?;
-        let runtime_json =
-            serde_json::to_string(assets.join("crates/runtime").to_str().ok_or("non UTF-8")?)?;
-        fs::write(
-            controller.join("Cargo.toml"),
-            controller_manifest(&runtime_json),
-        )?;
+        workspace::emit(&assets, directory.path())?;
+        fs::write(controller.join("Cargo.toml"), CONTROLLER_MANIFEST)?;
         fs::write(controller.join("src/main.rs"), "fn main() {}\n")?;
         fs::copy(assets.join("Cargo.lock"), controller.join("Cargo.lock"))?;
         let cargo = HostCargo::locate(&assets)?;
@@ -1277,7 +1322,11 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         let metadata: Value = serde_json::from_slice(&output.stdout)?;
-        let closure = crate_closure(&metadata, &assets, &controller.join("Cargo.toml"))?;
+        let closure = crate_closure(
+            &metadata,
+            &directory.path().join("workspace"),
+            &controller.join("Cargo.toml"),
+        )?;
         assert_eq!(closure.crates, ALLOWED_CRATES);
         assert_eq!(closure.v8.len(), 1);
         Ok(())

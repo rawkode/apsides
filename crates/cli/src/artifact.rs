@@ -27,6 +27,29 @@ fn hash(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
+fn controller_entry(plan: &CompiledPlan) -> String {
+    format!(
+        "//! Synchronous by design (see the Apsides v0.3 plan, \"5c. Filesystem\n\
+         //! lockdown\"): `runtime::start` reads every file the controller will\n\
+         //! ever need, builds the kube client's in-memory TLS/DNS state, then\n\
+         //! applies a deny-all Landlock ruleset to this thread -- before any\n\
+         //! other thread in the process exists -- and only then builds the\n\
+         //! tokio runtime this generated binary never constructs itself. No\n\
+         //! the usual tokio-main attribute macro here: that macro would build the runtime (and its\n\
+         //! worker threads) before `main` runs at all, before lockdown had a\n\
+         //! chance to happen first.\n\
+         use std::io::Write as _;\n\n\
+         const HANDLERS: &[(&str, &str)] = &[{handlers}];\n\n\
+         fn main() {{\n    \
+             if let Err(error) = runtime::start(include_str!(\"ir.json\"), HANDLERS) {{\n        \
+                 let _ = writeln!(std::io::stderr().lock(), \"apsides controller: {{error}}\");\n        \
+                 std::process::exit(1);\n    \
+             }}\n\
+         }}\n",
+        handlers = handler_consts(&plan.ir.handlers),
+    )
+}
+
 pub fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
     let assets = crate::assets::root()?;
     if output.exists() {
@@ -69,36 +92,14 @@ pub fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
         &serde_json::to_vec_pretty(&plan.ir)?,
         &mut files,
     )?;
-    let runtime_path = assets.join("crates/runtime").canonicalize()?;
-    let manifest = packaging::controller_manifest(&serde_json::to_string(
-        runtime_path.to_str().ok_or("non UTF-8 runtime path")?,
-    )?);
+    files.extend(packaging::workspace::emit(&assets, output)?);
     write(
         output,
         "controller/Cargo.toml",
-        manifest.as_bytes(),
+        packaging::workspace::CONTROLLER_MANIFEST.as_bytes(),
         &mut files,
     )?;
-    let main_rs = format!(
-        "//! Synchronous by design (see the Apsides v0.3 plan, \"5c. Filesystem\n\
-         //! lockdown\"): `runtime::start` reads every file the controller will\n\
-         //! ever need, builds the kube client's in-memory TLS/DNS state, then\n\
-         //! applies a deny-all Landlock ruleset to this thread -- before any\n\
-         //! other thread in the process exists -- and only then builds the\n\
-         //! tokio runtime this generated binary never constructs itself. No\n\
-         //! the usual tokio-main attribute macro here: that macro would build the runtime (and its\n\
-         //! worker threads) before `main` runs at all, before lockdown had a\n\
-         //! chance to happen first.\n\
-         use std::io::Write as _;\n\n\
-         const HANDLERS: &[(&str, &str)] = &[{handlers}];\n\n\
-         fn main() {{\n    \
-             if let Err(error) = runtime::start(include_str!(\"ir.json\"), HANDLERS) {{\n        \
-                 let _ = writeln!(std::io::stderr().lock(), \"apsides controller: {{error}}\");\n        \
-                 std::process::exit(1);\n    \
-             }}\n\
-         }}\n",
-        handlers = handler_consts(&plan.ir.handlers),
-    );
+    let main_rs = controller_entry(plan);
     write(
         output,
         "controller/src/main.rs",
@@ -107,6 +108,10 @@ pub fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
     )?;
     let boundary = b"This is a local native compilation artifact. It is not a production OCI bundle.\nDeployment remains blocked until provenance, image identity, platform ceiling, claims, short-lived credentials, and generation transition gates pass.\nThe generated Rust embeds validated IR and the program's locked, bundled handler modules. Only the controller's embedded handler engine evaluates those bundles; the TSX program itself is never evaluated at runtime.\nCargo dependencies currently resolve from the prepared local cache. Cross-host reproducibility is not yet established.\n";
     write(output, "BOUNDARY.txt", boundary, &mut files)?;
+    // The manifest is the completion marker. A failed offline resolution
+    // or a missing compiler output must leave no verifiable artifact.
+    prepare_lock(&assets, output, &mut files)?;
+    record_source(output, stage, &mut files)?;
     let manifest = Manifest {
         schema_version: "apsides.dev/local-artifact/v1".into(),
         ir_digest: plan.ir_digest.clone(),
@@ -114,9 +119,10 @@ pub fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
         production_ready: false,
         files,
     };
-    fs::write(
-        output.join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest)?,
+    packaging::fs::write_new(
+        &output.join("manifest.json"),
+        &serde_json::to_vec_pretty(&manifest)?,
+        0o644,
     )?;
     Ok(())
 }
@@ -189,10 +195,7 @@ fn write(
     Ok(())
 }
 
-pub fn record_source(root: &Path, stage: &Path) -> Result<()> {
-    let mut manifest: Manifest = serde_json::from_value(compiler_core::parse_strict(
-        &fs::read_to_string(root.join("manifest.json"))?,
-    )?)?;
+fn record_source(root: &Path, stage: &Path, files: &mut BTreeMap<String, String>) -> Result<()> {
     fs::create_dir(root.join("source"))?;
     for name in [
         "program.mjs",
@@ -210,20 +213,49 @@ pub fn record_source(root: &Path, stage: &Path) -> Result<()> {
             root,
             &format!("source/{name}"),
             &fs::read(stage.join(name))?,
-            &mut manifest.files,
+            files,
         )?;
     }
-    fs::write(
-        root.join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest)?,
-    )?;
     Ok(())
 }
 
+fn file_digest(root: &Path, name: &str) -> Result<String> {
+    let path = Path::new(name);
+    if path
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err("artifact path must be a relative normal path".into());
+    }
+    let local = root.join(path);
+    let resolved = local.canonicalize()?;
+    if !resolved.starts_with(root) {
+        return Err("artifact symlink escapes bundle".into());
+    }
+    // Reject links even to an identical file elsewhere in this artifact.
+    if local != resolved || !fs::symlink_metadata(&local)?.is_file() {
+        return Err(format!("expected a regular artifact file without symlinks: {name}").into());
+    }
+    if name == "controller/Cargo.lock" {
+        return Ok(hash(&packaging::workspace::lock(root)?));
+    }
+    if name == "source/build-inputs.json" {
+        let inputs =
+            packaging::fs::read_regular(&local, compiler_core::MAX_BUILD_INPUTS_BYTES as u64)?;
+        if inputs.is_empty() {
+            return Err("source/build-inputs.json is empty".into());
+        }
+        return Ok(hash(&inputs));
+    }
+    let mut reader = packaging::digest::HashingReader::new(fs::File::open(&local)?);
+    std::io::copy(&mut reader, &mut std::io::sink())?;
+    Ok(reader.finish().0)
+}
+
 pub fn verify(root: &Path) -> Result<Value> {
-    let manifest: Manifest = serde_json::from_value(compiler_core::parse_strict(
-        &fs::read_to_string(root.join("manifest.json"))?,
-    )?)?;
+    let bytes = packaging::fs::read_regular(&root.join("manifest.json"), 8 * 1024 * 1024)?;
+    let manifest: Manifest =
+        serde_json::from_value(compiler_core::parse_strict(std::str::from_utf8(&bytes)?)?)?;
     if manifest.schema_version != "apsides.dev/local-artifact/v1" || manifest.production_ready {
         return Err("unsupported artifact or false production readiness claim".into());
     }
@@ -236,6 +268,8 @@ pub fn verify(root: &Path) -> Result<Value> {
         "test-plan.json",
         "controller/src/ir.json",
         "controller/Cargo.toml",
+        "controller/Cargo.lock",
+        "source/build-inputs.json",
         "controller/src/main.rs",
         "BOUNDARY.txt",
     ] {
@@ -243,29 +277,16 @@ pub fn verify(root: &Path) -> Result<Value> {
             return Err(format!("artifact missing required file {required}").into());
         }
     }
-    if manifest.stage == "native-binary"
-        && (!manifest.files.contains_key("apsides-controller")
-            || !manifest.files.contains_key("controller/Cargo.lock"))
-    {
-        return Err("native artifact missing binary or dependency lock".into());
+    if manifest.stage == "native-binary" && !manifest.files.contains_key("apsides-controller") {
+        return Err("native artifact missing binary".into());
     }
     let root = root.canonicalize()?;
     for (name, digest) in &manifest.files {
-        let path = Path::new(name);
-        if path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-        {
-            return Err("artifact path must be a relative normal path".into());
-        }
-        let resolved = root.join(path).canonicalize()?;
-        if !resolved.starts_with(&root) {
-            return Err("artifact symlink escapes bundle".into());
-        }
-        if hash(&fs::read(&resolved)?) != *digest {
+        if file_digest(&root, name)? != *digest {
             return Err(format!("artifact digest mismatch: {name}").into());
         }
     }
+    packaging::workspace::verify(&crate::assets::root()?, &root, &manifest.files)?;
     let plan = parse_and_validate(&fs::read_to_string(root.join("ir.json"))?)?;
     if plan.ir_digest != manifest.ir_digest {
         return Err("IR digest mismatch".into());
@@ -279,39 +300,51 @@ pub fn verify(root: &Path) -> Result<Value> {
     if serde_json::to_value(&plan.test_plan)? != test_plan {
         return Err("test plan does not match trusted validator output".into());
     }
+    // Every embedded input must be a recorded, verified regular file. Derive
+    // the entire source set from the validated plan, including the entry point.
+    let mut expected = BTreeMap::from([
+        (
+            "main.rs".to_owned(),
+            hash(controller_entry(&plan).as_bytes()),
+        ),
+        (
+            "ir.json".to_owned(),
+            manifest.files.get("ir.json").ok_or("missing IR")?.clone(),
+        ),
+    ]);
     for handler in &plan.ir.handlers {
-        let bundle = fs::read(
-            root.join("controller/src/handlers")
-                .join(format!("{}.js", handler.id)),
-        )?;
-        if hash(&bundle) != format!("sha256:{}", handler.bundle_sha256) {
+        let name = format!("handlers/{}.js", handler.id);
+        let digest = format!("sha256:{}", handler.bundle_sha256);
+        if manifest.files.get(&format!("controller/src/{name}")) != Some(&digest) {
             return Err(format!(
-                "handler {} embedded bundle does not match its declared bundleSha256",
+                "handler {} embedded bundle does not match its declared bundleSha256 or is missing from the manifest",
                 handler.id
             )
             .into());
         }
+        expected.insert(name, digest);
     }
-    if fs::read(root.join("ir.json"))? != fs::read(root.join("controller/src/ir.json"))? {
-        return Err("embedded controller IR mismatch".into());
+    if packaging::fs::file_manifest(&root.join("controller/src"))? != expected {
+        return Err("controller sources differ from the validated plan".into());
     }
     Ok(
         json!({"status":"integrity-verified","irDigest":plan.ir_digest,"stage":manifest.stage,"productionReady":false,"provenanceVerified":false}),
     )
 }
 
-pub fn prepare_lock(root: &Path) -> Result<()> {
-    let assets = crate::assets::root()?;
-    fs::copy(
-        assets.join("Cargo.lock"),
-        root.join("controller/Cargo.lock"),
+fn prepare_lock(assets: &Path, root: &Path, files: &mut BTreeMap<String, String>) -> Result<()> {
+    packaging::workspace::verify(assets, root, files)?;
+    packaging::fs::write_new(
+        &root.join("controller/Cargo.lock"),
+        &fs::read(assets.join("Cargo.lock"))?,
+        0o644,
     )?;
     // Start from the compiler's own lock. Cargo adds the generated root package
     // without upgrading versions already selected in that lock; resolution is
     // preparation, and all subsequent native builds require --locked. Host
     // cargo runs with the toolchain the checkout pins (unless RUSTUP_TOOLCHAIN
     // chooses one), wherever the output is, and never installs one.
-    let output = packaging::HostCargo::locate(&assets)?
+    let output = packaging::HostCargo::locate(assets)?
         .command()
         .args([
             "metadata",
@@ -320,7 +353,8 @@ pub fn prepare_lock(root: &Path) -> Result<()> {
             "1",
             "--manifest-path",
         ])
-        .arg(root.join("controller/Cargo.toml"))
+        .arg(root.canonicalize()?.join("controller/Cargo.toml"))
+        .current_dir(assets)
         .output()?;
     if !output.status.success() {
         return Err(format!(
@@ -336,17 +370,10 @@ pub fn prepare_lock(root: &Path) -> Result<()> {
         )
         .into());
     }
-    let mut manifest: Manifest = serde_json::from_value(compiler_core::parse_strict(
-        &fs::read_to_string(root.join("manifest.json"))?,
-    )?)?;
-    manifest.files.insert(
+    files.insert(
         "controller/Cargo.lock".into(),
-        hash(&fs::read(root.join("controller/Cargo.lock"))?),
+        hash(&packaging::workspace::lock(root)?),
     );
-    fs::write(
-        root.join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest)?,
-    )?;
     Ok(())
 }
 
@@ -364,6 +391,8 @@ mod tests {
             "test-plan.json",
             "controller/src/ir.json",
             "controller/Cargo.toml",
+            "controller/Cargo.lock",
+            "source/build-inputs.json",
             "controller/src/main.rs",
             "BOUNDARY.txt",
         ] {

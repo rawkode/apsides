@@ -38,9 +38,7 @@ pub fn build(arguments: &cli::Build) -> Result<()> {
 }
 
 pub(super) fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
-    artifact::emit(plan, output, stage)?;
-    artifact::prepare_lock(output)?;
-    artifact::record_source(output, stage)
+    artifact::emit(plan, output, stage)
 }
 
 fn summary(plan: &CompiledPlan, output: &Path, stage: &str) -> serde_json::Value {
