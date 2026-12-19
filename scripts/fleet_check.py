@@ -1,5 +1,7 @@
 """Run the fleet contracts and retain only synthetic, portable evidence."""
 import argparse
+from hashlib import sha256
+import re
 import json
 import os
 from pathlib import Path
@@ -220,6 +222,57 @@ def check_routing(report):
     check_window(canary["recovery"], 0, 1000, 0)
 
 
+def probe_digest(probe):
+    raw = json.dumps({k: v for k, v in probe.items() if k != "evidenceDigest"},
+                     ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
+    return "sha256:" + sha256(raw).hexdigest()
+
+
+def check_probe(row, target, rotated):
+    eu = target == "stg-eu"
+    host = ("shop.next." if eu and rotated else "shop.") + ("eu" if eu else "us") + ".staging.example.com"
+    digests = ("irDigest", "candidateDigest", "inputDigest", "reviewDigest")
+    numeric = ("reviewRevision", "observationSequence", "observedAt", "expiresAt",
+               "tlsValidUntil", "deploymentGeneration", "replicasVerified")
+    if (row.get("evidenceDigest") != probe_digest(row)
+            or any(type(row[key]) is not int or row[key] <= 0 for key in numeric)
+            or any(not re.fullmatch("sha256:[a-f0-9]{64}", row[key]) for key in digests)
+            or any(not re.fullmatch("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}", row[k])
+                   for k in ("deploymentUid", "serviceUid"))
+            or row["hostname"] != host or row["version"] != "6.17.0"
+            or row["reported"] != {"target": target, "url": "https://" + host, "image": TRAFFIC_IMAGES["blue"]}
+            or row["ingressClass"] != ("nginx-internal" if eu else "gateway-us")
+            or not re.fullmatch("[a-f0-9]{64}", row["certificateSha256"])
+            or row["expiresAt"] != row["observedAt"] + 120 or row["tlsValidUntil"] <= row["expiresAt"]
+            or row["deploymentGeneration"] != (1 if eu and not rotated else 2)
+            or row["replicasVerified"] != (2 if eu else 3)
+            or row["reviewRevision"] != (3 if rotated else 1)):
+        raise RuntimeError("invalid application, identity or TLS evidence")
+
+
+def check_probes(old, new):
+    for observations, rotated in ((old, False), (new, True)):
+        if set(observations) != {"stg-eu", "stg-us"}:
+            raise RuntimeError("wrong staging sites")
+        for name, row in observations.items():
+            check_probe(row, name, rotated)
+        eu, us = observations["stg-eu"], observations["stg-us"]
+        if (eu["reviewDigest"] != us["reviewDigest"] or eu["candidateDigest"] != us["candidateDigest"]
+                or any(eu[k] == us[k] for k in ("serviceUid", "deploymentUid", "certificateSha256",
+                                                "inputDigest", "irDigest"))):
+            raise RuntimeError("staging sites were not independently verified under one review")
+    for site in old:
+        if (new[site]["reviewDigest"] == old[site]["reviewDigest"]
+                or new[site]["observationSequence"] <= old[site]["observationSequence"]
+                or new[site]["observedAt"] <= old[site]["observedAt"]):
+            raise RuntimeError("replayed staging observation")
+    dynamic = {"reviewRevision", "reviewDigest", "observedAt", "expiresAt", "observationSequence",
+               "evidenceDigest"}
+    unchanged = [{k: v for k, v in view["stg-us"].items() if k not in dynamic} for view in (old, new)]
+    if unchanged[0] != unchanged[1]:
+        raise RuntimeError("US identity changed during EU rotation")
+
+
 def check_traffic(summary):
     if (summary["audit"]["replayed"] is not True or summary["audit"]["anchored"] is not True
             or summary["productionTouched"] is not False or summary["editedIR"] != "rejected"
@@ -231,13 +284,14 @@ def check_traffic(summary):
     rotation = summary["retarget"]
     old = summary["staging"]
     new = rotation["newEvidence"]
+    check_probes(old, new)
     before, after = old["stg-eu"], new["stg-eu"]
     if (rotation["changed"] != ["stg-eu"] or rotation["retained"] != ["qa", "stg-us"]
             or rotation["candidate"] != "unchanged" or rotation["euHost"] != "shop.next.eu.staging.example.com"
             or rotation["euGeneration"] != 2 or rotation["usGeneration"] != 2
             or rotation["usObjects"] != "unchanged" or rotation["preprodBeforeReadback"] != "held"
             or rotation["preprod"] != "eligible"
-            or new["stg-us"] != old["stg-us"] or new["stg-us"]["deploymentGeneration"] != 2
+            or rotation["oldListener"] != "refused"
             or before["deploymentGeneration"] != 1 or after["deploymentGeneration"] != 2
             or after["hostname"] != rotation["euHost"] or after["replicasVerified"] != 2
             or any(before[k] != after[k] for k in ("serviceUid", "deploymentUid", "candidateDigest"))

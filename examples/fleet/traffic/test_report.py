@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
-from fleet_check import TRAFFIC_IMAGES, check_routing, check_traffic
+from fleet_check import TRAFFIC_IMAGES, check_routing, check_traffic, probe_digest
 
 
 class ReportTest(unittest.TestCase):
@@ -58,28 +58,70 @@ class ReportTest(unittest.TestCase):
                 check_routing(changed)
 
     def test_require_each_check(self):
-        eu = {"hostname": "shop.eu.staging.example.com", "replicasVerified": 2, "deploymentGeneration": 1,
-              "deploymentUid": "eu", "serviceUid": "svc-eu", "candidateDigest": "c", "inputDigest": "i1",
-              "irDigest": "ir1", "certificateSha256": "c1"}
-        us = {"replicasVerified": 3, "deploymentGeneration": 2}
-        host = "shop.next.eu.staging.example.com"
-        rotated = {**eu, "hostname": host, "deploymentGeneration": 2, "inputDigest": "i2",
-                   "irDigest": "ir2", "certificateSha256": "c2"}
+        def sample(target, rotated):
+            eu = target == "stg-eu"
+            host = ("shop.next." if eu and rotated else "shop.") + ("eu" if eu else "us") + ".staging.example.com"
+            uid = "11111111-2222-4333-8444-55555555555"
+            cohort = ("b" if rotated else "a") if eu else "c"
+            at = 140 if rotated else 100
+            row = {
+                "hostname": host, "replicasVerified": 2 if eu else 3,
+                "reported": {"target": target, "url": "https://" + host, "image": TRAFFIC_IMAGES["blue"]},
+                "version": "6.17.0", "ingressClass": "nginx-internal" if eu else "gateway-us",
+                "deploymentGeneration": 1 if eu and not rotated else 2,
+                "deploymentUid": uid + ("1" if eu else "2"), "serviceUid": uid + ("3" if eu else "4"),
+                "candidateDigest": "sha256:" + "d" * 64, "inputDigest": "sha256:" + cohort * 64,
+                "irDigest": "sha256:" + cohort * 63 + "f", "certificateSha256": cohort * 64,
+                "tlsValidUntil": 300, "observedAt": at, "expiresAt": at + 120,
+                "observationSequence": 2 if rotated else 1, "reviewRevision": 3 if rotated else 1,
+                "reviewDigest": "sha256:" + ("e" if rotated else "f") * 64,
+            }
+            row["evidenceDigest"] = probe_digest(row)
+            return row
+
+        sites = ("stg-eu", "stg-us")
+        before = {k: sample(k, False) for k in sites}
+        after = {k: sample(k, True) for k in sites}
         report = {
             "audit": {"anchored": True, "replayed": True}, "productionTouched": False,
             "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",
             "editedIR": "rejected", "sameInput": "unchanged", "equivalentEdit": "unchanged",
-            "restart": "unchanged", "staging": {"stg-eu": eu, "stg-us": us},
+            "restart": "unchanged", "staging": before,
             "retarget": {"changed": ["stg-eu"], "retained": ["qa", "stg-us"], "candidate": "unchanged",
-                         "euHost": host, "euGeneration": 2, "usGeneration": 2, "usObjects": "unchanged",
-                         "preprodBeforeReadback": "held", "preprod": "eligible",
-                         "newEvidence": {"stg-eu": rotated, "stg-us": dict(us)}}}
+                         "euHost": after["stg-eu"]["hostname"], "euGeneration": 2, "usGeneration": 2,
+                         "usObjects": "unchanged", "oldListener": "refused",
+                         "preprodBeforeReadback": "held", "preprod": "eligible", "newEvidence": after}}
         check_traffic(report)
-        for key in rotated:
-            changed = deepcopy(report)
-            changed["retarget"]["newEvidence"]["stg-eu"][key] = eu[key] if rotated[key] != eu[key] else "wrong"
-            with self.subTest(key=key), self.assertRaises(RuntimeError):
-                check_traffic(changed)
+        for site in sites:
+            for key in after[site]:
+                changed = deepcopy(report)
+                del changed["retarget"]["newEvidence"][site][key]
+                with self.subTest(site=site, key=key), self.assertRaises((KeyError, RuntimeError)):
+                    check_traffic(changed)
+            for key, value in (
+                    ("reported", before["stg-eu"]["reported"]),
+                    ("reported", {**after[site]["reported"], "image": "other"}),
+                    ("certificateSha256", "invalid"), ("tlsValidUntil", 260),
+                    ("deploymentUid", "invalid"), ("irDigest", "sha256:abc"),
+                    ("reviewDigest", before[site]["reviewDigest"]), ("observationSequence", 1),
+                    ("observedAt", 100), ("expiresAt", 259), ("reviewRevision", 1)):
+                changed = deepcopy(report)
+                row = changed["retarget"]["newEvidence"][site]
+                row[key] = value
+                row["evidenceDigest"] = probe_digest(row)
+                with self.subTest(site=site, field=key), self.assertRaises(RuntimeError):
+                    check_traffic(changed)
+        copied = deepcopy(report)
+        copied["retarget"]["newEvidence"]["stg-us"] = before["stg-us"]
+        with self.assertRaises(RuntimeError):
+            check_traffic(copied)
+        counts = deepcopy(report)
+        for rows in (counts["staging"], counts["retarget"]["newEvidence"]):
+            rows["stg-us"] = {"replicasVerified": 3, "deploymentGeneration": 2}
+        with self.assertRaises(RuntimeError):
+            check_traffic(counts)
+        with self.assertRaises(RuntimeError):
+            check_traffic({**report, "retarget": {**report["retarget"], "oldListener": "open"}})
         for key in report:
             with self.subTest(key=key):
                 partial = deepcopy(report)

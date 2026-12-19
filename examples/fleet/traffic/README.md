@@ -28,7 +28,9 @@ An unchanged target is eligible for read-back only when the new signed review su
 
 A retained generation appears under `revalidatable` when its predecessors permit rechecking. It cannot obtain a new executor ticket. Use the new subject from the read-only `preview` command and a fresh observer-signed `revalidate` command with purpose `apsides.dev/generation-revalidation/v1`. Compare the Service UID, registry version, generation and artifact to the original receipt. Keep the original activation ticket for audit. Health is a separate observation bound to the new review. Production requires fresh approval of the new subject and predecessor evidence even for an unchanged release.
 
-The `retarget` section in `traffic.json` records a fresh US TLS and application probe. Pre-production stays held until the reconfigured EU site also supplies healthy observations. No production ticket is issued.
+The drill issues two consecutive reviews before revalidation. Both must preserve the original QA and US receipts. The new read-back must cover the current predecessor health and must be sampled at or after it. After the new EU listener passes its probes, the drill shuts down the old one and verifies connection refusal before reporting healthy status.
+
+Compare `staging` with `retarget.newEvidence` in `traffic.json`. Each site advances from review 1 to 3 with a new review digest, observation sequence and timestamp. The evidence digest covers the application response, TLS certificate and validity, Kubernetes identities, replica counts, immutable input digests and timing. The CI check recomputes each digest and checks the fields independently. This exported checksum detects report inconsistencies. The signed journal is the authenticated record. Pre-production stays held until the reconfigured EU site also supplies healthy observations. No production ticket is issued.
 
 ## Evidence boundary
 
