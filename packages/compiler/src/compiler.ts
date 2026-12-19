@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
+import { cachePolicy, executionEnvironment, MAX_OUTPUT_BYTES, runDeno } from "./deno-child.ts";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
@@ -17,8 +17,6 @@ export const SOURCE_LOCK_SCHEMA = "apsides.dev/source-lock/v1";
 export const COMPILER_CLOSURE_SCHEMA = "apsides.dev/compiler-closure/v4";
 const MAX_MODULES = 128;
 const MAX_MODULE_BYTES = 1024 * 1024;
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
-const executionEnvironment = Object.freeze({ TZ: "UTC", LANG: "C", LC_ALL: "C" });
 const SDK_PACKAGE = "@apsides/kubernetes";
 const SDK_FILES = ["index.ts", "model.ts", "runtime.ts", "compiler.ts", "jsx-runtime.ts", "jsx-dev-runtime.ts", "handler.ts"] as const;
 const SDK_PUBLIC_IMPORTS = new Map<string, string>([
@@ -106,7 +104,7 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const sesBytes = await readFile(sesPath);
   const deno = await realpath(process.execPath);
   const denoBytes = await readFile(deno);
-  const denoVersion = (await run(deno, ["--version"], "", { ...executionEnvironment })).stdout.trim();
+  const denoVersion = (await runDeno(deno, ["--version"], "")).stdout.trim();
   // Capture the complete compiler/tool receipt before any author typecheck,
   // transform, bundle, or evaluation consumes those installed bytes.
   const compilerFiles = await compilerIdentity();
@@ -124,8 +122,8 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const buildContext = { sourceDigest: author.get(entryLogical)!.sha256, provenance: { inputs: provenanceInputs } };
   const evaluateSource = evaluator(sesBytes.toString("utf8"), first.evaluationBundle, buildContext);
   const evaluationArgs = denoEvaluationArgs();
-  const runOne = await run(deno, evaluationArgs, evaluateSource, { ...executionEnvironment });
-  const runTwo = await run(deno, evaluationArgs, evaluateSource, { ...executionEnvironment });
+  const runOne = await runDeno(deno, evaluationArgs, evaluateSource);
+  const runTwo = await runDeno(deno, evaluationArgs, evaluateSource);
   if (runOne.stderr !== runTwo.stderr || runOne.stdout !== runTwo.stdout) throw new Error("isolated source evaluations were not byte-identical");
   const evaluated = parseEvaluation(runOne.stdout);
   const ir = evaluated.productionIR;
@@ -145,7 +143,7 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const sdkFiles = [...sdk.values()].map(({ logical: path, sha256 }) => ({ path, sha256 })).sort((a,b) => order(a.path,b.path));
   const sdkIdentity = { identity: SDK_PACKAGE, version: "0.1.0", files: sdkFiles, sha256: sha256(canonicalString(sdkFiles)) };
   const toolchain = {
-    deno: { pathIdentity: "deno", version: denoVersion, target: Deno.build.target, platform: process.platform, arch: process.arch, executableSha256: sha256(denoBytes) },
+    deno: { pathIdentity: "deno", version: denoVersion, target: Deno.build.target, platform: process.platform, arch: process.arch, executableSha256: sha256(denoBytes), cachePolicy },
     oxc: { version: OXC_VERSION, options: { lang: "per-extension", sourcemap: true, jsx: { runtime: "automatic", development: true, importSource: SDK_PACKAGE }, filename: "apsides:/source/<logical-path>" } },
     rolldown: { version: ROLLDOWN_VERSION, options: { authoringFormat: "esm", evaluationFormat: "iife", sourcemap: "hidden" } },
     ses: { version: SES_VERSION, bundle: "dist/ses.umd.min.js", bundleSha256: sha256(sesBytes) },
@@ -303,7 +301,7 @@ const typecheckSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string,
     const denoConfig = join(stage, "deno.json");
     const imports = Object.fromEntries([...SDK_PUBLIC_IMPORTS].map(([specifier, logical]) => [specifier, pathToFileURL(join(sdkDir, logical)).href]));
     await writeFile(denoConfig, JSON.stringify({ compilerOptions: { jsx: "react-jsxdev", jsxImportSource: SDK_PACKAGE, strict: true }, imports }));
-    await run(deno, ["check", "--config", denoConfig, "--no-lock", "--no-npm", "--no-remote", "--deny-import", join(sourceDir, entry)], "", { ...executionEnvironment });
+    await runDeno(deno, ["check", "--config", denoConfig, "--no-lock", "--no-npm", "--no-remote", "--deny-import", join(sourceDir, entry)], "");
   } finally { await rm(stage, {recursive:true, force:true}); }
 };
 
@@ -342,7 +340,7 @@ const typecheckHandlers = async (author: Map<string, Snapshot>, sdk: Map<string,
       await writeFile(outputs, handlerOutputIds(group[0]!.outputs));
       const groupModules = [...new Set(group.map(handler => handler.module))].sort(order);
       try {
-        await run(deno, ["check", "--config", denoConfig, "--no-lock", "--no-npm", "--no-remote", "--deny-import", declarations, outputs, ...groupModules.map(module => join(sourceDir, module)), contracts], "", { ...executionEnvironment });
+        await runDeno(deno, ["check", "--config", denoConfig, "--no-lock", "--no-npm", "--no-remote", "--deny-import", declarations, outputs, ...groupModules.map(module => join(sourceDir, module)), contracts], "");
       } catch (error) {
         const allowed = group[0]!.outputs.length === 0 ? "no outputs" : [...group[0]!.outputs].sort(order).join(", ");
         throw new Error(`handler type check failed for ${group.map(handler => handler.id).join(", ")} (apsides.writeOutput accepts ${allowed}): ${(error as Error).message}`);
@@ -642,7 +640,7 @@ const assertSnapshotUnchanged = async (snapshot: Snapshot, message: string): Pro
 
 const compilerIdentity = async (): Promise<{path:string;sha256:string}[]> => {
   const base = dirname(fileURLToPath(import.meta.url));
-  const paths = [fileURLToPath(import.meta.url), fileURLToPath(new URL("./fixtures.ts", import.meta.url))];
+  const paths = ["compiler.ts", "deno-child.ts", "fixtures.ts"].map(name => fileURLToPath(new URL(name, import.meta.url)));
   return Promise.all(paths.map(async path => ({ path: `@apsides/compiler/${relative(base, path)}`, sha256: sha256(await readFile(path)) })));
 };
 
@@ -704,28 +702,6 @@ const directoryDigest = async (root: string, logicalRoot: string, excluded: Set<
   };
   await visit(root);
   return sha256(canonicalString(entries));
-};
-
-const run = (command: string, args: string[], stdin: string, env: Record<string,string>): Promise<{stdout:string;stderr:string}> => {
-  return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(command, args, { cwd: "/", env, stdio: ["pipe", "pipe", "pipe"] });
-    const stdout: Buffer[] = []; const stderr: Buffer[] = []; let size = 0;
-    const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
-    child.stdout.on("data", (chunk: Buffer) => { size += chunk.length; if (size > MAX_OUTPUT_BYTES) child.kill("SIGKILL"); else stdout.push(chunk); });
-    child.stderr.on("data", (chunk: Buffer) => { size += chunk.length; if (size > MAX_OUTPUT_BYTES) child.kill("SIGKILL"); else stderr.push(chunk); });
-    child.on("error", error => { clearTimeout(timer); rejectRun(error); });
-    child.on("close", code => {
-      clearTimeout(timer);
-      const output = {stdout:Buffer.concat(stdout).toString("utf8"),stderr:Buffer.concat(stderr).toString("utf8")};
-      if (code !== 0) rejectRun(new Error(`${command} failed (${String(code)}): ${output.stderr.trim() || output.stdout.trim()}`)); else resolveRun(output);
-    });
-    child.stdin.on("error", error => {
-      clearTimeout(timer);
-      child.kill("SIGKILL");
-      rejectRun(error);
-    });
-    child.stdin.end(stdin);
-  });
 };
 
 const writeJson = async (path: string, value: unknown): Promise<void> => { await writeFile(path, `${JSON.stringify(JSON.parse(canonicalString(value)), null, 2)}\n`); };

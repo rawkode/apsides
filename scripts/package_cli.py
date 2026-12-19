@@ -51,6 +51,7 @@ STATIC_SOURCES = (
     "packages/compiler/deno.json",
     "packages/compiler/src/compiler.ts",
     "packages/compiler/src/crds.ts",
+    "packages/compiler/src/deno-child.ts",
     "packages/compiler/src/fixtures.ts",
     "packages/compiler/src/source-lock.ts",
     "packages/kubernetes/deno.json",
