@@ -1,5 +1,7 @@
 # Resume an interrupted fleet deployment
 
+Before restarting the job, restore the approved release and any predecessor for the new ticket and obtain [fresh rollback availability](../../../crates/fleet/RETENTION.md). The retired attempt's report cannot be reused.
+
 Use this procedure for an **existing, unfinished native transition**. A CI retry has a new identity. The namespace registry must keep the original executor, allocation, approved identity, permission surface and stored transition. Application code cannot name a replacement.
 
 | Independent read-back | Coordinator decision |

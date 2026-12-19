@@ -96,15 +96,16 @@ workflow accepts no path input. All descriptor paths must be absolute and free o
     context.json
     identity.json
     ticket.json
+    retention.json
     private/                 empty persistent attempt directory, runner-owned 0700
 /run/apsides/fleet/<repository-id>/<run-id>/<attempt>/<target>/
                              empty private tmpfs directory, runner-owned 0700
 ```
 
 The [activation descriptor](../../../crates/cli/src/commands/fleet/activation.rs) names
-`platform`, `catalog`, `snapshots`, `placement`, `release`, `ticket`, `wavePolicy`, `waveDatabase`,
+`platform`, `catalog`, `snapshots`, `placement`, `retention`, `release`, `ticket`, `wavePolicy`, `waveDatabase`,
 `fencePolicy`, `fenceDatabase`, `activationPermit`, `identityPolicy`, `providerCa`,
-`idTokenFile` and `clusterCa`. The permit is an ID. `placement` points to [fresh signed placement evidence](../../../crates/fleet/PLACEMENT.md) for this ticket, outside the release. Set `identityPolicy` and `ticket`
+`idTokenFile` and `clusterCa`. The permit is an ID. `retention` points to a [freshly signed restore report](../../../crates/fleet/RETENTION.md) for the exact ticket, release and any predecessor. `placement` points to [fresh signed placement evidence](../../../crates/fleet/PLACEMENT.md) for this ticket, outside the release. Set `identityPolicy` and `ticket`
 to the two corresponding files beside the descriptor. Set `idTokenFile` to
 `subject.jwt` in the private tmpfs directory. All other paths must already exist under
 `/var/lib/apsides/fleet`. Use independent immutable sources for the signed release directory,
@@ -124,10 +125,10 @@ fresh compact JWT with private permissions and removes it after the CLI returns.
 
 The launcher checks the anchored pending ticket, any production approval and a successful
 `aps fleet preflight --context <protected-path>` before requesting OIDC. It writes an exclusive
-`private/started` marker and invokes `aps fleet deploy --context <protected-path> --placement-digest <digest>`
+`private/started` marker and invokes `aps fleet deploy --context <protected-path> --placement-digest <digest> --retention-digest <digest>`
 once. It binds the preflight result to the exact pending ticket and checks the earliest authorization,
-approval and placement deadline after saving the marker, after TLS connection and after the token response.
-The CLI rechecks the live reservation, permit, placement, provider, cluster and released artifacts. A matching CLI attempt is written to
+approval, placement and rollback evidence deadline after saving the marker, after TLS connection and after the token response.
+The CLI rechecks the live reservation, permit, placement, rollback evidence, provider, cluster and released artifacts. A matching CLI attempt is written to
 `private/attempt.json`. The external observer must verify the live registry, generation,
 artifact and route, supply its own signed receipt and fresh health, and complete the required
 fence protocol. An independent witness anchors each new journal head.
@@ -145,7 +146,7 @@ existing recovery protocol. Do not delete a marker to retry, extend a grant, sub
 run for a pending executor or infer success from a CLI exit status. Re-enroll a new attempt
 only after the old reservation has been resolved.
 
-When a native transition is unfinished, follow the [interrupted activation procedure](../drill/RECOVERY.md). The replacement attempt requires an independently authorized ticket, permit and placement report. A new job cannot simply copy its predecessor's files.
+When a native transition is unfinished, follow the [interrupted activation procedure](../drill/RECOVERY.md). The replacement attempt requires an independently authorized ticket, permit, restore report and placement report. A new job cannot simply copy its predecessor's files.
 
 ## Offline checks
 
