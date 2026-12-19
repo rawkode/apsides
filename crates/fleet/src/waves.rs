@@ -3,6 +3,7 @@
 //! Review, production, read-back, rollback custody, recovery and checkpointing
 //! have independent trust roots. A controller commit does not establish health.
 mod admission;
+mod diagnosis;
 mod recovery;
 mod storage;
 
@@ -14,6 +15,7 @@ use crate::{
     uid,
 };
 use compiler_core::digest;
+pub use diagnosis::{Diagnosis, Lifecycle, Observation, TargetHistory};
 pub use recovery::{Action, INTERRUPT, Interruption, OBSERVE_RECOVERY, RECOVERY, Recovery};
 use serde::{Deserialize, Serialize};
 use std::{

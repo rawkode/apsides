@@ -1,5 +1,7 @@
 #![cfg(feature = "coordinator")]
 mod common;
+#[path = "waves/diagnosis.rs"]
+mod diagnosis;
 #[path = "common/matrix.rs"]
 mod matrix;
 #[path = "waves/recovery.rs"]

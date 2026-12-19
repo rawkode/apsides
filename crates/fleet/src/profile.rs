@@ -136,6 +136,19 @@ pub struct Snapshot {
     pub observation: Observation,
 }
 
+/// Live diagnostic data. Never include node counts or sample age in build identity.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Telemetry {
+    pub epoch: u64,
+    pub profile_revision: u64,
+    pub capture_age_seconds: i64,
+    pub observation_age_seconds: i64,
+    pub valid_until: i64,
+    pub nodes_total: u32,
+    pub nodes_ready_schedulable: u32,
+}
+
 /// Raw observation made by a trusted reader.
 ///
 /// The caller must authenticate the API server, read the pinned namespace
@@ -281,6 +294,29 @@ impl Snapshot {
             timely(self.captured_at) && timely(now) && fresh(self.captured_at, now),
             "stale or future cluster evidence",
         )
+    }
+
+    /// Expose only current, policy-bound capacity diagnostics.
+    ///
+    /// # Errors
+    /// Rejects a stale observation, changed identity, signature or policy.
+    pub fn telemetry(
+        signed: &Signed<Self>,
+        binding: &str,
+        policy: &Cluster,
+        now: i64,
+    ) -> Result<Telemetry> {
+        Self::verified(signed, binding, policy, now)?;
+        let sample = &signed.payload;
+        Ok(Telemetry {
+            epoch: sample.epoch,
+            profile_revision: sample.profile.profile_revision,
+            capture_age_seconds: now.saturating_sub(sample.captured_at),
+            observation_age_seconds: now.saturating_sub(sample.observed_at()?.unix_timestamp()),
+            valid_until: sample.evidence_valid_until()?,
+            nodes_total: sample.observation.nodes_total,
+            nodes_ready_schedulable: sample.observation.nodes_ready_schedulable,
+        })
     }
 
     /// Authenticate before exposing the stable profile to the resolver.

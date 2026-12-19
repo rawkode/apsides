@@ -112,6 +112,12 @@ fn interrupted_native_phases_require_a_fresh_ticket_for_the_same_logical_executo
         lab.step("start 1 1")?;
         let stop = stopped(lab.ticket("qa")?, phase)?;
         lab.stop(&stop)?;
+        let status = super::Journal::diagnose(&lab.db, &lab.policy)?;
+        assert_eq!(status.targets["qa"].interrupted_phase, Some(phase));
+        assert_eq!(
+            status.targets["qa"].lifecycle,
+            fleet::waves::Lifecycle::Interrupted
+        );
         assert!(lab.authorize(&stop.ticket).is_err());
         assert!(!lab.anchored()?.eligible.iter().any(|s| s == "qa"));
         assert!(lab.step("start 1 1").is_err());

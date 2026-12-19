@@ -233,6 +233,12 @@ impl Journal {
     pub fn open(path: &Path, policy: Policy) -> Result<Self> {
         policy.validate()?;
         let db = connect(path, false)?;
+        Self::check_schema(&db)?;
+        read(&db, &policy)?;
+        Ok(Self { db, policy })
+    }
+
+    fn check_schema(db: &Connection) -> Result<()> {
         for (name, expected) in [("waves_v1", SCHEMA), ("clock_v1", CLOCK)] {
             let sql: String = db
                 .query_one("SELECT sql FROM sqlite_schema WHERE name=?1", [name], |r| {
@@ -241,8 +247,50 @@ impl Journal {
                 .map_err(|_| CORRUPT)?;
             require(sql == expected, "unknown delivery journal schema")?;
         }
-        read(&db, &policy)?;
-        Ok(Self { db, policy })
+        Ok(())
+    }
+
+    /// Read a witnessed point-in-time diagnosis without updating the clock.
+    /// This connection cannot authorize a reservation or mutate the journal.
+    ///
+    /// # Errors
+    /// Rejects untrusted state, clock regression and absent or expired witnesses.
+    pub fn diagnose(path: &Path, policy: &Policy) -> Result<super::Diagnosis> {
+        policy.validate()?;
+        require(path.is_absolute(), "absolute journal path required")?;
+        let mut db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| CORRUPT)?;
+        db.busy_timeout(Duration::from_secs(3))
+            .map_err(|_| CORRUPT)?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")
+            .map_err(|_| CORRUPT)?;
+        let tx = db.transaction().map_err(|_| CORRUPT)?;
+        let mode: String = tx
+            .query_one("PRAGMA journal_mode", [], |r| r.get(0))
+            .map_err(|_| CORRUPT)?;
+        require(mode == "wal", "unsafe delivery journal settings")?;
+        Self::check_schema(&tx)?;
+        let (record, head) = read(&tx, policy)?;
+        let high: i64 = tx
+            .query_one("SELECT now FROM clock_v1 WHERE id=1", [], |r| r.get(0))
+            .map_err(|_| CORRUPT)?;
+        let now = clock()?;
+        require(
+            now >= high && high >= record.book.clock,
+            "delivery clock regressed",
+        )?;
+        let until = anchored(policy, &head, now)?;
+        let diagnosis = record.book.diagnosis(head, policy, now, until)?;
+        tx.commit().map_err(|_| CORRUPT)?;
+        let end = clock()?;
+        require(
+            now <= end && end < until,
+            "checkpoint expired during diagnosis",
+        )?;
+        Ok(diagnosis)
     }
 
     /// # Errors
