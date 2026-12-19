@@ -392,9 +392,7 @@ impl Authority {
             if sample != placement.evidence_digest() {
                 return Err("placement differs from preflight".into());
             }
-            if proof != digest(&retention)? {
-                return Err("rollback availability differs from preflight".into());
-            }
+            retention.require_preflight(proof)?;
         }
         let authority_end = reservation.check_authority(&retention)?;
         reservation.check_placement(&placement, authority_end)?;

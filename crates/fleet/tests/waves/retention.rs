@@ -1,3 +1,6 @@
+#[path = "replay_custody.rs"]
+mod replay_custody;
+
 use super::{Lab, Signer, Test, Ticket, digest, now, signer};
 use fleet::{
     retention::{AVAILABILITY, Artifact, Availability, PIN, Pin, REBUILD, Rebuild, Reference},
@@ -51,9 +54,8 @@ fn report(lab: &Lab, key: &Signer, ticket: &Ticket) -> Test<Availability> {
 
 #[test]
 fn only_distinct_unexpired_custody_covers_the_exact_review() -> Test {
-    let mut lab = Lab::new()?;
     let key = signer()?;
-    lab.policy.retention_key = key.public_key();
+    let mut lab = Lab::with_custodian(false, key.public_key())?;
     lab.step("start 1 1")?;
     let ticket = lab.ticket("qa")?;
     let status = report(&lab, &key, &ticket)?;
@@ -106,18 +108,10 @@ fn only_distinct_unexpired_custody_covers_the_exact_review() -> Test {
     Ok(())
 }
 
-#[test]
-fn upgrade_needs_the_exact_physical_predecessor() -> Test {
-    let mut lab = Lab::new()?;
-    let key = signer()?;
-    lab.policy.retention_key = key.public_key();
-    lab.step("start 1 1")?;
-    let old = lab.ticket("qa")?;
-    let first = report(&lab, &key, &old)?;
-    first.check_baseline(&old, None)?;
+fn allocation(old: &Ticket) -> Test<deploy::GenerationAllocation> {
     let release = &old.subject.release;
     let names = deploy::allocation_names(&release.registry_uid, release.sequence)?;
-    let mut prior = deploy::GenerationAllocation {
+    Ok(deploy::GenerationAllocation {
         registry_uid: release.registry_uid.clone(),
         sequence: release.sequence,
         generation_id: names.generation_id,
@@ -126,7 +120,19 @@ fn upgrade_needs_the_exact_physical_predecessor() -> Test {
         artifact_digest: release.release_digest.clone(),
         ir_digest: release.ir_digest.clone(),
         inventory_metadata_digest: digest(&"inventory")?,
-    };
+    })
+}
+
+#[test]
+fn upgrade_needs_the_exact_physical_predecessor() -> Test {
+    let key = signer()?;
+    let mut lab = Lab::with_custodian(false, key.public_key())?;
+    lab.step("start 1 1")?;
+    let old = lab.ticket("qa")?;
+    let first = report(&lab, &key, &old)?;
+    first.check_baseline(&old, None)?;
+    let release = &old.subject.release;
+    let mut prior = allocation(&old)?;
     assert!(first.check_baseline(&old, Some(&prior)).is_err());
     lab.step("finish 1 1")?;
     lab.replace()?;
@@ -157,9 +163,8 @@ fn upgrade_needs_the_exact_physical_predecessor() -> Test {
 
 #[test]
 fn publisher_of_any_peer_cannot_cover_storage() -> Test {
-    let mut lab = Lab::new()?;
     let key = signer()?;
-    lab.policy.retention_key = key.public_key();
+    let mut lab = Lab::with_custodian(false, key.public_key())?;
     lab.step("start 1 1")?;
     let mut ticket = lab.ticket("qa")?;
     lab.review
@@ -182,9 +187,8 @@ fn publisher_of_any_peer_cannot_cover_storage() -> Test {
 
 #[test]
 fn trust_or_enrollment_change_requires_an_independently_approved_rebuild() -> Test {
-    let mut lab = Lab::new()?;
     let key = signer()?;
-    lab.policy.retention_key = key.public_key();
+    let mut lab = Lab::with_custodian(false, key.public_key())?;
     lab.step("start 1 1")?;
     let prior = archive(&lab, &key, &lab.ticket("qa")?)?;
     lab.step("finish 1 1")?;

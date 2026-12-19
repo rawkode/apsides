@@ -1,0 +1,28 @@
+{
+  "rebuild": [
+    "observe 3", "!preflight", "observe 4", "!preflight", "observe 6", "!preflight",
+    "observe 5", "preflight", "dispatch"
+  ],
+  "shortWindow": [
+    "observe 1", "!preflight", "observe 2", "!preflight", "observe 10", "!preflight",
+    "observe 0", "preflight", "dispatch"
+  ],
+  "reviewer": [
+    "observe 7", "!preflight", "observe 8", "!preflight", "observe 9", "!preflight",
+    "observe 0", "preflight", "tick", "dispatch"
+  ],
+  "rotation": [
+    "observe 0", "preflight", "renew", "!preflight", "!dispatch",
+    "observe 0", "!dispatch", "preflight", "dispatch"
+  ],
+  "expiry": [
+    "observe 0", "preflight", "tick", "tick", "!dispatch", "!preflight",
+    "observe 0", "!dispatch", "preflight", "dispatch"
+  ],
+  "replacedRegistry": [
+    "observe 0", "preflight", "replace", "!dispatch", "observe 5", "preflight", "!dispatch"
+  ],
+  "differentValidProof": [
+    "observe 5", "preflight", "observe 0", "!dispatch", "preflight", "dispatch"
+  ]
+}

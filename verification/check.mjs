@@ -19,6 +19,7 @@ const bounds = {
   profile: [6, 3, 'init'],
   waves: [5, 1, 'boundedInit'],
   recovery: [8, 1, 'init'],
+  custody: [7, 2, 'init'],
   occurrence: [8, 5, 'boundedInit'],
   routing: [8, 1, 'init'],
   failover: [8, 1, 'init'],
@@ -86,6 +87,8 @@ function verify(cwd, name, checker) {
     ['mutantRetention', 2], ['mutantReadback', 2])
   if (name === 'recovery') faults.push(['mutantApproval', 3], ['mutantRevision', 3],
     ['mutantExpiry', 3], ['mutantClaim', 5])
+  if (name === 'custody') faults.push(['mutantWindow', 2], ['mutantTicket', 3],
+    ['mutantExpiry', 5], ['mutantBaseline', 4], ['mutantPin', 4])
   for (const [mutation, limit] of faults) {
     const broken = check(mutation, limit, 12)
     assert.match(broken, /state invariant [0-9]+ violated/)

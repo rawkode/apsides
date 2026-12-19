@@ -182,6 +182,17 @@ impl Signed<Pin> {
 }
 
 impl Signed<Availability> {
+    /// Bind the separately executed preflight to the whole signed sample.
+    ///
+    /// # Errors
+    /// Rejects a changed report even if the next sample is independently valid.
+    pub fn require_preflight(&self, expected: &str) -> Result<()> {
+        require(
+            digest(self)? == expected,
+            "rollback availability differs from preflight",
+        )
+    }
+
     /// Check before credential exchange and again at each live boundary.
     ///
     /// # Errors
