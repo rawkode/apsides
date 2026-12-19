@@ -9,8 +9,12 @@ echo "$(jq -er "$pin.sha256" scripts/rusty-v8/pins.json)  $RUSTY_V8_ARCHIVE" | s
 export RUSTC_WORKSPACE_WRAPPER="$PWD/scripts/release/rustc.sh"
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+# A subsequent frozen resolution needs every locked crate, including non-host ones.
+cargo fetch --locked
 python3 scripts/package_cli.py --profile release --output "$RUNNER_TEMP/prefix" \
     --target-dir "$RUNNER_TEMP/build-target"
+python3 scripts/release/relocate.py --prefix "$RUNNER_TEMP/prefix" \
+    --target-dir "$RUNNER_TEMP/controller-target"
 stage=$(python3 scripts/release/gate.py stage --dist dist --prefix "$RUNNER_TEMP/prefix")
 echo "stage=$stage" >> "$GITHUB_OUTPUT"
 echo "Staged manifest SHA-256 $stage" >> "$GITHUB_STEP_SUMMARY"

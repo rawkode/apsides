@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/release"))
 import approval
 import gate
+import relocate
 import shop_evidence as shop
 
 COMMIT = "1" * 40
@@ -364,6 +365,54 @@ class ReleaseTests(unittest.TestCase):
         receipt.write_bytes(gate.encoded(evidence))
         (self.dist / gate.ARCHIVE).write_bytes(b"other")
         self.assertNotEqual(check(), 0)
+
+    def test_relocation_rejects_an_unlisted_file_or_a_link(self):
+        artifact = self.root / "compiled"
+        directory = artifact / "controller/src/handlers"
+        directory.mkdir(parents=True)
+        handlers = []
+        for index in range(12):
+            path = directory / f"{index}.js"
+            path.write_text(f"// handler {index}")
+            handlers.append({"id": str(index), "bundleSha256": gate.sha(path)})
+        (artifact / "ir.json").write_bytes(gate.encoded({"handlers": handlers}))
+        manifest = artifact / "manifest.json"
+        entries = {k: "sha256:" + v for k, v in relocate.files(artifact).items()}
+        manifest.write_bytes(gate.encoded({"files": entries}))
+        self.assertEqual(len(relocate.inspect(artifact)), 14)
+        extra = directory / "13.js"
+        extra.write_text("extra handler")
+        with self.assertRaisesRegex(ValueError, "incomplete compiled inventory"):
+            relocate.inspect(artifact)
+        entries["controller/src/handlers/13.js"] = "sha256:" + gate.sha(extra)
+        manifest.write_bytes(gate.encoded({"files": entries}))
+        with self.assertRaisesRegex(ValueError, "wrong reactive bundles"):
+            relocate.inspect(artifact)
+        extra.unlink()
+        extra.symlink_to("1.js")
+        with self.assertRaisesRegex(ValueError, "link in compiler output"):
+            relocate.inspect(artifact)
+
+    def test_relocation_requires_local_runtime_and_contained_dependencies(self):
+        root = self.root.resolve() / "compiled"
+        paths = [root / "controller/Cargo.toml", root / "workspace/crates/runtime/Cargo.toml",
+                 self.root / "external/Cargo.toml"]
+        for path in paths:
+            path.parent.mkdir(parents=True)
+            path.touch()
+        packages = [{"source": None, "manifest_path": str(p)} for p in paths]
+        relocate.check_paths({"packages": packages[:2]}, root)
+        for invalid in (packages[:1], packages):
+            with self.assertRaisesRegex(ValueError, "external path dependency"):
+                relocate.check_paths({"packages": invalid}, root)
+
+    def test_both_release_builds_check_relocation_before_staging(self):
+        self.assertEqual(WORKFLOW.count("run: bash scripts/release/build.sh"), 2)
+        script = (ROOT / "scripts/release/build.sh").read_text()
+        check = script.index("python3 scripts/release/relocate.py")
+        self.assertLess(script.index("cargo fetch --locked"), check)
+        self.assertLess(script.index("python3 scripts/package_cli.py"), check)
+        self.assertLess(check, script.index("python3 scripts/release/gate.py stage"))
 
     def test_manual_isolated_signer_and_pinned_actions(self):
         build, sign = WORKFLOW.split("\n  sign:\n")

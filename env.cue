@@ -54,6 +54,11 @@ tasks: {
 	}
 	packageCli: {command: "python3", args: ["scripts/package_cli.py", "--output", "work/aps-distribution", "--target-dir", "work/cli-package-target"]}
 	packageCliTest: {command: "python3", args: ["tests/test_package_cli.py"]}
+	packageCliRelocationTest: {
+		dependsOn: [packageCli]
+		command: "sh"
+		args: ["-c", "cargo fetch --locked && python3 scripts/release/relocate.py --prefix work/aps-distribution --target-dir work/cli-relocation-target"]
+	}
 	cnpgCleanupTypes: {
 		dependsOn: [install]
 		command: "sh"
