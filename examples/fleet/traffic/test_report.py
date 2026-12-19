@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
-from fleet_check import TRAFFIC_IMAGES, check_routing, check_traffic, probe_digest
+from fleet_check import TRAFFIC_IMAGES, check_routing, check_traffic, podinfo_config, probe_digest
 
 
 class ReportTest(unittest.TestCase):
@@ -73,16 +73,32 @@ class ReportTest(unittest.TestCase):
                 "candidateDigest": "sha256:" + "d" * 64, "inputDigest": "sha256:" + cohort * 64,
                 "irDigest": "sha256:" + cohort * 63 + "f", "certificateSha256": cohort * 64,
                 "tlsValidUntil": 300, "observedAt": at, "expiresAt": at + 120,
-                "observationSequence": 2 if rotated else 1, "reviewRevision": 3 if rotated else 1,
+                "observationSequence": 7 if rotated else 6, "reviewRevision": 3 if rotated else 1,
                 "reviewDigest": "sha256:" + ("e" if rotated else "f") * 64,
             }
+            row["expectedConfigSha256"] = podinfo_config(target, host)[1]
+            row["replicaConfigSha256"] = {cohort * 11 + str(i): row["expectedConfigSha256"]
+                                          for i in range(row["replicasVerified"])}
             row["evidenceDigest"] = probe_digest(row)
             return row
 
         sites = ("stg-eu", "stg-us")
         before = {k: sample(k, False) for k in sites}
         after = {k: sample(k, True) for k in sites}
+        trial = {"whileStale": "refused", "afterReplacement": "eligible"}
+        for index, field in enumerate(("before", "stale", "after"), 2):
+            row = deepcopy(before["stg-us"])
+            row["observationSequence"] = index
+            last = row["replicaConfigSha256"].pop("c" * 11 + "2")
+            if field == "stale":
+                row["failure"] = "staleConfig"
+                del row["reported"]
+                last = podinfo_config("stg-us", "previous.us.staging.example.com")[1]
+            row["replicaConfigSha256"]["d" * 11 + str(index)] = last
+            row["evidenceDigest"] = probe_digest(row)
+            trial[field] = row
         report = {
+            "mixedReplicas": trial,
             "audit": {"anchored": True, "replayed": True}, "productionTouched": False,
             "mode": "local-containers-and-isolated-apis", "approval": "test keys",
             "qa": "simulated", "registry": "simulated",
@@ -94,6 +110,17 @@ class ReportTest(unittest.TestCase):
                          "usObjects": "unchanged", "oldListener": "refused",
                          "preprodBeforeReadback": "held", "preprod": "eligible", "newEvidence": after}}
         check_traffic(report)
+        for field, key, value in (("stale", "failure", "probe"), ("stale", "observationSequence", 2),
+                                  ("after", "replicaConfigSha256", trial["before"]["replicaConfigSha256"]),
+                                  ("after", "serviceUid", before["stg-eu"]["serviceUid"]),
+                                  ("stale", "replicaConfigSha256", trial["after"]["replicaConfigSha256"]),
+                                  ("before", "expectedConfigSha256", "0" * 64)):
+            changed = deepcopy(report)
+            row = changed["mixedReplicas"][field]
+            row[key] = value
+            row["evidenceDigest"] = probe_digest(row)
+            with self.subTest(phase=field, key=key), self.assertRaises(RuntimeError):
+                check_traffic(changed)
         for site in sites:
             for key in after[site]:
                 changed = deepcopy(report)
@@ -104,6 +131,8 @@ class ReportTest(unittest.TestCase):
                     ("reported", before["stg-eu"]["reported"]),
                     ("reported", {**after[site]["reported"], "image": "other"}),
                     ("certificateSha256", "invalid"), ("tlsValidUntil", 260),
+                    ("expectedConfigSha256", "f" * 64), ("replicaConfigSha256", {}),
+                    ("replicaConfigSha256", trial["stale"]["replicaConfigSha256"]),
                     ("deploymentUid", "invalid"), ("irDigest", "sha256:abc"),
                     ("reviewDigest", before[site]["reviewDigest"]), ("observationSequence", 1),
                     ("observedAt", 100), ("expiresAt", 259), ("reviewRevision", 1)):

@@ -240,9 +240,28 @@ def probe_digest(probe):
     return "sha256:" + sha256(raw).hexdigest()
 
 
-def check_probe(row, target, rotated):
+def podinfo_config(target, host):
+    identity = {"target": target, "image": TRAFFIC_IMAGES["blue"], "url": "https://" + host}
+    raw = json.dumps(identity, separators=(",", ":")).encode()
+    return identity, sha256(raw).hexdigest()
+
+
+def check_probe(row, target, rotated, *, mixed=False):
     eu = target == "stg-eu"
     host = ("shop.next." if eu and rotated else "shop.") + ("eu" if eu else "us") + ".staging.example.com"
+    identity, expected = podinfo_config(target, host)
+    replicas = row.get("replicaConfigSha256")
+    if (not isinstance(replicas, dict) or len(replicas) != row["replicasVerified"]
+            or any(not re.fullmatch("[a-f0-9]{12}", uid) for uid in replicas)
+            or row["expectedConfigSha256"] != expected):
+        raise RuntimeError("incomplete replica config evidence")
+    if mixed:
+        _, previous = podinfo_config("stg-us", "previous.us.staging.example.com")
+        if ("reported" in row or row["failure"] != "staleConfig"
+                or sorted(replicas.values()) != sorted([expected, expected, previous])):
+            raise RuntimeError("missing stale replica")
+    elif "failure" in row or row["reported"] != identity or set(replicas.values()) != {expected}:
+        raise RuntimeError("incorrect replica config")
     digests = ("irDigest", "candidateDigest", "inputDigest", "reviewDigest")
     numeric = ("reviewRevision", "observationSequence", "observedAt", "expiresAt",
                "tlsValidUntil", "deploymentGeneration", "replicasVerified")
@@ -252,7 +271,6 @@ def check_probe(row, target, rotated):
             or any(not re.fullmatch("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}", row[k])
                    for k in ("deploymentUid", "serviceUid"))
             or row["hostname"] != host or row["version"] != "6.17.0"
-            or row["reported"] != {"target": target, "url": "https://" + host, "image": TRAFFIC_IMAGES["blue"]}
             or row["ingressClass"] != ("nginx-internal" if eu else "gateway-us")
             or not re.fullmatch("[a-f0-9]{64}", row["certificateSha256"])
             or row["expiresAt"] != row["observedAt"] + 120 or row["tlsValidUntil"] <= row["expiresAt"]
@@ -291,6 +309,28 @@ def check_probes(old, new):
         raise RuntimeError("US identity changed during EU rotation")
 
 
+def check_replacement(trial, staging):
+    before, stale, after = (trial[name] for name in ("before", "stale", "after"))
+    us, eu = staging["stg-us"], staging["stg-eu"]
+    stable = ("candidateDigest", "reviewDigest", "inputDigest", "irDigest", "deploymentUid", "serviceUid")
+    for row in (before, stale, after):
+        check_probe(row, "stg-us", False, mixed=row is stale)
+        if any(row[k] != us[k] for k in stable):
+            raise RuntimeError("replacement changed the reviewed workload")
+    current = stale["expectedConfigSha256"]
+    retained = {k for k, v in stale["replicaConfigSha256"].items() if v == current}
+    pools = [set(r["replicaConfigSha256"]) for r in (before, stale, after)]
+    if (trial["whileStale"] != "refused" or trial["afterReplacement"] != "eligible"
+            or any(a & b != retained for a, b in ((pools[0], pools[1]), (pools[1], pools[2]), (pools[0], pools[2])))
+            or not eu["observedAt"] <= before["observedAt"] <= stale["observedAt"] <= after["observedAt"]
+            or not after["observedAt"] <= us["observedAt"] < eu["expiresAt"]
+            or stale["observedAt"] >= before["expiresAt"]
+            or stale["observationSequence"] != before["observationSequence"] + 1
+            or after["observationSequence"] != stale["observationSequence"] + 1
+            or us["observationSequence"] != after["observationSequence"] + 2):
+        raise RuntimeError("missing refusal or recovery with two retained replicas")
+
+
 def check_traffic(summary):
     if (summary["mode"] != "local-containers-and-isolated-apis" or summary["approval"] != "test keys"
             or summary["qa"] != "simulated" or summary["registry"] != "simulated"
@@ -305,6 +345,7 @@ def check_traffic(summary):
     old = summary["staging"]
     new = rotation["newEvidence"]
     check_probes(old, new)
+    check_replacement(summary["mixedReplicas"], old)
     before, after = old["stg-eu"], new["stg-eu"]
     if (rotation["changed"] != ["stg-eu"] or rotation["retained"] != ["qa", "stg-us"]
             or rotation["candidate"] != "unchanged" or rotation["euHost"] != "shop.next.eu.staging.example.com"
