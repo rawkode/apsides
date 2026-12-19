@@ -6,8 +6,87 @@ use acceptance::{
     scenario::{self, Scenario},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
 use tokio::{process::Command, time::timeout};
+
+// Check the configuration experiment independently of the partner's
+// success flag. A Ready Pod alone says nothing about its loaded values.
+fn verified_configuration(value: &Value) -> bool {
+    let fresh = |samples: &Value| {
+        let Some([first, next]) = samples.as_array().map(Vec::as_slice) else {
+            return false;
+        };
+        matches!((first.as_u64(), next.as_u64()), (Some(a), Some(b)) if 0 < a && a < b)
+    };
+    let delivery = &value["B7"];
+    let recovery = &value["B8"];
+    let mut identities = BTreeSet::new();
+    for key in [
+        &delivery["reader"],
+        &delivery["replacement"],
+        &delivery["settings"],
+        &recovery["original"],
+        &recovery["recovered"],
+        &recovery["rollback"],
+        &recovery["candidate"],
+    ] {
+        let Some(uid) = key.as_str() else {
+            return false;
+        };
+        if uid.len() != 36
+            || !uid.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit() && !b.is_ascii_uppercase(),
+            })
+            || uid == "00000000-0000-0000-0000-000000000000"
+            || !identities.insert(uid)
+        {
+            return false;
+        }
+    }
+    delivery["order"] == json!(["environment", "volume", "subPath"])
+        && delivery["observed"] == json!(["AAA", "ABA", "BBB"])
+        && delivery["restarts"] == 0
+        && recovery["observed"] == json!(["AAA", "AAA", "AAA"])
+        && recovery["exitCode"] == 7
+        && fresh(&delivery["samePodSamples"])
+        && fresh(&recovery["samePodSamples"])
+}
+
+#[test]
+fn configuration_requires_fresh_reports_from_the_original_and_recreated_pods() {
+    let uid = |i: u8| format!("ccff2211-6ab3-4dd9-a51c-950c3e8603d{i}");
+    let report = json!({
+        "B7": {
+            "reader": uid(1), "replacement": uid(2), "settings": uid(3),
+            "order": ["environment", "volume", "subPath"], "restarts": 0,
+            "observed": ["AAA", "ABA", "BBB"], "samePodSamples": [1, 50]
+        },
+        "B8": {
+            "original": uid(4), "recovered": uid(5), "candidate": uid(6), "rollback": uid(7),
+            "observed": ["AAA", "AAA", "AAA"], "samePodSamples": [3, 70], "exitCode": 7
+        },
+    });
+    assert!(verified_configuration(&report));
+    for (case, field, changed) in [
+        ("B7", "observed", json!(["AAA", "AAA", "BBB"])),
+        ("B7", "samePodSamples", json!([41, 41])),
+        ("B7", "restarts", json!(false)),
+        ("B8", "samePodSamples", json!([4, 3])),
+        ("B8", "rollback", json!(uid(3))),
+        ("B8", "recovered", json!(uid(4))),
+        ("B8", "candidate", Value::Null),
+        ("B8", "exitCode", json!(137)),
+    ] {
+        let mut inconsistent = report.clone();
+        inconsistent[case][field] = changed;
+        assert!(!verified_configuration(&inconsistent));
+    }
+}
 
 async fn exercise(scenario: &mut Scenario<'_>, partner: &str, profile: &str) -> Result {
     let candidate = Candidate::read(&scenario.inputs.handler_output_release)?;
@@ -61,7 +140,8 @@ async fn exercise(scenario: &mut Scenario<'_>, partner: &str, profile: &str) -> 
         output.status.success()
             && evidence["partner"] == partner
             && evidence["profile"] == profile
-            && evidence["passed"] == true,
+            && evidence["passed"] == true
+            && verified_configuration(&evidence["config"]),
         "partner reconciliation failed, see partner.json",
     )?;
     scenario.recorder.check("partner-reconciliation", &evidence);
