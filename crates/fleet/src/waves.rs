@@ -1,7 +1,7 @@
 //! Same-candidate promotion and recovery for an authenticated release graph.
 //!
-//! All four decisions (review, production, read-back and recovery) have
-//! independent trust roots. A controller commit does not establish health.
+//! Review, production, read-back, rollback custody, recovery and checkpointing
+//! have independent trust roots. A controller commit does not establish health.
 mod admission;
 mod recovery;
 mod storage;
@@ -387,6 +387,12 @@ impl Review {
                 && graph.targets.keys().eq(self.releases.keys())
                 && graph.targets.keys().eq(policy.targets.keys()),
             "review differs from protected fleet",
+        )?;
+        policy.independent_custody(
+            graph
+                .targets
+                .values()
+                .map(|t| t.input.profile.publisher_key.as_str()),
         )?;
         let mut stages = BTreeSet::new();
         let mut domains = BTreeSet::new();

@@ -1,13 +1,16 @@
 //! Rollback archives are content-addressed. Only an independent storage
 //! custodian can attest retention or report a successful restore probe.
 use crate::{
-    Error, Result, label, require, sha256,
-    signature::Signed,
+    Error, Result,
+    catalog::{Platform, Stage},
+    label, require, sha256,
+    signature::{Signed, public_key},
     waves::{Policy, Review, Ticket},
 };
 use compiler_core::digest;
 use serde::{Deserialize, Serialize};
 
+pub const REBUILD: &str = "apsides.dev/rollback-rebuild/v1";
 pub const PIN: &str = "apsides.dev/rollback-archive/v1";
 pub const AVAILABILITY: &str = "apsides.dev/rollback-availability/v1";
 
@@ -49,6 +52,19 @@ pub struct Pin {
     pub dependency_receipt_digest: String,
 }
 
+/// After enrollment or signing trust rotates, preserve the historical
+/// allocation and require a separately reviewed rebuild of its exact source
+/// vector and image.
+///
+/// Neither this approval nor custody authorizes deployment.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Rebuild {
+    pub ticket_digest: String,
+    pub previous_digest: String,
+    pub replacement: Signed<Pin>,
+}
+
 /// Fresh re-read of both sides of an upgrade, bound to a single CI ticket.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -60,6 +76,39 @@ pub struct Availability {
     pub current: Signed<Pin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous: Option<Signed<Pin>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rebuild: Option<Signed<Rebuild>>,
+}
+
+impl Policy {
+    pub(crate) fn independent_custody<'a>(
+        &self,
+        keys: impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        let retention = public_key(&self.retention_key)?;
+        for publisher in keys {
+            require(
+                retention != public_key(publisher)?,
+                "cluster publishers cannot attest rollback custody",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Require independent storage custody across the complete current fleet.
+    ///
+    /// # Errors
+    /// Rejects a different application or inventory and reused signing keys.
+    pub fn check_custody(&self, platform: &Platform) -> Result<()> {
+        self.validate()?;
+        require(
+            self.repository == platform.repository
+                && self.application == platform.application
+                && self.targets == platform.targets,
+            "rollback fleet policy differs from enrollment",
+        )?;
+        self.independent_custody(platform.clusters.values().map(|c| c.publisher_key.as_str()))
+    }
 }
 
 impl Reference {
@@ -147,6 +196,13 @@ impl Signed<Availability> {
         let status = self.verify(AVAILABILITY, &policy.retention_key)?;
         let id = &ticket.subject.target;
         let release = &ticket.subject.release;
+        policy.independent_custody(
+            review
+                .resolution
+                .targets
+                .values()
+                .map(|t| t.input.profile.publisher_key.as_str()),
+        )?;
         let input = review.resolution.checked_target(id)?;
         let at = status.observed_at;
         require(
@@ -159,6 +215,7 @@ impl Signed<Availability> {
                 && now < status.expires_at
                 && status.expires_at <= at.saturating_add(300)
                 && status.expires_at <= review.expires_at
+                && status.expires_at <= review.retain_until
                 && sha256(&status.readback_digest),
             "stale or mismatched rollback availability",
         )?;
@@ -178,7 +235,37 @@ impl Signed<Availability> {
             "retention differs from the approved release or rollback baseline",
         )?;
         if let Some(previous) = &status.previous {
-            previous.retained(policy, review, id, at)?;
+            let prior = previous.retained(policy, review, id, at)?;
+            let rollback = if let Some(rebuild) = &status.rebuild {
+                let key = if input.stage == Stage::Production {
+                    &policy.production_key
+                } else {
+                    &policy.review_key
+                };
+                let approval = rebuild.verify(REBUILD, key)?;
+                let replacement = approval.replacement.retained(policy, review, id, at)?;
+                require(
+                    approval.ticket_digest == status.ticket_digest
+                        && approval.previous_digest == digest(previous)?
+                        && replacement.candidate_digest == prior.candidate_digest
+                        && replacement.sources_digest == prior.sources_digest
+                        && replacement.image == prior.image,
+                    "rollback rebuild differs from predecessor or ticket",
+                )?;
+                replacement
+            } else {
+                prior
+            };
+            require(
+                rollback.enrollment_digest == current.enrollment_digest
+                    && rollback.artifact()?.trust_policy_digest == artifact.trust_policy_digest,
+                "predecessor requires a verified rebuild under current enrollment and trust",
+            )?;
+        } else {
+            require(
+                status.rebuild.is_none(),
+                "rollback rebuild without a predecessor",
+            )?;
         }
         Ok(status)
     }

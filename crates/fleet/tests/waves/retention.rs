@@ -1,6 +1,6 @@
 use super::{Lab, Signer, Test, Ticket, digest, now, signer};
 use fleet::{
-    retention::{AVAILABILITY, Artifact, Availability, PIN, Pin, Reference},
+    retention::{AVAILABILITY, Artifact, Availability, PIN, Pin, REBUILD, Rebuild, Reference},
     signature::Signed,
 };
 
@@ -45,6 +45,7 @@ fn report(lab: &Lab, key: &Signer, ticket: &Ticket) -> Test<Availability> {
         readback_digest: digest(&"readback")?,
         current: archive(lab, key, ticket)?,
         previous: None,
+        rebuild: None,
     })
 }
 
@@ -151,5 +152,80 @@ fn upgrade_needs_the_exact_physical_predecessor() -> Test {
         .artifact_digest
         .clone_from(&ticket.subject.release.release_digest);
     assert!(next.check_baseline(&ticket, Some(&prior)).is_err());
+    Ok(())
+}
+
+#[test]
+fn publisher_of_any_peer_cannot_cover_storage() -> Test {
+    let mut lab = Lab::new()?;
+    let key = signer()?;
+    lab.policy.retention_key = key.public_key();
+    lab.step("start 1 1")?;
+    let mut ticket = lab.ticket("qa")?;
+    lab.review
+        .resolution
+        .targets
+        .get_mut("stg-us")
+        .ok_or("missing peer")?
+        .input
+        .profile
+        .publisher_key = key.public_key();
+    ticket.subject = lab.review.subject("qa")?;
+    let status = key.sign(AVAILABILITY, report(&lab, &key, &ticket)?)?;
+    let error = status
+        .check(&lab.policy, &lab.review, &ticket, now()?)
+        .err()
+        .ok_or("accepted publisher")?;
+    assert!(error.to_string().contains("publishers cannot attest"));
+    Ok(())
+}
+
+#[test]
+fn trust_or_enrollment_change_requires_an_independently_approved_rebuild() -> Test {
+    let mut lab = Lab::new()?;
+    let key = signer()?;
+    lab.policy.retention_key = key.public_key();
+    lab.step("start 1 1")?;
+    let prior = archive(&lab, &key, &lab.ticket("qa")?)?;
+    lab.step("finish 1 1")?;
+    lab.replace()?;
+    lab.step("start 1 2")?;
+    let ticket = lab.ticket("qa")?;
+    let check = |a: Availability| -> Test<bool> {
+        let status = key.sign(AVAILABILITY, a)?;
+        Ok(status
+            .check(&lab.policy, &lab.review, &ticket, now()?)
+            .is_ok())
+    };
+    for rotation in ["trust", "enrollment"] {
+        let mut changed = prior.payload.clone();
+        if rotation == "trust" {
+            changed
+                .archive
+                .artifact
+                .as_mut()
+                .ok_or("missing artifact")?
+                .trust_policy_digest = digest(&"old roots")?;
+        } else {
+            changed.archive.enrollment_digest = digest(&"old enrollment")?;
+        }
+        changed.archive.manifest_digest = digest(&rotation)?;
+        let previous = key.sign(PIN, changed)?;
+        let mut current = report(&lab, &key, &ticket)?;
+        current.previous = Some(previous.clone());
+        assert!(!check(current.clone())?);
+        let mut approval = Rebuild {
+            ticket_digest: current.ticket_digest.clone(),
+            previous_digest: digest(&previous)?,
+            replacement: prior.clone(),
+        };
+        current.rebuild = Some(key.sign(REBUILD, approval.clone())?);
+        assert!(!check(current.clone())?);
+        current.rebuild = Some(lab.owner.sign(REBUILD, approval.clone())?);
+        assert!(check(current.clone())?);
+        approval.replacement = current.current.clone();
+        current.rebuild = Some(lab.owner.sign(REBUILD, approval)?);
+        assert!(!check(current)?);
+    }
     Ok(())
 }
