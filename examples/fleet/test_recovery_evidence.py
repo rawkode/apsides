@@ -36,7 +36,8 @@ class RecoveryEvidence(unittest.TestCase):
             with self.subTest(field=key), self.assertRaises(RuntimeError):
                 check_claim({**complete, key: value})
         for key, value in (("resourceVersion", "147"), ("logicalExecutor", "executor-b"),
-                           ("phase", "Activated"), ("revision", 2), ("storedDigest", digest("other"))):
+                           ("phase", "Activated"), ("revision", 2), ("revision", True),
+                           ("upgrade", 0), ("drainStarted", 0), ("storedDigest", digest("other"))):
             changed = deepcopy(complete)
             changed["after"][key] = value
             with self.subTest(change=key), self.assertRaises(RuntimeError):

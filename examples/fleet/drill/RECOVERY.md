@@ -5,11 +5,13 @@ Use this procedure for an **existing, unfinished native transition**. A CI retry
 | Independent read-back | Coordinator decision |
 |---|---|
 | No native allocation or effect, predecessor unchanged | After proof of drain, use `abandon` and review the observed next sequence. |
-| Exact committed successor, acknowledgement lost | Use `reconcile` with independent receipt and drain. Review again and collect fresh health. |
+| Exact committed successor, acknowledgement lost | Use `reconcile` with independent receipt and drain. This sets a baseline only. Review the observed next sequence with the recovered generation as predecessor. Activate that new allocation, obtain an independent receipt and collect fresh health. |
 | Planned, Staged, Quiesced, Activated or Cleaning on the same protected allocation | Stop, re-review and claim as described below. |
 | Blocked, contradictory, missing after allocation, expired preview, changed identity or lost witness | Hold. Investigate using the last trusted journal heads, registry, provider and independent audit. Never reset the journal to release a reservation. |
 
 The platform's recovery officer must be able to stop the job, prevent further issuance to that attempt, retire its outstanding credentials and prove every prior request has settled. Expiry alone does not establish drain. A Kubernetes TokenRequest can remain usable after the CI process exits. If the required fencing mechanism replaces the approved ServiceAccount, binding Secret or identity approval, this protocol refuses takeover. An operator must recover that platform separately.
+
+This is a new fleet journal contract. Provision new journals for this release. Earlier experimental tickets without `targetDigest` do not replay. Keep prior journals and witnesses with the matching reader, settle outstanding work and independently verify each baseline before re-enrollment. There is no in-place migration or safe empty-journal fallback.
 
 ## Before a replacement job
 

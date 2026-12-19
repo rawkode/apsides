@@ -24,8 +24,12 @@ def check_claim(report):
     before, after = report["before"], report["after"]
     uid = report["registryUid"]
     name = base64.b32encode(UUID(uid).bytes).decode().lower().rstrip("=") + "-1"
-    raw = json.dumps(["recovery", before], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    ticket = "sha256:" + sha256(raw.encode()).hexdigest()
+    def canonical(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
+
+    ticket = "sha256:" + sha256(canonical(["recovery", before])).hexdigest()
+    fields = {"registryUid", "resourceVersion", "transition", "generation", "logicalExecutor",
+              "revision", "phase", "storedDigest", "upgrade", "drainStarted"}
     if (report["successfulClaims"] != 1 or type(report["successfulClaims"]) is not int
             or report["loser"] != 409 or report["replay"] != "held"
             or before["phase"] != "Staged" or before["logicalExecutor"] != "executor-a"
@@ -37,7 +41,8 @@ def check_claim(report):
             or report["observedDigest"] != before["storedDigest"]
             or any(not re.fullmatch("[1-9][0-9]*", p["resourceVersion"]) for p in (before, after))
             or before["resourceVersion"] == after["resourceVersion"]
-            or {**before, "resourceVersion": after["resourceVersion"]} != after
+            or set(before) != fields
+            or canonical({**before, "resourceVersion": after["resourceVersion"]}) != canonical(after)
             or report["authorityWrite"] != 403 or report["registryList"] != 403
             or report["ticket"] != ticket or report["observedTicket"] != ticket
             or report["kubernetes"] != "v1.34.3"
