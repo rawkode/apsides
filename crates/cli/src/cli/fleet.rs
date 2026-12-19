@@ -76,6 +76,13 @@ pub enum Action {
     Archive(Archive),
     /// Recover retained files after fresh enrollment and custody checks, without deploying.
     Restore(Restore),
+    /// Explain witnessed delivery holds alongside current signed cluster observations.
+    Diagnose {
+        #[command(flatten)]
+        inputs: Inputs,
+        #[command(flatten)]
+        store: Store,
+    },
     /// Compare a previously reviewed plan with a freshly resolved fleet.
     Triage {
         #[command(flatten)]

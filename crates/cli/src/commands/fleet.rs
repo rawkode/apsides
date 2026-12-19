@@ -3,6 +3,7 @@ pub(crate) mod activation;
 mod admission;
 mod archive;
 mod compile;
+mod diagnosis;
 mod discovery;
 mod exchange;
 mod journal;
@@ -119,6 +120,7 @@ pub fn command(action: &Action) -> Result<()> {
         Action::Resolve(inputs) => report::emit(&resolve(inputs)?),
         Action::Archive(args) => report::emit(&archive::create(args)?),
         Action::Restore(args) => report::emit(&archive::restore(args)?),
+        Action::Diagnose { inputs, store } => report::emit(&diagnosis::inspect(inputs, store)?),
         Action::Triage { inputs, previous } => {
             let previous: Resolution = document(previous, "previous plan")?;
             let current = resolve(inputs)?;
