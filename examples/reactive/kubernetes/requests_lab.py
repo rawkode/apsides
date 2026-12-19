@@ -66,13 +66,15 @@ class Requests:
         measurements.errors += int(response.status >= 400)
         measurements.durations.append(elapsed)
 
-    def window(self, weight, *, faults=False):
+    def window(self, weight, *, faults=False, midpoint=None):
         check(weight in (0, 5, 25, 50, 100), "unsupported traffic share")
         # At 5% use 20,000 requests to obtain 1,000 candidate samples. At
         # full cutover keep the reference on a separate non-live probe path.
         total = {0: 1000, 5: 20_000, 25: 4000, 50: 2000, 100: 1000}[weight]
         blue, green = Samples(), Samples()
         for i in range(total):
+            if midpoint and i == total // 2:
+                midpoint()
             if (i * 37) % 100 < weight:
                 self.send("green", green, fault=faults and green.count % 50 == 0)
             else:

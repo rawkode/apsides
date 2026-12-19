@@ -3,8 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 import time
 
-from effects import Analysis, image, revision, verify_ready
-from objects import check, identity
+from effects import Analysis, image, ready, revision, verify_ready
+from objects import check, identity, refused
 from requests_lab import HOST, IMAGES, STABLE, Requests, Samples, applications
 
 
@@ -111,12 +111,35 @@ def canary(owners, reader):
         check(owners.change_weight(route, record) == expected, "unexpected canary action")
         samples.append({**window, "decision": record.result["decision"], "reason": record.result["reason"]})
     owners.acknowledge(route)
-    recovery = reader.window(owners.current_weight(route, 0))
+
+    def observe_recovery(interrupt=None):
+        previous = owners.acknowledgements[route.name]
+        before = bindings(owners)
+        measured = reader.window(owners.current_weight(route, 0), midpoint=interrupt)
+        check(previous == owners.acknowledgements[route.name]
+              and previous.route == revision(route.read()) and before == bindings(owners),
+              "moving recovery evidence")
+        owners.current_weight(route, 0)
+        return measured
+
+    def refresh_route():
+        # Even an identical decision with a newer status version needs a
+        # fresh observation window. The actual API stores both status writes.
+        owners.lab.now += 1
+        owners.acknowledge(route)
+
+    def refresh_backend():
+        ready(owners.workloads["blue"], False)
+        ready(owners.workloads["blue"])
+
+    refused(lambda: observe_recovery(refresh_route), "moving recovery evidence")
+    refused(lambda: observe_recovery(refresh_backend), "moving recovery evidence")
+    recovery = observe_recovery()
     check(route.writes == 4 and recovery["liveStableRequests"] == 1000 and not recovery["candidate"]
           and samples[-1]["candidate"]["errors"] == 20, "unverified canary recovery")
     return {"weights": [item["weight"] for item in samples[:-1]] + [recovery["weight"]],
             "measurements": samples, "abort": samples[-1]["reason"], "dwell": "simulated",
-            "recovery": recovery}
+            "recovery": recovery, "routeDrift": "held", "backendDrift": "held"}
 
 
 def exercise(owners):

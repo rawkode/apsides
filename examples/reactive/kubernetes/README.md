@@ -152,7 +152,11 @@ The canary client reads acknowledged HTTPRoute weights and sends 20,000
 requests at 5% and 4,000 at 25%, then 2,000 at 50%. At 100% it takes a
 separate 1,000-request stable reference. Healthy full traffic completes the
 rollout. A subsequent failing window drives a return to 0% candidate traffic.
-The final 1,000 requests must reach blue with no errors.
+The owner checks the acknowledged zero weight and enrolled backend revisions
+before and after sampling. It discards two 1,000-request windows interrupted
+by a refreshed route acknowledgement or a change in blue health. Only the
+fresh, uninterrupted 1,000 requests may confirm recovery, all on blue with
+no errors.
 
 These are real loopback requests routed by the lab client. The status writer,
 300-second clock advances and Gateway acknowledgement are simulated.
