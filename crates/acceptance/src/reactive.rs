@@ -184,9 +184,10 @@ fn expected_body(uid: &str, edit: Edit) -> String {
 
 // The API defaults the downward API version. No admission changes to the
 // command or the four startup values are expected in this isolated cluster.
-fn serves_reviewed_flags(pod: &Value, wanted: &Value) -> bool {
+fn serves_reviewed_flags(pod: &Value, template: &Value) -> bool {
     let spec = &pod["spec"];
     let actual = &spec["containers"][0];
+    let wanted = &template["containers"][0];
     let mut env = wanted["env"].clone();
     let Some(vars) = env.as_array_mut().filter(|vars| vars.len() == 4) else {
         return false;
@@ -199,8 +200,15 @@ fn serves_reviewed_flags(pod: &Value, wanted: &Value) -> bool {
     spec["containers"]
         .as_array()
         .is_some_and(|cs| cs.len() == 1)
-        && spec["initContainers"].is_null()
+        && ["initContainers", "ephemeralContainers", "hostAliases"]
+            .iter()
+            .all(|key| spec[*key].is_null())
+        && ["hostNetwork", "hostPID", "hostIPC", "shareProcessNamespace"]
+            .iter()
+            .all(|key| spec[*key].is_null() || spec[*key] == false)
         && spec["automountServiceAccountToken"] == false
+        && spec["securityContext"] == template["securityContext"]
+        && spec["volumes"] == template["volumes"]
         && actual["name"] == "storefront"
         && actual["command"].is_array()
         && actual["image"].is_string()
@@ -210,13 +218,21 @@ fn serves_reviewed_flags(pod: &Value, wanted: &Value) -> bool {
             "args",
             "securityContext",
             "volumeMounts",
+            "resources",
+            "lifecycle",
+            "startupProbe",
+            "livenessProbe",
+            "workingDir",
         ]
         .iter()
         .all(|key| actual[*key] == wanted[*key])
         && actual["envFrom"].is_null()
         && actual["env"] == env
-        && actual["readinessProbe"]["httpGet"]["path"] == "/flags"
-        && actual["readinessProbe"]["httpGet"]["port"] == 8080
+        && actual["readinessProbe"]
+            == json!({
+                "httpGet":{"path":"/flags","port":8080,"scheme":"HTTP"},
+                "periodSeconds":3,"failureThreshold":3,"successThreshold":1,"timeoutSeconds":1
+            })
 }
 
 fn replica(
@@ -284,7 +300,7 @@ async fn snapshot(objects: &Objects, plan: &CompiledPlan, edit: Edit) -> Result<
         .iter()
         .find(|r| r.kind == "Deployment" && r.name == DOMAIN)
         .ok_or_else(|| Error::Check("missing reviewed shop Deployment".into()))?;
-    let wanted = &desired.desired["spec"]["template"]["spec"]["containers"][0];
+    let wanted = &desired.desired["spec"]["template"]["spec"];
     let mut sets = BTreeMap::new();
     let mut active = None;
     for rs in objects

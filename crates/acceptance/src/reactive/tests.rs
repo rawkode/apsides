@@ -12,19 +12,29 @@ fn environment() -> Value {
 #[test]
 fn only_the_reviewed_ready_replica_can_report_its_own_flags() -> Result {
     let wanted = json!({
-        "name":"storefront","command":["serve"],"image":"shop","env":environment(),
-        "readinessProbe":{"httpGet":{"path":"/flags","port":8080}}
+        "securityContext":{"runAsUser":101},
+        "volumes":[{"name":"scratch","emptyDir":{"medium":"Memory","sizeLimit":"4Mi"}}],
+        "automountServiceAccountToken":false,
+        "containers":[{
+            "name":"storefront","command":["serve"],"image":"shop","env":environment(),
+            "volumeMounts":[{"name":"scratch","mountPath":"/tmp"}],
+            "readinessProbe":{"httpGet":{"path":"/flags","port":8080},"periodSeconds":3}
+        }]
     });
     let mut pod = json!({
         "metadata":{"name":"shop-1","uid":"p","resourceVersion":"2",
             "ownerReferences":[{"kind":"ReplicaSet","controller":true,"uid":"rs"}],
             "annotations":{(REVISION_ANNOTATION):"r"}},
-        "spec":{"containers":[wanted],"automountServiceAccountToken":false},
+        "spec":wanted,
         "status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}],
             "containerStatuses":[{"ready":true,"name":"storefront","restartCount":0,
                 "containerID":"cid","imageID":"iid"}]}
     });
     pod["spec"]["containers"][0]["env"][0]["valueFrom"]["fieldRef"]["apiVersion"] = json!("v1");
+    pod["spec"]["containers"][0]["readinessProbe"] = json!({
+        "httpGet":{"path":"/flags","port":8080,"scheme":"HTTP"},
+        "periodSeconds":3,"failureThreshold":3,"successThreshold":1,"timeoutSeconds":1
+    });
     let check = |p: &Value| replica(p, "rs", "r", &wanted, Edit::Equivalent);
     let (uid, response) = check(&pod)?;
     served(&uid, &response, b"p\n1\ntrue\nfalse\n", Edit::Equivalent)?;
@@ -44,6 +54,13 @@ fn only_the_reviewed_ready_replica_can_report_its_own_flags() -> Result {
         ("/status/containerStatuses/0/containerID", json!("")),
         ("/status/containerStatuses/0/imageID", Value::Null),
         ("/spec/automountServiceAccountToken", json!(true)),
+        ("/spec/securityContext/runAsUser", json!(0)),
+        ("/spec/volumes/0/emptyDir/medium", json!("")),
+        ("/spec/volumes/0/emptyDir/sizeLimit", json!("1Gi")),
+        (
+            "/spec/containers/0/volumeMounts/0/mountPath",
+            json!("/elsewhere"),
+        ),
         (
             "/spec/containers/0/env/1/valueFrom/configMapKeyRef/name",
             json!("other-result"),
@@ -58,6 +75,13 @@ fn only_the_reviewed_ready_replica_can_report_its_own_flags() -> Result {
             .ok_or_else(|| Error::Input(path.into()))? = value;
         assert!(check(&changed).is_err(), "{path}");
     }
+    let mut changed = pod.clone();
+    changed["spec"]["containers"][0]["readinessProbe"]["httpGet"]["host"] = json!("other.example");
+    assert!(check(&changed).is_err());
+    let mut changed = pod.clone();
+    changed["spec"]["containers"][0]["lifecycle"] =
+        json!({"postStart":{"exec":{"command":["changed"]}}});
+    assert!(check(&changed).is_err());
     pod["metadata"]["deletionTimestamp"] = json!("2026-01-01T00:00:00Z");
     assert!(check(&pod).is_err());
     Ok(())
