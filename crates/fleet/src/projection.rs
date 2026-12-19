@@ -25,6 +25,14 @@ pub struct Projection {
 }
 
 impl Projection {
+    /// Exclusive deadline in Unix seconds for a previously verified projection.
+    /// A capture cannot renew the freshness of the underlying telemetry.
+    /// # Errors
+    /// Returns an error when the observation timestamp is invalid.
+    pub fn valid_until(&self) -> Result<i64> {
+        Ok(self.expires_at.min(self.snapshot.evidence_valid_until()?))
+    }
+
     /// The publisher reads only its protected enrollment and a verified
     /// canonical observation. A stale capture cannot acquire a fresh lifetime.
     ///
@@ -52,6 +60,7 @@ impl Projection {
             .payload
             .captured_at
             .saturating_add(TTL_SECONDS)
+            .min(signed.payload.evidence_valid_until()?)
             .min(binding.valid_until.unwrap_or(i64::MAX));
         require(now < expires_at, "expired source capture")?;
         publisher.sign(

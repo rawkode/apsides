@@ -70,6 +70,30 @@ fn check_expiry_lagging_epoch_replacement_and_namespace() -> Test {
 }
 
 #[test]
+fn earlier_telemetry_deadline_matches_verification_to_the_second() -> Test {
+    let (platform, f) = sample()?;
+    let binding = platform.binding("eu")?;
+    let mut snapshot = f.snapshot("stg")?.payload;
+    for stamp in ["2026-01-02T11:55:03Z", "2026-01-02T11:55:03.999Z"] {
+        snapshot.observation.observed_at = stamp.into();
+        let signed = f
+            .key
+            .sign(fleet::profile::SNAPSHOT_PURPOSE, snapshot.clone())?;
+        let mut p = Projection::issue(&platform, "eu", &signed, &f.key, NOW)?.payload;
+        assert_eq!(p.expires_at, NOW + 4);
+        // Even a publisher signing a longer TTL cannot extend the underlying
+        // evidence. The last accepted second must match readiness.
+        p.expires_at = NOW + TTL_SECONDS;
+        let projection = f.key.sign(PROJECTION_PURPOSE, p)?;
+        let data = BTreeMap::from([(PROJECTION_KEY.into(), serde_json::to_string(&projection)?)]);
+        let checked = Projection::verify(&binding, "uid-eu", &data, NOW + 3)?;
+        assert_eq!(checked.valid_until()?, NOW + 4);
+        assert!(Projection::verify(&binding, "uid-eu", &data, NOW + 4).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn even_correctly_signed_mismatched_or_expired_data_fails_closed() -> Test {
     let (platform, f) = sample()?;
     let mut source = f.snapshot("stg")?;

@@ -252,6 +252,18 @@ impl Snapshot {
         self.validate_evidence(now)
     }
 
+    fn observed_at(&self) -> Result<OffsetDateTime> {
+        OffsetDateTime::parse(&self.observation.observed_at, &Rfc3339)
+            .map_err(|_| Error::Invalid("invalid observations.observedAt"))
+    }
+
+    pub(crate) fn evidence_valid_until(&self) -> Result<i64> {
+        // The verifier samples integral Unix seconds and accepts age == MAX_AGE.
+        // Floor the observation instant before taking the first excluded second.
+        let earliest = self.observed_at()?.unix_timestamp().min(self.captured_at);
+        Ok(earliest.saturating_add(MAX_AGE + 1))
+    }
+
     pub(crate) fn validate_evidence(&self, now: i64) -> Result<()> {
         let o = &self.observation;
         require(
@@ -259,9 +271,7 @@ impl Snapshot {
                 && o.nodes_ready_schedulable <= o.nodes_total,
             "inconsistent capacity observation",
         )?;
-        let observed = OffsetDateTime::parse(&o.observed_at, &Rfc3339)
-            .map_err(|_| Error::Invalid("invalid observations.observedAt"))?
-            .unix_timestamp_nanos();
+        let observed = self.observed_at()?.unix_timestamp_nanos();
         let timely = |clock: i64| {
             let delta = i128::from(clock) * 1_000_000_000 - observed;
             (-i128::from(CLOCK_SKEW) * 1_000_000_000..=i128::from(MAX_AGE) * 1_000_000_000)

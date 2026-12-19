@@ -213,7 +213,7 @@ pub(super) async fn projection(reader: &Reader, target: &str, key: Option<&Path>
     }
     projected.check_source(&read(&current, &policy.kube_system_uid)?, now()?)?;
     Ok(json!({"target":target,"clusterBinding":b.cluster_binding,
-        "profileDigest":b.profile_digest,"epoch":b.epoch,"expiresAt":projected.expires_at,
+        "profileDigest":b.profile_digest,"epoch":b.epoch,"expiresAt":projected.valid_until()?,
         "sourceVersion":projected.snapshot.resource_version,"projectionVersion":cm.metadata.resource_version,
         "nodesReadySchedulable": projected.snapshot.observation.nodes_ready_schedulable}))
 }
