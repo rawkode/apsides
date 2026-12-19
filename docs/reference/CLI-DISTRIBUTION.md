@@ -29,6 +29,18 @@ build profile's pinned SBOM tool remain external prerequisites for their
 respective commands. Python runs the packaging and verification scripts.
 The installed CLI itself does not require Python.
 
+Packaging and the relocation check use the checkout's
+[compiler wrapper](../../scripts/release/rustc.sh) for their Cargo subprocesses.
+They replace `RUSTC_WRAPPER` and clear `RUSTC_WORKSPACE_WRAPPER` for those
+commands. Cargo includes the workspace wrapper's path in its crate identity.
+The general wrapper remaps the staged source and registry source paths
+to stable prefixes. It leaves the caller's environment unchanged.
+
+Use independent empty target directories for release comparisons. Cached
+dependencies may have been built with different flags or an earlier wrapper.
+Keep the toolchain, inputs, target platform and other build settings fixed.
+Direct Cargo builds outside this procedure can embed absolute source paths.
+
 `share/apsides` holds the Rust sources `aps build` records as its packaging
 code, plus the manifest and sources of every other workspace member, because
 the copied root `Cargo.toml` lists them all and Cargo will not load a
