@@ -103,11 +103,22 @@ class Fixture:
         with ThreadPoolExecutor(max_workers=2) as pool:
             return plan, dict(pool.map(compile_target, plan["targets"]))
 
-    def review(self, compiled):
+    def review(self, compiled, *, retain=()):
         self.revision += 1
         self.plan, reviews = compiled
         releases = {}
+        commitments = {}
+        previous = self.waves.read()["progress"] if retain else {}
         for target, artifact in reviews.items():
+            if target in retain:
+                receipt = previous[target]["committed"]
+                release = receipt["ticket"]["subject"]["release"]
+                require(release["irDigest"] == artifact["irDigest"]
+                        and release["surfaceDigest"] == artifact["surfaceDigest"],
+                        "unchanged generation no longer matches the rebuilt artifact")
+                commitments[target] = digest(receipt)
+                releases[target] = release
+                continue
             uid = str(uuid.uuid5(uuid.NAMESPACE_URL, "https://example.test/shop/" + target))
             sequence = self.next_sequences.get(target, 1)
             suffix = allocation(uid, sequence)
@@ -125,6 +136,9 @@ class Fixture:
         review = {"fleetId": self.waves.pins["fleetId"], "revision": self.revision,
                   "issuedAt": at, "expiresAt": at + 600, "retainUntil": at + 4200,
                   "resolution": self.plan, "releases": releases}
+        require(set(commitments) == set(retain), "missing retained generation")
+        if commitments:
+            review["retainedReceipts"] = commitments
         signed = self.waves.sign("review", "delivery-review", review)
         self.waves.submit({"command": "review", "review": signed})
         self.review_digest = digest(review)
@@ -149,15 +163,44 @@ class Fixture:
             if "validUntil" in binding:
                 member["validUntil"] = binding["validUntil"]
             lane.apply("membership", "enroll", target=name, member=member)
-            projected = attestation(self.secrets / (cluster + ".der"), "environment-projection", {
-                "binding": binding, "snapshot": source["payload"],
-                "expiresAt": min(source["payload"]["capturedAt"] + 90, binding.get("validUntil", 2**62)),
-            })
-            write(lane.folder / f"{name}-projection.json", projected)
-            self.projections[name] = projected
-            lane.apply("observer", "project", target=name, namespaceUid=member["namespaceUid"],
-                       objectUid=member["projectionUid"], projection=projected)
+            self.project(name)
         return lane
+
+    def projection(self, target):
+        binding = self.plan["targets"][target]["input"]["profile"]
+        cluster = binding["clusterBinding"]
+        sample = self.snapshots[cluster]["payload"]
+        return attestation(self.secrets / (cluster + ".der"), "environment-projection", {
+            "binding": binding, "snapshot": sample,
+            "expiresAt": min(sample["capturedAt"] + 90, binding.get("validUntil", 2**62)),
+        })
+
+    def project(self, target, projected=None):
+        lane = self.fence(target)
+        binding = self.plan["targets"][target]["input"]["profile"]
+        projected = projected or self.projection(target)
+        lane.apply("observer", "project", target=target, namespaceUid=binding["namespaceUid"],
+                   objectUid=binding["projectionUid"], projection=projected)
+        self.projections[target] = projected
+        write(lane.folder / f"{target}-projection.json", projected)
+
+    def revalidate(self, target):
+        state = self.waves.read(command="preview", target=target)
+        require(target in state["revalidatable"] and target not in state["eligible"],
+                "retention is not a new activation")
+        prior = state["progress"][target]["retained"]
+        subject = state["requestedSubject"]
+        observed = load(self._effect(target))
+        fields = {k: observed[k] for k in ("generation", "artifactDigest", "registryRevision")}
+        proof = {"subject": subject, "priorReceiptDigest": digest(prior),
+                 "observedAt": now(), "serviceUid": self.service_identity(target), **fields}
+        signed = self.waves.sign("observer", "generation-revalidation",
+                                 {**proof, "evidenceDigest": self.evidence(proof)})
+        self.waves.submit({"command": "revalidate", "revalidation": signed})
+        state = self.waves.read()
+        require(state["progress"][target]["committed"] == prior and target not in state["verified"],
+                "retention carried over health or replaced the activation")
+        self.observe_subject(subject)
 
     def evidence(self, statement):
         commitment = digest(statement)
@@ -204,9 +247,9 @@ class Fixture:
             "wavePolicy": self.waves.policy, "waveDatabase": self.waves.database,
         }
 
-    def freeze(self, target):
+    def freeze(self, target, profile=None):
         source = self.snapshots[self.registry["targets"][target]["clusterBinding"]]["payload"]
-        profile = {**source["profile"], "profileRevision": source["profile"]["profileRevision"] + 1}
+        profile = profile or {**source["profile"], "profileRevision": source["profile"]["profileRevision"] + 1}
         publication = {"id": "drill-cutover", "nextRevision": profile["profileRevision"],
                        "nextDigest": digest(profile)}
         return self.fence(target).apply("publisher", "freeze", publication=publication)
@@ -258,8 +301,9 @@ class Fixture:
                                  proof=self.proof(target, ["finish", permit, applied]))
 
     def observe(self, reservation):
-        ticket = reservation["ticket"]
-        subject = ticket["subject"]
+        self.observe_subject(reservation["ticket"]["subject"])
+
+    def observe_subject(self, subject):
         target = subject["target"]
         entry = self.plan["targets"][target]
         at = now()
