@@ -86,9 +86,6 @@ def verify(evidence):
     fields(writer, {"deploymentUid", "replicaSetUid", "previous", "current"})
     for process in ("previous", "current"):
         fields(writer[process], {"uid", "container"})
-    require(len({identity(writer["deploymentUid"]), identity(writer["replicaSetUid"]),
-                 identity(writer["previous"]["uid"]), identity(writer["current"]["uid"])}) == 4)
-    require(identity(writer["previous"]["container"]) != identity(writer["current"]["container"]))
     require(writer == resumed["writer"])
     for value in (first, equal):
         snapshot(value, "true")
@@ -98,3 +95,21 @@ def verify(evidence):
     edit(first, equal)
     edit(equal, changed, rollout=True)
     edit(changed, resumed["shop"])
+
+    # Versions are opaque. A later response cannot reuse any earlier version
+    # of the same changed object, even one from before the rollout.
+    states = (first, equal, changed, resumed["shop"])
+    for key, target in [("inputs", "config-input"), ("outputs", "config-result")]:
+        require(len({s[key][target]["resourceVersion"] for s in states}) == len(states))
+
+    # Each logical identity appears once below. The transition checks above
+    # establish which occurrences must repeat between samples. The final
+    # snapshot retains both ReplicaSets and all original ConfigMap UIDs.
+    uids = [first["deploymentUid"], *changed["sets"], *first["pods"], *changed["pods"],
+            identity(writer["deploymentUid"]), identity(writer["replicaSetUid"])]
+    uids.extend(item["uid"] for key in ("inputs", "outputs") for item in first[key].values())
+    containers = [p["container"] for s in (first, changed) for p in s["pods"].values()]
+    for process in ("previous", "current"):
+        uids.append(identity(writer[process]["uid"]))
+        containers.append(identity(writer[process]["container"]))
+    require(len(set(uids)) == len(uids) and len(set(containers)) == len(containers))

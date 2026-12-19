@@ -206,6 +206,35 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "reactive-shop"):
                 gate.report_hashes(results)
 
+    def test_shop_rejects_replay_and_cross_observation_identity_reuse(self):
+        for source in (shop.INITIAL, shop.EQUIVALENT):
+            for key in ("inputs", "outputs"):
+                data = shop_example()
+                data[shop.RESUMED]["shop"][key] = data[source][key]
+                with self.subTest(source=source, key=key), self.assertRaises(ValueError):
+                    shop.verify(data)
+
+        for process in ("previous", "current"):
+            for overlap in ("shop", "set1", "set2", "config-result", "pod1b", "pod2a"):
+                data = shop_example()
+                for row in (shop.RESTARTED, shop.RESUMED):
+                    data[row]["writer"][process]["uid"] = overlap
+                with self.subTest(writer=process, uid=overlap), self.assertRaises(ValueError):
+                    shop.verify(data)
+            for overlap in ("container-pod1a", "container-pod2b"):
+                data = shop_example()
+                for row in (shop.RESTARTED, shop.RESUMED):
+                    data[row]["writer"][process]["container"] = overlap
+                with self.subTest(writer=process, container=overlap), self.assertRaises(ValueError):
+                    shop.verify(data)
+
+        data = shop_example()
+        for sample in (data[shop.CHANGED], data[shop.RESTARTED]["shop"], data[shop.RESUMED]["shop"]):
+            sample["sets"]["pod1a"] = sample["sets"].pop("set2")
+            sample["currentSet"] = "pod1a"
+        with self.assertRaises(ValueError):
+            shop.verify(data)
+
     def test_scenario_requires_all_named_checks_and_evidence(self):
         results = self.reports()
         for name in gate.SCENARIOS:
