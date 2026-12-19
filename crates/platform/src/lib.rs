@@ -14,6 +14,10 @@ mod envelope_writer;
 mod evidence_profile;
 mod executor_binding;
 pub use executor_binding::ExecutorBinding;
+#[cfg(feature = "deployer")]
+mod fleet_access;
+#[cfg(feature = "deployer")]
+pub use fleet_access::check_fleet_access;
 mod permissions;
 #[cfg(feature = "deployer")]
 mod preview_adapter;

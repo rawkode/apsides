@@ -1,8 +1,8 @@
 //! Bounded negative probes for accidentally additive grants. The server
 //! evaluates the actual bearer, including groups and all role bindings.
 //! A point-in-time probe cannot replace admission or least-privilege RBAC.
-use crate::Result;
-use hyper::{Request, header};
+use crate::{PlatformClient, Result, invalid};
+use http::{Request, header};
 use kube::Client;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -21,10 +21,10 @@ fn check(reply: &Value) -> Result<()> {
         || status.get("denied").is_some_and(|v| !v.is_boolean())
         || !status["allowed"].is_boolean()
     {
-        return Err("indeterminate fleet permission review".into());
+        return Err(invalid("indeterminate fleet permission review"));
     }
     if status["allowed"] == true {
-        return Err("unexpected additive fleet permission".into());
+        return Err(invalid("unexpected additive fleet permission"));
     }
     Ok(())
 }
@@ -36,15 +36,32 @@ async fn forbidden(client: &Client, attributes: &Value) -> Result<()> {
     });
     let request = Request::post(REVIEWS)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(serde_json::to_vec(&body)?)?;
+        .body(serde_json::to_vec(&body)?)
+        .map_err(|_| invalid("cannot construct fleet permission review"))?;
     let result: Value = client
         .request(request)
         .await
-        .map_err(|_| "cannot evaluate fleet permissions")?;
+        .map_err(|_| invalid("cannot evaluate fleet permissions"))?;
     check(&result)
 }
 
-pub(super) async fn preflight(client: &Client, reader_namespace: Option<&str>) -> Result<()> {
+impl PlatformClient {
+    /// Probe the effective bearer without exposing the privately constructed client.
+    /// # Errors
+    /// Refuses unissued clients, expired or mismatched identities and unsafe or
+    /// inconclusive access reviews.
+    pub async fn check_issued_fleet_access(&self, domain: &str) -> Result<()> {
+        self.require_issued_identity(domain)?;
+        check_fleet_access(&self.client, None).await?;
+        self.require_issued_identity(domain)
+    }
+}
+
+/// Probe selected forbidden grants for a deployment or profile reader.
+/// Pass the control namespace for the additional reader-only probes.
+/// # Errors
+/// Rejects an unexpected grant, review failure, timeout or ambiguous response.
+pub async fn check_fleet_access(client: &Client, reader_namespace: Option<&str>) -> Result<()> {
     let mut probes = vec![
         json!({"verb":"create","group":RBAC,"resource":"clusterrolebindings"}),
         json!({"verb":"escalate","group":RBAC,"resource":"clusterroles","name":"cluster-admin"}),
@@ -62,9 +79,9 @@ pub(super) async fn preflight(client: &Client, reader_namespace: Option<&str>) -
             json!({"verb":"list","resource":"nodes"}),
             json!({"verb":"list","resource":"configmaps","namespace":ns}),
             json!({"verb":"update","resource":"configmaps","namespace":ns,
-                   "name":fleet::profile::PROFILE_NAME}),
+                   "name":compiler_core::PROFILE_NAME}),
             json!({"verb":"patch","resource":"configmaps","namespace":ns,
-                   "name":fleet::profile::PROFILE_NAME}),
+                   "name":compiler_core::PROFILE_NAME}),
             json!({"verb":"list","resource":"secrets","namespace":ns}),
             json!({"verb":"get","resource":"secrets","namespace":ns,"name":"apsides-probe"}),
             json!({"verb":"create","resource":"serviceaccounts","subresource":"token",
@@ -80,7 +97,7 @@ pub(super) async fn preflight(client: &Client, reader_namespace: Option<&str>) -
         Ok(())
     })
     .await
-    .map_err(|_| "fleet permission review timed out")?
+    .map_err(|_| invalid("fleet permission review timed out"))?
 }
 
 #[cfg(test)]
@@ -102,7 +119,7 @@ mod tests {
             reply["status"] = bad;
             let err = check(&reply)
                 .err()
-                .ok_or("invalid permission response accepted")?;
+                .ok_or_else(|| invalid("invalid permission response accepted"))?;
             assert!(!err.to_string().contains("private detail"));
         }
         reply["status"] = json!({"allowed":false});

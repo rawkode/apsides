@@ -65,6 +65,7 @@ def check_outage(report):
 
 def contracts(work):
     run("cargo", "test", "--locked", "-p", "fleet")
+    run("cargo", "test", "--locked", "-p", "platform", "--features", "deployer", "fleet_access")
     run("cargo", "test", "--locked", "-p", "cli", "--bin", "aps", "--", "commands::fleet::")
     for folder in ("examples/fleet", "examples/fleet/ci", "examples/fleet/capacity",
                    "examples/fleet/traffic", "examples/fleet/outage", "compatibility"):
@@ -94,7 +95,9 @@ def api(work):
         raise RuntimeError("missing capture permission checks")
     run(PY, "examples/fleet/exchange/test_live.py", report=work / "exchange.json")
     boot = run(PY, "examples/fleet/drill/activation.py", report=work / "bootstrap.json")
-    if boot["overgrant"] != "denied" or boot["bootstrap"] != "verified":
+    if (boot["overgrant"] != "denied" or boot["bootstrap"] != "verified"
+            or boot["issuedOvergrant"] != "denied" or boot["executor"] != "bound"
+            or boot["protectedWrites"] != 0):
         raise RuntimeError("missing bootstrap permission checks")
     run(PY, "examples/fleet/lab/admission.py")
     run(PY, "-m", "unittest", "discover", "-s", "examples/fleet/previews", "-v")

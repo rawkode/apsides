@@ -21,6 +21,8 @@ CLUSTER = "qa-01"
 CONTROL = "apsides-system"
 TARGET = "shop-qa"
 ACCOUNT = "qa-bootstrap"
+ISSUED = "qa-issued"
+EXECUTOR = {"kind": "ServiceAccount", "name": ISSUED, "namespace": CONTROL}
 SUBJECT = {"kind": "ServiceAccount", "name": ACCOUNT, "namespace": TARGET}
 NAMESPACES = "/api/v1/namespaces"
 SOURCE = f"{NAMESPACES}/{CONTROL}/configmaps/{PROFILE}"
@@ -59,8 +61,48 @@ def install_authorization(api):
         api.request(f"{prefix}/{kind.lower()}bindings", "POST", binding)
 
 
-def token(api):
-    data = api.request(f"{NAMESPACES}/{TARGET}/serviceaccounts/{ACCOUNT}/token", "POST", {
+def executor(api):
+    # A real second identity and an empty UID anchor. The bootstrap credential
+    # can request a token only for this account, which has no writer roles.
+    scope = f"{NAMESPACES}/{CONTROL}"
+    sa = api.request(scope + "/serviceaccounts", "POST", {
+        "apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": ISSUED},
+        "automountServiceAccountToken": False,
+    })
+    anchor = api.request(scope + "/secrets", "POST", {
+        "apiVersion": "v1", "kind": "Secret", "metadata": {"name": ISSUED}, "type": "Opaque"})
+    policy = {"schemaVersion": "apsides.dev/deployment-identity/v2",
+              "serviceAccountName": ISSUED, "serviceAccountUid": sa["metadata"]["uid"],
+              "bindingSecretName": ISSUED, "bindingSecretUid": anchor["metadata"]["uid"],
+              "domainId": TARGET, "clusterBinding": CLUSTER, "lifetimeSeconds": 600,
+              "audience": "https://kubernetes.default.svc"}
+    name = "apsides-deploy-identity-" + TARGET
+    api.request(scope + "/configmaps", "POST", {
+        "apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name},
+        "data": {"state.json": json.dumps(policy)}})
+    group = "rbac.authorization.k8s.io"
+    root = f"/apis/{group}/v1/namespaces/{CONTROL}"
+    meta = {"apiVersion": group + "/v1", "metadata": {"name": ISSUED}}
+    api.request(root + "/roles", "POST", {
+        **meta, "kind": "Role", "rules": [
+            {"apiGroups": [""], "resources": [resource], "resourceNames": [item], "verbs": [verb]}
+            for verb, resource, item in (("get", "configmaps", name), ("get", "secrets", ISSUED),
+                                          ("get", "serviceaccounts", ISSUED),
+                                          ("create", "serviceaccounts/token", ISSUED))]})
+    api.request(root + "/rolebindings", "POST", {
+        **meta, "kind": "RoleBinding", "subjects": [SUBJECT],
+        "roleRef": {"kind": "Role", "name": ISSUED, "apiGroup": group}})
+    api.identities["issued-probe"] = token(api, CONTROL, ISSUED)
+
+
+def config_versions(api):
+    return {(ns, obj["metadata"]["name"]): (obj["metadata"]["uid"], obj["metadata"]["resourceVersion"])
+            for ns in (CONTROL, TARGET)
+            for obj in api.request(f"{NAMESPACES}/{ns}/configmaps")["items"]}
+
+
+def token(api, namespace=TARGET, account=ACCOUNT):
+    data = api.request(f"{NAMESPACES}/{namespace}/serviceaccounts/{account}/token", "POST", {
         "apiVersion": "authentication.k8s.io/v1", "kind": "TokenRequest",
         "spec": {"expirationSeconds": 600},
     })
@@ -90,6 +132,7 @@ def enroll(api, registry, folder):
         "kubeSystemUid": system["uid"], "sourceUid": source["uid"]})
     registry["targets"]["qa"].update({"namespaceUid": uid, "projectionUid": projection["uid"]})
     install_authorization(api)
+    executor(api)
     return {CLUSTER: source["resourceVersion"]}
 
 
@@ -163,7 +206,12 @@ def exercise(binary, aps, api, output):
         api.identities["probe"] = token(api)
         with overgrant(api, "probe", "kube-system", "list", "secrets", subject=SUBJECT):
             probe(binary, "overgrant", {**data, "credential": token(api)})
+        prior = config_versions(api)
+        with overgrant(api, "issued-probe", "kube-system", "list", "secrets", subject=EXECUTOR):
+            probe(binary, "issued_overgrant", {**data, "credential": token(api)})
+        require(prior == config_versions(api), "issued grant failure changed protected state")
         probe(binary, "authorized", {**data, "credential": token(api)})
+        require(prior == config_versions(api), "access probes changed protected state")
         # Keep the still-valid projection but change the canonical observation.
         source = api.request(SOURCE)
         sample = json.loads(source["data"]["observations.json"])
@@ -175,6 +223,7 @@ def exercise(binary, aps, api, output):
         probe(binary, "frozen", {**data, "credential": ""})
         return {"kubernetes": api.request("/version")["gitVersion"],
                 "target": "qa", "bootstrap": "verified", "overgrant": "denied", "projectionWrite": 403,
+                "issuedOvergrant": "denied", "executor": "bound", "protectedWrites": 0,
                 "release": "test-signed", "issuer": "synthetic", "provider": "loopback TLS",
                 "registry": "simulated predecessor", "sourceDrift": "denied", "freeze": "denied",
                 "workloadDeployed": False, "deliveryAudit": drill.waves.audit()["replayed"]}

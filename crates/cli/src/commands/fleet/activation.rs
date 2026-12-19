@@ -262,10 +262,44 @@ impl Authority {
     async fn check_access(&self) -> Result<()> {
         timeout_at(
             self.deadline,
-            super::access::preflight(&self.bootstrap, None),
+            platform::check_fleet_access(&self.bootstrap, None),
         )
         .await
         .map_err(|_| "expired during fleet permission review")??;
+        self.recheck().await
+    }
+
+    // The provider credential only bootstraps a distinct, bound Kubernetes
+    // identity. No protected state may be mutated using an unprobed bearer.
+    pub(crate) async fn issue_deployment(&self) -> Result<platform::IssuedDeployment> {
+        self.check_access().await?;
+        let binding = self.reservation.binding()?;
+        let guard = std::sync::Arc::new(self.clone());
+        let issued = platform::IssuedDeployment::connect_guarded(
+            self.config.clone(),
+            &self.cluster.control_namespace,
+            &binding.namespace,
+            &binding.cluster_binding,
+            &binding.domain,
+            move || {
+                let check = guard.clone();
+                async move { check.recheck().await.is_ok() }
+            },
+        )
+        .await?;
+        self.check_deployment_access(issued.platform()).await?;
+        Ok(issued)
+    }
+
+    pub(crate) async fn check_deployment_access(
+        &self,
+        platform: &platform::PlatformClient,
+    ) -> Result<()> {
+        let domain = &self.reservation.binding()?.domain;
+        self.check_access().await?;
+        timeout_at(self.deadline, platform.check_issued_fleet_access(domain))
+            .await
+            .map_err(|_| "expired during issued permission review")??;
         self.recheck().await
     }
 
@@ -344,7 +378,7 @@ impl Authority {
             registry,
             &digest(&platform.load_policy(domain).await?.value)?,
         )?;
-        self.check_access().await
+        self.check_deployment_access(platform).await
     }
 
     /// Every iteration of the protected transition must still be authorized.

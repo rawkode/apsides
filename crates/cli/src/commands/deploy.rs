@@ -50,7 +50,7 @@ pub(crate) async fn deploy(
     let policy_digest = compiler_core::digest(&platform.load_policy(&domain.id).await?.value)?;
     if let Some(auth) = authority {
         auth.registry(&registry, &policy_digest)?;
-        auth.recheck().await?;
+        auth.check_deployment_access(&platform).await?;
     }
     let transition_id = match &arguments.transition {
         Some(transition) => transition.clone(),

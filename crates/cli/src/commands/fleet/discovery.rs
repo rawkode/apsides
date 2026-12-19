@@ -115,7 +115,7 @@ pub(super) async fn capture(reader: &Reader, key: &Path) -> Result<Signed<Snapsh
     // First pin the responding cluster, then check effective permissions.
     // Only sign a fresh read after the access probes have completed.
     observe(&client, policy).await?;
-    super::access::preflight(&client, Some(&policy.control_namespace)).await?;
+    platform::check_fleet_access(&client, Some(&policy.control_namespace)).await?;
     let cm = observe(&client, policy).await?;
     let signer = Signer::from_pkcs8(&bytes(key, 4096)?)?;
     Ok(Snapshot::capture(

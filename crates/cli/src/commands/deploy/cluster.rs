@@ -68,20 +68,7 @@ pub(super) async fn connect(
     let compatibility = compatibility(&bootstrap, verified.compiled()).await?;
     let coordination = crate::connection::connect_coordination().await?;
     let issued = if let Some(auth) = authority {
-        auth.recheck().await?;
-        let guard = std::sync::Arc::new(auth.clone());
-        IssuedDeployment::connect_guarded(
-            config,
-            &domain.control_namespace,
-            &domain.namespace,
-            &domain.cluster_binding,
-            &domain.id,
-            move || {
-                let check = guard.clone();
-                async move { check.recheck().await.is_ok() }
-            },
-        )
-        .await?
+        auth.issue_deployment().await?
     } else {
         IssuedDeployment::connect(
             config,

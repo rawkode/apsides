@@ -219,7 +219,24 @@ async fn authorized() -> Result<()> {
     assert_eq!(authorized.actor.run_attempt, "1");
     validate_release(&authorized).await?;
     registry_checks(&authorized, &lab.predecessor)?;
-    authorized.recheck().await
+    let issued = authorized.issue_deployment().await?;
+    assert_eq!(issued.identity().service_account_name, "qa-issued");
+    authorized.check_deployment_access(issued.platform()).await
+}
+
+#[tokio::test]
+#[ignore = "requires a distinct over-granted executor in examples/fleet/drill/activation.py"]
+async fn issued_overgrant() -> Result<()> {
+    let lab = Lab::read()?;
+    let provider = Provider::deployment(lab.credential.clone(), "1").await?;
+    let reservation = Reservation::load(lab.context(&provider)?)?;
+    let authority = Authority::authenticate(reservation).await?;
+    refused(
+        authority.issue_deployment().await,
+        "unexpected additive fleet permission",
+    )?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    Ok(())
 }
 
 #[tokio::test]
