@@ -21,6 +21,9 @@ def check_flux(report):
     promotion = report["gitPromotion"]
     r = promotion["flux"]
     if (report["version"] != "v1.34.3" or report["fixtures"] != 12 or report["invocations"] < 70
+            or promotion["wave"] != "pre-production" or promotion["cursor"] != 42
+            or promotion["approval"] != "fixture" or promotion["excluded"] != "Helm test hooks"
+            or type(promotion["effectCount"]) is not int
             or r["sourceCommit"] != promotion["gitCommit"] or r["render"] != promotion["render"]
             or not re.fullmatch(r"[a-f0-9]{40}", r["sourceCommit"])
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", r["render"])
@@ -38,6 +41,7 @@ def check_flux(report):
             or not first["version"] < applied["version"] < restored["version"]
             or not first["values"] == restored["values"] != applied["values"]
             or len({r["sourceCommit"], *[s["commit"] for s in r["steps"]]}) != 4
+            or any(len({s[key] for s in r["steps"]}) != 3 for key in ("sourceArtifact", "chartArtifact"))
             or len(first["uids"]) != 3 or len(set(first["uids"])) != 3
             or not first["uids"] == applied["uids"] == restored["uids"]):
         raise RuntimeError("inconsistent Flux rollout")

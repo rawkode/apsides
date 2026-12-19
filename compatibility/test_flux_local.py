@@ -27,7 +27,7 @@ class ControllerTests(unittest.TestCase):
             sha = str(index) * 40
             values, config = FLUX_VALUES[count]
             return {"commit": sha, "marker": index == 1, "version": index, "generation": generation,
-                    "sourceArtifact": "sha256:" + "a" * 64, "chartArtifact": "sha256:" + "b" * 64,
+                    "sourceArtifact": "sha256:" + str(index) * 64, "chartArtifact": "sha256:" + str(index + 4) * 64,
                     "values": values, "configDigest": config, "replicas": count,
                     "chart": PODINFO + "+" + sha[:12],
                     "uids": [f"00000000-0000-0000-0000-00000000000{n}" for n in range(3)]}
@@ -37,12 +37,17 @@ class ControllerTests(unittest.TestCase):
                   "sourceCommit": "4" * 40, "render": "sha256:" + "a" * 64, "staleRevision": "held",
                   "applicationReadiness": "untested"}
         parent = {"gitCommit": result["sourceCommit"], "render": result["render"], "flux": result,
-                  "readBack": "verified", "effectCount": 1, "remote": False,
+                  "readBack": "verified", "effectCount": 1, "remote": False, "wave": "pre-production",
+                  "approval": "fixture", "excluded": "Helm test hooks", "cursor": 42,
                   **{k: "held" for k in ("staleApproval", "conflict", "replay", "changedInput",
                                          "delayedExpiry", "clockRollback")}}
         report = {"version": "v1.34.3", "fixtures": 12, "invocations": 70, "gitPromotion": parent}
         check_flux(report)
-        for key in ("commit", "chart", "values", "configDigest", "generation", "marker", "version", "replicas"):
+        for key, value in (("approval", "forged"), ("wave", "production"), ("excluded", ""), ("cursor", 0)):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                check_flux({**report, "gitPromotion": {**parent, key: value}})
+        for key in ("commit", "chart", "values", "configDigest", "generation", "marker",
+                    "version", "replicas", "sourceArtifact", "chartArtifact"):
             mixed = deepcopy(report)
             steps = mixed["gitPromotion"]["flux"]["steps"]
             steps[1][key] = steps[0][key]
