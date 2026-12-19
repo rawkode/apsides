@@ -28,7 +28,8 @@ def openssl(folder, *args):
 def tls(folder):
     openssl(folder, "req", "-x509", "-new", "-newkey", "rsa:2048", "-nodes", "-days", "1",
             "-subj", "/CN=ephemeral-lab", "-keyout", "ca.key", "-out", "ca.crt",
-            "-addext", "basicConstraints=critical,CA:TRUE")
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign")
     openssl(folder, "req", "-newkey", "rsa:2048", "-nodes", "-keyout", "server.key",
             "-out", "server.csr", "-subj", "/CN=localhost")
     (folder / "server.ext").write_text("basicConstraints=critical,CA:FALSE\n"
@@ -99,7 +100,8 @@ def webhook_client(folder, port):
     """An exclusive client CA and a single API-server client certificate."""
     openssl(folder, "req", "-x509", "-new", "-newkey", "rsa:2048", "-nodes", "-days", "1",
             "-subj", "/CN=admission-only", "-keyout", "client-ca.key", "-out", "client-ca.crt",
-            "-addext", "basicConstraints=critical,CA:TRUE")
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign")
     openssl(folder, "req", "-newkey", "rsa:2048", "-nodes", "-keyout", "client.key",
             "-out", "client.csr", "-subj", "/CN=lab-api-server")
     (folder / "client.ext").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=clientAuth\n")
