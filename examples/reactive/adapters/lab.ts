@@ -3,6 +3,7 @@ import { createHash, X509Certificate } from "node:crypto";
 import lock from "../apsides.lock.json" with { type: "json" };
 import fixtures from "../fixtures.json" with { type: "json" };
 import type { Data } from "../handlers/data.ts";
+import type { compare } from "./engine.ts";
 import { decide as config } from "../handlers/config.ts";
 import { decide as slo } from "../handlers/slo.ts";
 import { decide as supply } from "../handlers/supply-chain.ts";
@@ -46,7 +47,7 @@ export class Handlers {
   readonly runs = new Map<Scenario, number>();
   readonly irDigest: string;
 
-  constructor(directory: string) {
+  constructor(directory: string, private readonly crossCheck?: typeof compare) {
     const read = (name: string) => Deno.readTextFileSync(directory + "/compiled/" + name);
     const bytes = read("ir.json");
     const ir = JSON.parse(bytes);
@@ -101,6 +102,7 @@ export class Handlers {
         watchdog = setTimeout(() => reject(new Error("handler deadline")), 3000);
         worker.postMessage({ id, code, input });
       });
+      this.crossCheck?.(id, input, actual);
       let expected: Data;
       try {
         expected = policies[id](input);
@@ -134,8 +136,8 @@ export class Lab {
   readonly #errors: Error[] = [];
   requests = 0;
 
-  constructor(directory: string) {
-    this.handlers = new Handlers(directory);
+  constructor(directory: string, crossCheck?: typeof compare) {
+    this.handlers = new Handlers(directory, crossCheck);
     const cert = Deno.readTextFileSync(directory + "/loopback.crt");
     const certificate = new X509Certificate(cert);
     equal(certificate.subject, "CN=reactive-loopback.invalid");

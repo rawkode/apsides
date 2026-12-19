@@ -1,7 +1,7 @@
-//! Exercise the locked production bundles with a disposable Kubernetes API.
-//! The API owner supplies only observed input maps over a private pipe.
+//! Exercise the locked production bundles with disposable API and HTTPS owners.
+//! The owners supply only synthetic fixture data over a private pipe.
 //! The handler sink buffers writes until the isolate returns successfully.
-use compiler_core::{CompiledPlan, Handler, InputSnapshot, RolloutOutcome, evaluate_rollout};
+use compiler_core::{CompiledPlan, InputSnapshot, RolloutOutcome, evaluate_rollout};
 use engine::{
     EgressPolicy, HandlerInvocation, Limits, OutputDeclaration, OutputSink, OutputSinkError,
     StderrLogWriter,
@@ -50,7 +50,25 @@ impl OutputSink for Buffer {
     }
 }
 
-fn invoke(handler: &Handler, bundle: &str, input: &Data, max_bytes: usize) -> Result<Value> {
+fn invoke(
+    plan: &CompiledPlan,
+    output_dir: &Path,
+    id: &str,
+    input: &Data,
+    invalid: bool,
+) -> Result<Value> {
+    let handler = plan
+        .ir
+        .handlers
+        .iter()
+        .find(|h| h.id == id)
+        .ok_or("unknown handler")?;
+    let bundle = fs::read_to_string(
+        output_dir
+            .join("controller/src/handlers")
+            .join(format!("{id}.js")),
+    )?;
+    let max_bytes = plan.ir.domain.budgets.max_object_bytes;
     let id = &handler.id;
     let output = format!("{id}-result");
     assert_eq!(handler.trigger.input, format!("{id}-input"));
@@ -59,13 +77,13 @@ fn invoke(handler: &Handler, bundle: &str, input: &Data, max_bytes: usize) -> Re
     assert!(handler.egress.is_empty());
     assert_eq!(
         handler.bundle_sha256,
-        format!("{:x}", Sha256::digest(bundle))
+        format!("{:x}", Sha256::digest(&bundle))
     );
     let sink = Arc::new(Buffer::default());
     let invocation = compiler_core::digest(&(id, input))?;
     let report = engine::invoke_handler_with_watchdog(
         HandlerInvocation {
-            bundle,
+            bundle: &bundle,
             export: &handler.export,
             event: json!({"id": invocation, "trigger": handler.trigger,
                 "inputs": {(handler.trigger.input.clone()): {"data": input}}}),
@@ -95,9 +113,26 @@ fn invoke(handler: &Handler, bundle: &str, input: &Data, max_bytes: usize) -> Re
         },
         &Arc::new(AtomicUsize::new(0)),
     );
-    report.result.map_err(|_| "reactive handler failed")?;
     assert!(report.logs.is_empty());
     let writes = sink.0.lock().map_err(|_| "buffer poisoned")?.clone();
+    if invalid {
+        // The snapshot vectors include a single kind of malformed config.
+        // Neither timeout nor a broken module is a valid policy rejection.
+        let err = report
+            .result
+            .err()
+            .ok_or("expected a rejected observation")?;
+        if id != "config"
+            || input.get("checkout").map(String::as_str) != Some("invalid")
+            || err.is_isolate_termination()
+            || !err.to_string().contains("unrecognized choice")
+            || !writes.is_empty()
+        {
+            return Err("unexpected observation failure or partial output".into());
+        }
+        return Ok(Value::Null);
+    }
+    report.result.map_err(|_| "reactive handler failed")?;
     assert!(!writes.is_empty());
     Ok(serde_json::to_value(writes)?)
 }
@@ -108,6 +143,11 @@ enum Request {
     Invoke {
         id: String,
         data: Data,
+    },
+    Compare {
+        id: String,
+        data: Data,
+        result: Value,
     },
     Checkpoint {
         id: String,
@@ -128,35 +168,62 @@ enum Request {
     },
 }
 
-fn serve(plan: &CompiledPlan, output: &Path, owner: &mut Child) -> Result<Value> {
+fn read_request(input: &mut impl BufRead, compare: bool) -> Result<Request> {
+    let mut line = String::new();
+    if input.by_ref().take(65_537).read_line(&mut line)? == 0
+        || line.len() > 65_536
+        || !line.ends_with('\n')
+    {
+        return Err("invalid reactive lab request".into());
+    }
+    let request: Request = serde_json::from_str(&line)?;
+    if !matches!(request, Request::Done { .. })
+        && matches!(request, Request::Compare { .. }) != compare
+    {
+        return Err("unexpected operation for this lab".into());
+    }
+    Ok(request)
+}
+
+#[test]
+fn lab_pipe_is_bounded_and_separates_worker_comparisons_from_api_calls() {
+    let invoke = br#"{"op":"invoke","id":"config","data":{}}
+"#;
+    let compare = br#"{"op":"compare","id":"config","data":{},"result":null}
+"#;
+    assert!(read_request(&mut invoke.as_slice(), true).is_err());
+    assert!(read_request(&mut compare.as_slice(), false).is_err());
+    assert!(read_request(&mut compare.as_slice(), true).is_ok());
+    assert!(read_request(&mut invoke.as_slice(), false).is_ok());
+    assert!(read_request(&mut &invoke[..invoke.len() - 1], false).is_err());
+    let mut oversized = vec![b' '; 65_537];
+    oversized.extend_from_slice(invoke);
+    assert!(read_request(&mut oversized.as_slice(), false).is_err());
+}
+
+fn serve(plan: &CompiledPlan, output: &Path, owner: &mut Child, compare: bool) -> Result<Value> {
     let mut input = BufReader::new(owner.stdout.take().ok_or("no request pipe")?);
     let mut reply = owner.stdin.take().ok_or("no reply pipe")?;
     let mut seen = BTreeSet::new();
+    let mut comparisons = BTreeMap::<String, usize>::new();
+    let mut denials = 0_usize;
     for _ in 0..512 {
-        let mut line = String::new();
-        if input.read_line(&mut line)? == 0 || line.len() > 65536 {
-            return Err("invalid Kubernetes lab request".into());
-        }
-        let answer = match serde_json::from_str(&line)? {
+        let request = read_request(&mut input, compare)?;
+        let answer = match request {
             Request::Invoke { id, data } => {
-                let handler = plan
-                    .ir
-                    .handlers
-                    .iter()
-                    .find(|h| h.id == id)
-                    .ok_or("unknown handler")?;
-                let bundle = fs::read_to_string(
-                    output
-                        .join("controller/src/handlers")
-                        .join(format!("{id}.js")),
-                )?;
+                let answer = invoke(plan, output, &id, &data, false)?;
                 seen.insert(id);
-                invoke(
-                    handler,
-                    &bundle,
-                    &data,
-                    plan.ir.domain.budgets.max_object_bytes,
-                )?
+                answer
+            }
+            Request::Compare { id, data, result } => {
+                let answer = invoke(plan, output, &id, &data, result.is_null())?;
+                if result != answer {
+                    return Err("production engine and worker disagree".into());
+                }
+                denials += usize::from(answer.is_null());
+                *comparisons.entry(id.clone()).or_default() += 1;
+                seen.insert(id);
+                Value::Bool(true)
             }
             Request::Checkpoint { id, data } => {
                 let handler = plan
@@ -209,15 +276,77 @@ fn serve(plan: &CompiledPlan, output: &Path, owner: &mut Child) -> Result<Value>
                 )?;
                 request.payload().clone()
             }
-            Request::Done { report } => {
+            Request::Done { mut report } => {
                 assert_eq!(seen.len(), plan.ir.handlers.len());
+                if compare {
+                    let digest = Sha256::digest(fs::read(output.join("ir.json"))?);
+                    assert_eq!(report["irSha256"], format!("{digest:x}"));
+                    assert!(report.get("engine").is_none());
+                    assert_eq!(report["invocations"], serde_json::to_value(&comparisons)?);
+                    report["engine"] = json!({
+                        "compared": comparisons.values().sum::<usize>(),
+                        "rejected": denials
+                    });
+                }
                 return Ok(report);
             }
         };
         serde_json::to_writer(&mut reply, &answer)?;
         writeln!(reply)?;
+        reply.flush()?;
     }
-    Err("Kubernetes lab request limit exceeded".into())
+    Err("reactive lab request limit exceeded".into())
+}
+
+fn https_owner(example: &Path, directory: &Path) -> Result<Command> {
+    let cert = Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-noenc",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=reactive-loopback.invalid",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-keyout",
+            "loopback.key",
+            "-out",
+            "loopback.crt",
+        ])
+        .current_dir(directory)
+        .status()?;
+    if !cert.success() {
+        return Err("unable to issue local test certificate".into());
+    }
+    let worker = example.join("adapters/handler.worker.ts");
+    let mut cmd = Command::new("deno");
+    cmd.arg("run")
+        .arg("--config")
+        .arg(example.join("deno.json"))
+        .args([
+            "--no-lock",
+            "--no-prompt",
+            "--cached-only",
+            "--unstable-worker-options",
+            "--allow-net=127.0.0.1",
+        ])
+        .arg(format!(
+            "--allow-read={},{}",
+            directory.display(),
+            worker.display()
+        ))
+        .arg(example.join("adapters/main.ts"))
+        .arg(directory)
+        .arg("--compare");
+    Ok(cmd)
 }
 
 fn lab(mode: &str) -> Result<Value> {
@@ -237,27 +366,32 @@ fn lab(mode: &str) -> Result<Value> {
     let plan = compiler_core::parse_and_validate(&fs::read_to_string(output.join("ir.json"))?)?;
     assert!(!plan.ir.test_only);
     assert_eq!(plan.ir.handlers.len(), 12);
-    let cache = Path::new(&std::env::var("APSIDES_COMPAT_CACHE")?).canonicalize()?;
-    let mut command = Command::new("python3");
-    command.arg("-IB");
-    if mode == "argo" {
-        let images = Path::new(&std::env::var("APSIDES_ARGO_CACHE")?).canonicalize()?;
-        command
-            .arg(example.join("../../compatibility/argo_local/run.py"))
-            .arg("--images")
-            .arg(images)
-            .arg("--cache")
-            .arg(cache)
-            .arg("--plan")
-            .arg(output.join("ir.json"));
+    let mut command = if mode == "https" {
+        https_owner(&example, temp.path())?
     } else {
+        let cache = Path::new(&std::env::var("APSIDES_COMPAT_CACHE")?).canonicalize()?;
+        let mut command = Command::new("python3");
+        command.arg("-IB");
+        if mode == "argo" {
+            let images = Path::new(&std::env::var("APSIDES_ARGO_CACHE")?).canonicalize()?;
+            command
+                .arg(example.join("../../compatibility/argo_local/run.py"))
+                .arg("--images")
+                .arg(images)
+                .arg("--cache")
+                .arg(cache)
+                .arg("--plan")
+                .arg(output.join("ir.json"));
+        } else {
+            command
+                .arg(example.join("kubernetes/reactive_lab.py"))
+                .arg(output.join("ir.json"))
+                .arg(cache.join("envoy.yaml"))
+                .arg(env!("CARGO_BIN_EXE_aps"))
+                .arg(mode);
+        }
         command
-            .arg(example.join("kubernetes/reactive_lab.py"))
-            .arg(output.join("ir.json"))
-            .arg(cache.join("envoy.yaml"))
-            .arg(env!("CARGO_BIN_EXE_aps"))
-            .arg(mode);
-    }
+    };
     let mut owner = command
         .env_clear()
         .env("PATH", std::env::var("PATH")?)
@@ -266,7 +400,7 @@ fn lab(mode: &str) -> Result<Value> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    let served = serve(&plan, &output, &mut owner);
+    let served = serve(&plan, &output, &mut owner, mode == "https");
     let status = owner.wait()?;
     let report = served?;
     assert!(status.success());
@@ -317,7 +451,7 @@ fn fleet_handler_crosses_admission() -> Result {
         if plan.ir.test_only || plan.ir.handlers.len() != 1 {
             return Err("expected one production handler".into());
         }
-        serve(&plan, &output, &mut owner)
+        serve(&plan, &output, &mut owner, false)
     })();
     drop(owner.stdin.take());
     let status = owner.wait()?;
@@ -334,6 +468,17 @@ fn save(report: &Value) -> Result {
         serde_json::to_writer_pretty(file, report)?;
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "runs Deno adapters, a local TLS server and the production V8 engine"]
+fn compare_https_decisions_with_engine() -> Result {
+    let report = lab("https")?;
+    assert_eq!(report["mode"], "loopback-only");
+    assert_eq!(report["verified"], 12);
+    assert_eq!(report["engine"]["compared"], 113);
+    assert_eq!(report["engine"]["rejected"], 2);
+    save(&report)
 }
 
 #[test]

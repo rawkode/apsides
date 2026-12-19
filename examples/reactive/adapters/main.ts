@@ -1,5 +1,6 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { fixtures, Lab } from "./lab.ts";
+import { compare, done } from "./engine.ts";
 import { delivery } from "./delivery.ts";
 import { capacity, previews } from "./operations.ts";
 import { incidents, migrations } from "./recovery.ts";
@@ -12,9 +13,11 @@ import snapshotTraces from "../../../verification/traces/snapshot.json" with { t
 import routingTraces from "../../../verification/traces/routing.json" with { type: "json" };
 import failoverTraces from "../../../verification/traces/failover.json" with { type: "json" };
 
-const [directory] = Deno.args;
-if (!directory || Deno.args.length !== 1) throw new Error("expected a local fixture directory");
-const lab = new Lab(directory);
+const [directory, mode] = Deno.args;
+if (!directory || Deno.args.length > 2 || (mode !== undefined && mode !== "--compare")) {
+  throw new Error("expected a local fixture directory and optional --compare");
+}
+const lab = new Lab(directory, mode === "--compare" ? compare : undefined);
 async function run() {
   const isolation = await lab.checkIsolation();
   for (const id of Object.keys(fixtures) as (keyof typeof fixtures)[]) {
@@ -52,4 +55,5 @@ async function run() {
   };
 }
 const report = await run().finally(() => lab.close());
-console.log(JSON.stringify(report, null, 2));
+if (mode === "--compare") done(report);
+else console.log(JSON.stringify(report, null, 2));
