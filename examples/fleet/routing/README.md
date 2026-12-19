@@ -4,7 +4,7 @@ This [roadmap](../../../docs/ROADMAP.md) A6/D3 check runs on a trusted, isolated
 Use Python 3.12 with PyYAML, OpenSSL 3, and the [pinned API tools](../../../compatibility/operators/README.md)
 on PATH. Allow IPv4 loopback TCP and UDP listeners. Docker and an existing cluster are unnecessary.
 
-The only cached input is `work/compatibility/cache/envoy.yaml` from the
+Set `APSIDES_COMPAT_CACHE` to use a different verified cache directory. The only cached input is `envoy.yaml`, by default at `work/compatibility/cache/envoy.yaml`, from the
 [compatibility pins](../../../compatibility/pins.py). On a separate networked preparation worker,
 `python3 -B compatibility/fetch.py --cache work/compatibility/cache --live` populates that cache.
 The drill checks the manifest digest and extracts just the HTTPRoute CRD.

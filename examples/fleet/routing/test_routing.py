@@ -2,11 +2,15 @@
 from copy import deepcopy
 from pathlib import Path
 import struct
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 import run
 import loopback as wire
+
+sys.path.insert(0, str(run.ROOT / "scripts"))
+from fleet_drills import check_edge
 
 
 class Controls(unittest.TestCase):
@@ -94,6 +98,13 @@ class Loopback(unittest.TestCase):
 
     def test_disposable_kubernetes(self):
         report = run.run()
+        check_edge(report)
+        with self.assertRaises(RuntimeError):
+            check_edge({**report, "gatewaySchemaSourceSha256": "0" * 64})
+        mislabeled = deepcopy(report)
+        mislabeled["A6"][-1]["step"] = "candidate-rejected"
+        with self.assertRaises(RuntimeError):
+            check_edge(mislabeled)
         self.assertEqual(report["result"], "passed")
         self.assertEqual(report["D3"], [{"defaults": i, "implicit": value, "explicit": "lab-approved"}
                                         for i, value in enumerate((None, "default-a", "default-z"))])

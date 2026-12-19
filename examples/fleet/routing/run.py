@@ -74,10 +74,10 @@ def policy(api):
         "metadata": metadata, "spec": {"policyName": metadata["name"], "validationActions": ["Deny"]}})
 
 
-def bootstrap(api, edge):
+def bootstrap(api, edge, cache):
     api.request("/api/v1/namespaces", "POST", {"kind": "Namespace", "apiVersion": "v1",
                                                "metadata": {"name": NS}})
-    install_route(api, ROOT / "work/compatibility/cache/envoy.yaml")
+    install_route(api, cache / "envoy.yaml")
     approved = create_class(api, APPROVED)
     zone = api.request(NAMESPACE + "/configmaps", "POST", {
         "apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "shop-zone"},
@@ -148,8 +148,8 @@ def accepted_backend(route, expected):
     return route["spec"]["rules"][0]["backendRefs"][0]["name"]
 
 
-def exercise(api, edge):
-    approved, zone, cert, services, route = bootstrap(api, edge)
+def exercise(api, edge, cache):
+    approved, zone, cert, services, route = bootstrap(api, edge, cache)
     defaults, probes = [], []
 
     def check_route(expected):
@@ -246,11 +246,12 @@ def exercise(api, edge):
 def run():
     for tool, sha in API_TOOLS.items():
         verified(tool, sha)
+    cache = Path(os.environ.get("APSIDES_COMPAT_CACHE", ROOT / "work/compatibility/cache")).resolve()
     with TemporaryDirectory(prefix="aps-routing-") as folder:
         env = {"PATH": os.environ["PATH"], "HOME": folder, "KUBECONFIG": os.devnull}
         with patch.dict(os.environ, env, clear=True), control_plane(("writer", "review", "monitor")) as api:
             require(api.request("/version")["gitVersion"] == "v" + KUBE, "unreviewed Kubernetes version")
-            observed = exercise(api, Edge(Path(folder)))
+            observed = exercise(api, Edge(Path(folder)), cache)
     return {"schemaVersion": "apsides.dev/routing-lab/v1", "result": "passed", "kubernetes": KUBE,
             "etcd": "3.6.5", "gatewaySchemaSourceSha256": LIVE["envoy.yaml"][1],
             "tlsLibrary": ssl.OPENSSL_VERSION, "scope": "loopback", "productionTouched": False,

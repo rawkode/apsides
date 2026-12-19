@@ -1,5 +1,10 @@
 """Acceptance checks for the rollback, ownership and routing evidence."""
+from pathlib import Path
 import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "compatibility"))
+from pins import LIVE
 
 
 def check_restore(report):
@@ -37,6 +42,7 @@ def check_edge(report):
     stable = "shop.staging.apsides.test"
     if (report["schemaVersion"] != "apsides.dev/routing-lab/v1" or report["result"] != "passed"
             or report["kubernetes"] != "1.34.3" or report["etcd"] != "3.6.5"
+            or report["gatewaySchemaSourceSha256"] != LIVE["envoy.yaml"][1]
             or report["scope"] != "loopback" or report["productionTouched"] is not False
             or set(report["simulated"]) != {"gateway-controller", "ingress-controller",
                                            "service-network", "DNS-provider"}
@@ -57,7 +63,12 @@ def check_edge(report):
         (4, green, stale, blue), (4, green, approved, green),
         (5, blue, stale, green), (5, blue, rejected, green), (5, blue, approved, blue),
     ]
+    labels = ["defaults-0", "defaults-1", "defaults-2", "class-rejected"]
+    for step in ("candidate-rejected", "restore-stable", "cutover", "rollback-rejected"):
+        labels.extend([step + "-pending", step])
     samples = report["A6"]
+    if [s["step"] for s in samples] != labels + ["rollback"]:
+        raise RuntimeError("missing or reordered route probe")
     if ([(s["generation"], s["desired"], s["decision"], s["backend"]) for s in samples] != expected
             or [s["revision"] for s in samples] != ["shop-v1"] * 9 + ["shop-v2"] * 3 + ["shop-v1"]):
         raise RuntimeError("incorrect revision during cutover or rollback")
