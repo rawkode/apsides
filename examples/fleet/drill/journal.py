@@ -32,6 +32,24 @@ def attestation(key, purpose, payload):
     return sign(key, "apsides.dev/" + purpose + "/v1", payload)
 
 
+def fence_head(pins, previous, proposal, reply, sequence):
+    """Recompute the commitment to the exact command, signed evidence and resulting state."""
+    state = {k: v for k, v in reply.items() if k not in ("acceptedAt", "anchored", "head")}
+    if previous:
+        require(proposal["request"]["payload"]["expected"] == previous["head"],
+                "fence request references a different prior head")
+        parent = previous["head"]["digest"]
+        event = digest(proposal["request"])
+    else:
+        require(not state["targets"] and state["epoch"] == pins["cluster"]["epoch"],
+                "unexpected fence genesis")
+        parent, event = "genesis", "initialize"
+    policy_digest = digest(pins)
+    commitment = digest(["apsides.dev/profile-head/v1", policy_digest, sequence,
+                         reply["acceptedAt"], parent, event, state])
+    return {"policyDigest": policy_digest, "sequence": sequence, "digest": commitment}
+
+
 class Journal:
     """Make every mutation in a separate aps process and re-read its checkpoint."""
 
@@ -75,20 +93,7 @@ class Journal:
         return {"fleetId": self.pins["fleetId"], "sequence": sequence, "checksum": checksum}
 
     def _check_fence(self, proposal, reply, sequence):
-        state = {k: v for k, v in reply.items() if k not in ("acceptedAt", "anchored", "head")}
-        if self.state:
-            require(proposal["request"]["payload"]["expected"] == self.state["head"],
-                    "fence request references a different prior head")
-            parent = self.state["head"]["digest"]
-            event = digest(proposal["request"])
-        else:
-            require(not state["targets"] and state["epoch"] == self.pins["cluster"]["epoch"],
-                    "unexpected fence genesis")
-            parent, event = "genesis", "initialize"
-        policy_digest = digest(self.pins)
-        commitment = digest(["apsides.dev/profile-head/v1", policy_digest, sequence,
-                             reply["acceptedAt"], parent, event, state])
-        return {"policyDigest": policy_digest, "sequence": sequence, "digest": commitment}
+        return fence_head(self.pins, self.state, proposal, reply, sequence)
 
     def _witness(self, proposal, reply):
         seq = self.state["head"]["sequence"] + 1 if self.state else 0

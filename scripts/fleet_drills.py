@@ -9,7 +9,8 @@ def check_restore(report):
             or report["productionTouched"] is not False
             or recovery["oldPinsLocallyAnchored"] is not True
             or not required <= set(recovery["mismatches"]) <= required | {"clocks"}
-            or any(recovery[key] != "denied" for key in ("dispatch", "wavesWrite", "fenceWrite"))
+            or any(recovery[key] != "denied" for key in ("dispatch", "wavesWrite", "fenceWrite",
+                                                        "changedSnapshot", "changedProjection"))
             or recovery["cache"] != "rebuilt" or recovery["freshReview"] != 3
             or gap != {"unrequestedFork": "denied", "missingIntent": "denied",
                        "auditUnavailable": "denied", "dropped": 1, "workerExit": "SIGKILL",

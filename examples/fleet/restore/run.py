@@ -242,6 +242,21 @@ def restore(drill, witness, audit, effect):
     return changed
 
 
+def tamper_checks(drill, witness):
+    """Corrupt just the detached signature between refresh and independent anchoring."""
+    before = witness.high()
+    for path in (drill.output / "snapshots/qa-01.json", drill.fence("qa").folder / "qa-projection.json"):
+        original = read(path)
+        forged = {**original, "signature": "invalid"}
+        write(path, forged)
+        try:
+            with denied("fact envelopes differ from accepted fence events"):
+                witness.advance(before, view(drill.aps, drill.output))
+            require(before == witness.high(), "unverified fact reached the recovery witness")
+        finally:
+            write(path, original)
+
+
 def exercise(aps, root):
     protected = root / "protected"
     protected.mkdir()
@@ -254,10 +269,12 @@ def exercise(aps, root):
         interrupt(drill, witness, audit, effect)
         reconcile(drill, witness, audit, reservation)
         refresh(drill)
+        tamper_checks(drill, witness)
         witness.advance(witness.high(), view(drill.aps, drill.output))
         changed = restore(drill, witness, audit, effect)
         return {"drill": "C7/C8", "productionTouched": False, "scope": "local CLI and simulated API",
                 "C7": {"oldPinsLocallyAnchored": True, "mismatches": changed,
+                       "changedSnapshot": "denied", "changedProjection": "denied",
                        "dispatch": "denied", "wavesWrite": "denied", "fenceWrite": "denied",
                        "cache": "rebuilt", "freshReview": drill.revision},
                 "C8": {"unrequestedFork": "denied", "missingIntent": "denied",
