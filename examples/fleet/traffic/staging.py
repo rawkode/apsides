@@ -232,14 +232,16 @@ class Staging(Fixture):
         verified = {**observed, "irDigest": pin, "serviceUid": svc["uid"], "deploymentUid": dep["uid"],
                     "deploymentGeneration": dep["generation"], "ingressClass": entry["route"]["ingressClass"],
                     "inputDigest": entry["inputDigest"], "candidateDigest": entry["candidateDigest"]}
-        self.receipts[target] = verified
         self.samples[target] = self.samples.get(target, 0) + 1
         at = now()
+        verified.update(reviewRevision=subject["revision"], reviewDigest=subject["reviewDigest"],
+                        observationSequence=self.samples[target], observedAt=at, expiresAt=at + 120)
+        self.receipts[target] = {**verified, "evidenceDigest": self.evidence(verified)}
         sample = {"subject": subject, "sequence": self.samples[target], "observedAt": at,
                   "expiresAt": at + 120, "hostname": observed["hostname"], "serviceUid": svc["uid"],
                   "tlsValidUntil": observed["tlsValidUntil"], "observedCandidate": entry["candidateDigest"],
                   "observedInput": entry["inputDigest"], "observedGeneration": load(self._effect(target))["generation"],
                   "observedProfile": entry["input"]["profile"]["profileDigest"], "healthy": True,
-                  "evidenceDigest": self.evidence(verified)}
+                  "evidenceDigest": self.receipts[target]["evidenceDigest"]}
         signed = self.waves.sign("observer", "target-health", sample)
         self.waves.submit({"command": "observe", "health": signed})

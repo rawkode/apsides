@@ -1,5 +1,5 @@
 """An opt-in local rehearsal with two API servers and disposable application containers."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import json
 import os
@@ -66,7 +66,17 @@ def run(drill, port):
     for kind in NAMES:
         drill.servers[EU].request(url(kind), user=drill.users[EU], expect=(404,))
     region = drill.apply(EU, original / EU)
-    with route(drill, EU, region["Deployment"], eu_host, us_host) as eu_probe:
+    with ExitStack() as old_site:
+        eu_probe = old_site.enter_context(route(drill, EU, region["Deployment"], eu_host, us_host))
+
+        def retire():
+            old_site.close()
+            try:
+                eu_probe()
+            except ConnectionRefusedError:
+                return
+            raise AssertionError("old EU listener did not retire")
+
         drill.probes[EU] = eu_probe
         drill.apply_effect(eu)
         drill.complete(eu)
@@ -120,7 +130,7 @@ def run(drill, port):
                     "wrong recovered state")
             require(current == drill.apply(US, equivalent), "route restart caused another rollout")
             before_rotation = deepcopy(drill.receipts)
-            rotation = retarget(drill, eu, port, route)
+            rotation = retarget(drill, eu, port, route, retire)
         return {"mode": "local-containers-and-isolated-apis", "staging": before_rotation, "retarget": rotation,
                 "previous": previous_reply, "productionTouched": False,
                 "editedIR": "rejected", "partialPromotion": "held", "completePromotion": "eligible", "outage": "held",

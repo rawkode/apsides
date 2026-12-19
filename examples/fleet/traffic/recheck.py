@@ -11,7 +11,7 @@ from journal import load
 from staging import APP, EU, US, NAMES, PATHS, objects
 
 
-def retarget(drill, eu, port, route):
+def retarget(drill, eu, port, route, retire):
     api = drill.servers[EU]
     prior, writer = generation(api, eu, drill.artifacts)
     path = api.folder / "writer.json"
@@ -21,12 +21,12 @@ def retarget(drill, eu, port, route):
                             stdout=subprocess.DEVNULL)
     try:
         register(api, port, proc, [APP])
-        return exercise(drill, prior, cutover, path, route)
+        return exercise(drill, prior, cutover, path, route, retire)
     finally:
         stop(proc)
 
 
-def exercise(drill, prior, cutover, path, route):
+def exercise(drill, prior, cutover, path, route, retire):
     api = drill.servers[EU]
     before = drill.waves.read()
     previous = deepcopy(drill.stored)
@@ -51,6 +51,14 @@ def exercise(drill, prior, cutover, path, route):
     patch_current(api, PATHS["Service"], service, prior, deny=True)
     reviewed = drill.compile("rotated", load(drill.artifacts / "catalog.json"))
     drill.review(reviewed, retain=["qa", US])
+    # Renew the review before independent read-back. Both receipts must
+    # still identify the original deployment, never the intermediate review.
+    intermediate = drill.waves.read()
+    drill.review(reviewed, retain=["qa", US])
+    for target in ("qa", US):
+        require(intermediate["progress"][target]["retained"] ==
+                drill.waves.read()["progress"][target]["retained"] == before["progress"][target]["committed"],
+                "lost a retained generation between reviews")
     drill.artifacts = drill.output / "rotated"
     changed = [t for t, entry in drill.plan["targets"].items() if previous_plan["targets"][t] != entry]
     require(changed == [EU] and previous_plan["candidateDigest"] == drill.plan["candidateDigest"],
@@ -81,6 +89,8 @@ def exercise(drill, prior, cutover, path, route):
             "expected one EU rollout")
     require(stored["Service"] == previous[EU]["Service"], "changed the stable Service")
     with route(drill, EU, stored["Deployment"], new_host, old_host) as probe:
+        probe()
+        retire()
         drill.probes[EU] = probe
         drill.record_activation(active, drill.readback(active), observe=True)
         drill.probes[US]()
@@ -96,7 +106,7 @@ def exercise(drill, prior, cutover, path, route):
             require(old["committed"] == current["committed"] and current["health"]["subject"] ==
                     current["revalidation"]["subject"] and current["health"] != old["health"],
                     "missing fresh approval and observation for retained target")
-        return {"changed": changed, "retained": ["qa", US], "candidate": "unchanged",
+        return {"oldListener": "refused", "changed": changed, "retained": ["qa", US], "candidate": "unchanged",
                 "euHost": new_host, "euGeneration": stored["Deployment"]["metadata"]["generation"],
                 "usGeneration": previous[US]["Deployment"]["metadata"]["generation"],
                 "usObjects": "unchanged", "preprodBeforeReadback": "held", "preprod": "eligible",
