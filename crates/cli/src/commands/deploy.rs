@@ -49,7 +49,7 @@ pub(crate) async fn deploy(
     let registry = platform.load_registry().await?;
     let policy_digest = compiler_core::digest(&platform.load_policy(&domain.id).await?.value)?;
     if let Some(auth) = authority {
-        auth.registry(&registry, &policy_digest)?;
+        auth.check_entry(&registry, &policy_digest)?;
         auth.check_deployment_access(&platform).await?;
     }
     let transition_id = match &arguments.transition {
@@ -61,10 +61,8 @@ pub(crate) async fn deploy(
             &policy_digest,
         )?,
     };
-    verify_resumed_intents(
-        &arguments.ownership_intents,
-        registry.value.transitions.get(&transition_id),
-    )?;
+    let stored = registry.value.transitions.get(&transition_id);
+    verify_resumed_intents(&arguments.ownership_intents, stored)?;
     let existing = check_existing(
         &registry.value,
         &transition_id,
@@ -73,7 +71,7 @@ pub(crate) async fn deploy(
         &policy_digest,
     )?;
     if resize_capacity {
-        capacity::require_target(&existing, registry.value.transitions.get(&transition_id))?;
+        capacity::require_target(&existing, stored)?;
     }
     let resumed = matches!(&existing, ExistingTransition::Resume);
     let reserved = match existing {
@@ -109,6 +107,7 @@ pub(crate) async fn deploy(
         &transition_id,
         &executor,
         resize_capacity,
+        authority,
     )
     .await?;
     let (live, session) = if resumed && issued.identity().preview.is_some() {

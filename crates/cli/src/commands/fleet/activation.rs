@@ -3,7 +3,7 @@
 use super::{compile, discovery, document, exchange, now, resolve};
 use crate::{
     Result,
-    cli::{Deploy, fleet::Inputs},
+    cli::{Capacity, Deploy, fleet::Inputs},
     commands::deploy,
 };
 use compiler_core::{CompiledPlan, derive_surface, digest};
@@ -14,7 +14,7 @@ use fleet::{
     placement::{Assessment, Sample},
     profile::Cluster,
     signature::Signed,
-    waves::{Journal, Policy, Review, Ticket},
+    waves::{Action, Journal, Policy, Review, Ticket},
 };
 use kube::{Client, Config};
 use serde::{Deserialize, Serialize};
@@ -511,6 +511,36 @@ impl Authority {
         Ok(())
     }
 
+    /// Only the initial read can equal the independently observed point.
+    /// The claim itself advances resourceVersion without changing the record.
+    pub(crate) fn check_entry(
+        &self,
+        registry: &platform::Versioned<platform::NamespaceRegistry>,
+        policy: &str,
+    ) -> Result<()> {
+        self.registry(registry, policy)?;
+        if let Some(recovery) = &self.reservation.ticket.recovery {
+            require_recovery_point(registry, &recovery.point)?;
+        }
+        Ok(())
+    }
+
+    /// Consume one signed recovery authorization before any transition
+    /// work, including a possible capacity resize.
+    pub(crate) async fn claim_recovery(&self, session: &platform::TransitionSession) -> Result<()> {
+        let ticket = &self.reservation.ticket;
+        if let Some(recovery) = &ticket.recovery {
+            let claim = session
+                .prepare_recovery(&recovery.point, &digest(ticket)?)
+                .await?;
+            self.check_deployment_access(session).await?;
+            self.recheck().await?;
+            claim.claim().await?;
+            self.recheck().await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn recheck_registry(
         &self,
         platform: &platform::PlatformClient,
@@ -566,19 +596,44 @@ impl Authority {
     }
 }
 
+fn require_recovery_point(
+    registry: &platform::Versioned<platform::NamespaceRegistry>,
+    point: &::deploy::RecoveryPoint,
+) -> Result<()> {
+    let stored = registry
+        .value
+        .transitions
+        .get(&point.transition)
+        .ok_or("missing interrupted transition. Recovery cannot allocate a new one")?;
+    if !point.resumable()
+        || registry.uid != point.registry_uid
+        || stored.recovery_point(&registry.resource_version)? != *point
+    {
+        return Err("interrupted transition changed. Obtain fresh independent read-back".into());
+    }
+    Ok(())
+}
+
+fn deploy_arguments(ticket: &Ticket, release: PathBuf) -> Deploy {
+    Deploy {
+        artifact: Some(release),
+        artifact_reference: None,
+        transition: Some(ticket.subject.release.transition.clone()),
+        executor: Some(ticket.logical_executor().into()),
+        ownership_intents: Vec::new(),
+        capacity: ticket
+            .recovery
+            .as_ref()
+            .and_then(|r| (r.action == Action::Resize).then_some(Capacity::Resize)),
+    }
+}
+
 pub(super) async fn run(path: &Path, pin: Option<&str>) -> Result<Value> {
     platform::install_rustls_ring_provider()?;
     let reservation = Reservation::load(document(path, "trusted activation descriptor")?)?;
     let authority = Authority::authenticate(reservation, pin).await?;
     let ticket = &authority.reservation.ticket;
-    let args = Deploy {
-        artifact: Some(authority.reservation.descriptor.release.clone()),
-        artifact_reference: None,
-        transition: Some(ticket.subject.release.transition.clone()),
-        executor: Some(ticket.executor.clone()),
-        ownership_intents: Vec::new(),
-        capacity: None,
-    };
+    let args = deploy_arguments(ticket, authority.reservation.descriptor.release.clone());
     let outcome = timeout_at(
         authority.deadline,
         Box::pin(deploy::deploy(&args, Some(&authority))),

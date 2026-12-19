@@ -28,10 +28,14 @@ pub(super) async fn selected_session(
     transition: &str,
     executor: &str,
     resize_capacity: bool,
+    authority: Option<&crate::commands::fleet::activation::Authority>,
 ) -> Result<platform::TransitionSession> {
     let session = platform
         .transition_session(verified, inventory, transition)
         .await?;
+    if let Some(auth) = authority {
+        auth.claim_recovery(&session).await?;
+    }
     if resize_capacity {
         Box::pin(capacity::resize_and_rebind(
             platform, session, verified, inventory, transition, executor,
@@ -97,6 +101,9 @@ async fn drive_transition(
         match result {
             Ok(_) => {}
             Err(platform::Error::CapacityResizeRequired) => {
+                if authority.is_some() {
+                    return Err("writer topology exceeds admitted capacity. Stop and drain the run, then obtain a reviewed pre-quiescence resize for this allocation".into());
+                }
                 return Err(capacity::required_error(transition));
             }
             Err(platform::Error::Pending(reason)) if tokio::time::Instant::now() < deadline => {
