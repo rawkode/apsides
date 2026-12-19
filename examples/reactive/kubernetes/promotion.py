@@ -110,8 +110,8 @@ def recover(lane, repo, change, ticket, record, envelope):
     return head
 
 
-def exercise(lab, aps, cache):
-    with TemporaryDirectory(prefix="aps-git-") as folder, upstream(cache) as tools:
+def exercise(lab, aps, cache, *, flux=False):
+    with TemporaryDirectory(prefix="aps-git-") as folder, upstream(cache, live=flux) as tools:
         root = Path(folder)
         repo = Repository(root / "review.git", tools)
         sequence = int(lab.inputs["promotion"].read()["data"]["sequence"]) + 1
@@ -173,8 +173,13 @@ def exercise(lab, aps, cache):
         head = recover(lane, repo, fresh, ticket, record, envelope)
         check(repo.git("rev-list", "--count", winner + ".." + head).strip() == b"1",
               "more than one promotion")
-        return {"wave": "pre-production", "cursor": sequence, "effectCount": 1,
+        report = {"wave": "pre-production", "cursor": sequence, "effectCount": 1,
                 "gitCommit": head, "render": fresh.render, "readBack": "verified",
                 "staleApproval": "held", "conflict": "held", "replay": "held",
                 "delayedExpiry": "held", "clockRollback": "held", "changedInput": "held",
                 "approval": "fixture", "remote": False, "excluded": "Helm test hooks"}
+        if flux:
+            from flux_local.reconcile import exercise as flux_sync
+            report["flux"] = flux_sync(lab.api, repo, fresh, root)
+            check(repo.read_back(fresh, ticket) == head, "controller moved the reviewed receipt")
+        return report

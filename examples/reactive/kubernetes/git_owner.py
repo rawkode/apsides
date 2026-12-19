@@ -72,27 +72,30 @@ class Repository:
         parents = ("-p", parent) if parent else ()
         return self.git("commit-tree", tree, *parents, "-m", message).decode().strip()
 
-    def render(self, commit):
+    def resources(self, commit):
         # Read committed bytes for both the decision and the post-merge proof.
         with TemporaryDirectory(dir=self.tools.root) as work:
             with tarfile.open(fileobj=io.BytesIO(self.git("archive", commit, "apps"))) as archive:
                 archive.extractall(work, filter="data")
-            resources = self.tools.kustomize(Path(work) / DEST)
-            release = select(resources, "HelmRelease", "podinfo")
-            values = release["spec"]["values"]
-            check(release["spec"]["chart"]["spec"]["version"] == PODINFO
-                  and values["httpRoute"]["hostnames"] == ["podinfo.preprod.example.com"],
-                  "wrong destination or chart")
-            # The pinned chart generates random Helm test Pod names. Compare
-            # exactly the runtime track from compatibility/qualify.py. Keep this
-            # exclusion in the approval digest, and require tests disabled.
-            check(release["spec"]["test"]["enable"] is False, "unreviewed test hooks")
-            rendered = self.tools.render(self.tools.root / "podinfo.tgz", "podinfo", values,
-                                         skip_tests=True)
-            deployment = select(rendered, "Deployment", "podinfo")
-            containers = deployment["spec"]["template"]["spec"]["containers"]
-            check(len(containers) == 1 and containers[0]["image"] == IMAGE, "unreviewed image")
-            return digest(["runtime-without-helm-tests", resources, rendered])
+            return self.tools.kustomize(Path(work) / DEST)
+
+    def render(self, commit):
+        resources = self.resources(commit)
+        release = select(resources, "HelmRelease", "podinfo")
+        values = release["spec"]["values"]
+        check(release["spec"]["chart"]["spec"]["version"] == PODINFO
+              and values["httpRoute"]["hostnames"] == ["podinfo.preprod.example.com"],
+              "wrong destination or chart")
+        # The pinned chart generates random Helm test Pod names. Compare
+        # exactly the runtime track from compatibility/qualify.py. Keep this
+        # exclusion in the approval digest, and require tests disabled.
+        check(release["spec"]["test"]["enable"] is False, "unreviewed test hooks")
+        rendered = self.tools.render(self.tools.root / "podinfo.tgz", "podinfo", values,
+                                     skip_tests=True)
+        deployment = select(rendered, "Deployment", "podinfo")
+        containers = deployment["spec"]["template"]["spec"]["containers"]
+        check(len(containers) == 1 and containers[0]["image"] == IMAGE, "unreviewed image")
+        return digest(["runtime-without-helm-tests", resources, rendered])
 
     def candidate(self, base, ticket):
         current = self.git("show", base + ":" + PATCH)

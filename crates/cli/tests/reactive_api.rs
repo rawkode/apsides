@@ -261,6 +261,22 @@ fn locked_bundles_reach_the_kubernetes_api() -> Result {
 }
 
 #[test]
+#[ignore = "requires the verified Flux executables, Kubernetes API tools and chart archive"]
+fn promotion_reaches_flux_controllers() -> Result {
+    let report = lab("flux")?;
+    let promotion = &report["gitPromotion"];
+    let flux = &promotion["flux"];
+    assert_eq!(promotion["effectCount"], 1);
+    assert_eq!(promotion["readBack"], "verified");
+    assert_eq!(flux["sourceCommit"], promotion["gitCommit"]);
+    assert_eq!(flux["render"], promotion["render"]);
+    assert_eq!(flux["staleRevision"], "held");
+    assert_eq!(flux["conflict"], 409);
+    assert_eq!(flux["applicationReadiness"], "untested");
+    save(&report)
+}
+
+#[test]
 #[ignore = "requires Docker with pinned images, local Kubernetes API tools and cached Gateway API"]
 fn routing_with_local_application_traffic() -> Result {
     let report = lab("traffic")?;

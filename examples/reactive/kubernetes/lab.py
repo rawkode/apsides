@@ -158,10 +158,14 @@ class Lab:
 
 def main(ir_path, manifest, aps, mode):
     ir = json.loads(ir_path.read_bytes())
-    with control_plane(USERS) as api:
+    check(mode in ("api", "traffic", "flux"), "unknown lab mode")
+    users = list(USERS)
+    if mode == "flux":
+        from flux_local.binaries import PINS
+        users.extend("lab-" + name for name in PINS)
+    with control_plane(users) as api:
         install_route(api, manifest)
         lab = Lab(api, ir)
-        check(mode in ("api", "traffic"), "unknown lab mode")
         if mode == "traffic":
             from routed import exercise, STABLE, IMAGES
             owners = Owners(lab, RELEASE, STABLE, images=IMAGES)
@@ -177,7 +181,7 @@ def main(ir_path, manifest, aps, mode):
         else:
             report.update(config=lab.configure(), blueGreen=owners.blue_green(), capacity=capacity(owners),
                           canary=owners.canary(), release=release(owners))
-            report["gitPromotion"] = git_promotion(lab, aps, manifest.parent)
+            report["gitPromotion"] = git_promotion(lab, aps, manifest.parent, flux=mode == "flux")
             report["conflicts"] = races(lab.outputs["workflow"])
         report["invocations"] = lab.calls
     print(json.dumps(report), file=sys.stderr)
