@@ -61,6 +61,6 @@ that the restored tree passes again. `cuenv task packageCliTest` covers the
 packaging script.
 
 No test runs a relocated bundle with the source checkout unreadable, and no
-test runs a bundle on a Linux host. Signed package delivery is separate work.
+test runs a bundle on a Linux host. The optional [CLI release procedure](https://github.com/rawkode/apsides/blob/main/scripts/release/README.md) checks an independent signed approval over the build and acceptance receipt before issuing GitHub attestations. Hosted execution requires separately configured trust and environment controls.
 The embedded manifest checks asset integrity relative to the executable; it does
 not authenticate the executable's publisher.
