@@ -402,6 +402,159 @@ async fn hold(runtime: &ProductionController, after: u64) -> TestResult {
     Ok(())
 }
 
+const START: i64 = 1_767_355_200;
+
+fn set_time(runtime: &ProductionController, instant: Instant, wall: SystemTime) -> TestResult {
+    runtime
+        .projection_clock
+        .state
+        .lock()
+        .map_err(|_| "projection clock poisoned")?
+        .sample = Some((instant, wall));
+    Ok(())
+}
+
+#[tokio::test]
+async fn backward_clock_cannot_renew_an_identical_projection_across_rechecks_or_retry() -> TestResult
+{
+    let f = Fixture::new(START + TTL_SECONDS, false)?;
+    let runtime = f.runtime()?;
+    let start = Instant::now();
+    let wall = UNIX_EPOCH + Duration::from_secs(START.try_into()?);
+    let sample = |seconds, elapsed| {
+        set_time(
+            &runtime,
+            start + Duration::from_secs(elapsed),
+            wall + Duration::from_secs(seconds),
+        )
+    };
+    sample(0, 0)?;
+    drive(&runtime, async {
+        wait_for(&runtime, |s| {
+            s["phase"] == "ready" && f.state().is_ok_and(|state| state.watches >= 1)
+        })
+        .await?;
+        let original = f.state()?.objects[PROFILE_NAME].clone();
+        let watches = f.state()?.watches;
+        // The next completed cycle sees a wall clock 30 seconds behind.
+        sample(30, 60)?;
+        wait_for(&runtime, |s| {
+            s["phase"] == "ready" && f.state().is_ok_and(|state| state.watches > watches)
+        })
+        .await?;
+        let before = f.state()?.writes.clone();
+        sample(60, 90)?;
+        assert_eq!(
+            diagnostic_json(&runtime.diagnostics, "/readyz").await?.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        f.state()?
+            .objects
+            .insert("config".into(), target_object("drift", "target-uid", "99"));
+        hold(&runtime, 0).await?;
+        sample(65, 95)?;
+        hold(&runtime, 1).await?;
+        assert_eq!(f.state()?.objects[PROFILE_NAME], original);
+        assert_eq!(f.state()?.writes, before);
+
+        // This new signed capture is current at the effective time and
+        // would be too far in the future under the rolled-back wall clock.
+        let refreshed = f.publisher.projection("104", START + 95 + TTL_SECONDS)?;
+        f.state()?.objects.insert(PROFILE_NAME.into(), refreshed);
+        wait_for(&runtime, |s| s["phase"] == "ready" && s["mutations"] == 2).await?;
+        assert_eq!(f.state()?.objects["config"]["data"]["value"], "approved");
+        assert_eq!(
+            diagnostic_json(&runtime.diagnostics, "/readyz").await?.0,
+            StatusCode::OK
+        );
+        sample(155, 185)?;
+        assert_eq!(
+            diagnostic_json(&runtime.diagnostics, "/readyz").await?.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn subsecond_clock_checks_preserve_elapsed_time_through_an_invalid_reading() -> TestResult {
+    let f = Fixture::new(START + 1, false)?;
+    let runtime = f.runtime()?;
+    let wall = UNIX_EPOCH + Duration::from_secs(START.try_into()?);
+    let start = Instant::now();
+    // A stationary wall clock cannot freeze a floor sampled more than once
+    // per second. The faulty sample occurs while the envelope is still valid.
+    for millis in [0, 250, 500, 750, 999, 1_000] {
+        let reading = if millis == 500 {
+            UNIX_EPOCH - Duration::from_secs(1)
+        } else {
+            wall
+        };
+        set_time(&runtime, start + Duration::from_millis(millis), reading)?;
+        let outcome = runtime.check_environment().await;
+        if matches!(millis, 500 | 1_000) {
+            assert!(matches!(
+                outcome,
+                Err(RuntimeError::EnvironmentProjectionInvalid)
+            ));
+        } else {
+            assert!(outcome?.is_some());
+        }
+    }
+    assert!(f.state()?.writes.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn forward_clock_jump_seen_by_readiness_survives_clock_faults_and_correction() -> TestResult {
+    let f = Fixture::new(START + TTL_SECONDS, false)?;
+    let mut runtime = f.runtime()?;
+    runtime.config.poll_interval_millis = MAX_POLL_MILLIS;
+    let wall = UNIX_EPOCH + Duration::from_secs(START.try_into()?);
+    let start = Instant::now();
+    set_time(&runtime, start, wall)?;
+    drive(&runtime, async {
+        wait_for(&runtime, |s| s["phase"] == "ready").await?;
+        let before = f.state()?.writes.clone();
+        set_time(
+            &runtime,
+            start + Duration::from_secs(1),
+            wall + Duration::from_secs(91),
+        )?;
+        assert_eq!(
+            diagnostic_json(&runtime.diagnostics, "/readyz").await?.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        // Neither an invalid wall clock nor reversed monotonic input may
+        // discard the last good floor or grant a successful check.
+        for (instant, reading) in [
+            (
+                start + Duration::from_secs(2),
+                UNIX_EPOCH - Duration::from_secs(1),
+            ),
+            (start, wall),
+            (
+                start + Duration::from_secs(3),
+                wall + Duration::from_secs(3),
+            ),
+        ] {
+            set_time(&runtime, instant, reading)?;
+            assert_eq!(
+                diagnostic_json(&runtime.diagnostics, "/readyz").await?.0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            assert!(matches!(
+                runtime.check_environment().await,
+                Err(RuntimeError::EnvironmentProjectionInvalid)
+            ));
+        }
+        assert_eq!(f.state()?.writes, before);
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn expiry_without_events_then_refresh_replacement_and_restart() -> TestResult {
     let expires = Timestamp::now().as_second() + 3;

@@ -161,18 +161,55 @@ enum CacheState {
     Synchronized,
 }
 
+/// One floor per controller process. Probes and reconciliation advance it
+/// together, independently of cached diagnostics, failed checks and retries.
+/// It does not cross restarts, which still require a trusted system clock.
+#[derive(Default)]
+struct ProjectionClock {
+    state: std::sync::Mutex<ProjectionClockState>,
+}
+
+#[derive(Default)]
+struct ProjectionClockState {
+    floor: Option<(Instant, Duration)>,
+    #[cfg(test)]
+    sample: Option<(Instant, SystemTime)>,
+}
+
+impl ProjectionClock {
+    fn now(&self) -> Option<i64> {
+        // Serialize sampling with advancement. A probe cannot race a GET
+        // and overwrite a later floor. No lock is held during I/O.
+        let mut state = self.state.lock().ok()?;
+        let sample = (Instant::now(), SystemTime::now());
+        #[cfg(test)]
+        let sample = state.sample.unwrap_or(sample);
+        let (instant, wall) = sample;
+        let mut effective = wall.duration_since(UNIX_EPOCH).ok()?;
+        if let Some((previous, floor)) = state.floor {
+            let elapsed = instant.checked_duration_since(previous)?;
+            effective = effective.max(floor.checked_add(elapsed)?);
+        }
+        // Round only the verifier's input. Repeated subsecond reads must
+        // not lose elapsed time. Any clock error preserves the prior floor.
+        let seconds = i64::try_from(effective.as_secs()).ok()?;
+        state.floor = Some((instant, effective));
+        Some(seconds)
+    }
+}
+
 /// Both the signed projection and its capacity sample must remain fresh,
 /// even when a watch or Kubernetes call stalls. A backwards clock adjustment
 /// cannot extend readiness.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ProjectionDeadline {
-    wall: SystemTime,
-    monotonic: Instant,
+    valid_until: i64,
+    clock: Arc<ProjectionClock>,
 }
 
 impl ProjectionDeadline {
-    fn expired(self) -> bool {
-        SystemTime::now() >= self.wall || Instant::now() >= self.monotonic
+    fn expired(&self) -> bool {
+        self.clock.now().is_none_or(|now| now >= self.valid_until)
     }
 }
 
@@ -293,6 +330,7 @@ impl Diagnostics {
         if snapshot.phase == DiagnosticPhase::Ready
             && snapshot
                 .projection_deadline
+                .as_ref()
                 .is_some_and(ProjectionDeadline::expired)
         {
             snapshot.phase = DiagnosticPhase::Degraded;
@@ -302,13 +340,12 @@ impl Diagnostics {
         snapshot
     }
 
-    async fn constrain_readiness(&self, deadline: ProjectionDeadline) {
+    async fn constrain_readiness(&self, deadline: &ProjectionDeadline) {
         // More restrictive evidence applies immediately. Only a completed,
         // reverified cycle can extend or restore readiness.
         let mut snapshot = self.snapshot.write().await;
         if let Some(previous) = &mut snapshot.projection_deadline {
-            previous.wall = previous.wall.min(deadline.wall);
-            previous.monotonic = previous.monotonic.min(deadline.monotonic);
+            previous.valid_until = previous.valid_until.min(deadline.valid_until);
         }
     }
 
@@ -350,6 +387,7 @@ impl Diagnostics {
 }
 
 pub(crate) struct ProductionController {
+    projection_clock: Arc<ProjectionClock>,
     plan: CompiledPlan,
     config: ProductionConfig,
     kube: KubeRuntimeClient,
@@ -712,6 +750,7 @@ async fn run_production_with_client(
     };
 
     let controller = ProductionController {
+        projection_clock: Arc::default(),
         plan: plan.clone(),
         kube: KubeRuntimeClient::from_client(
             client,
@@ -867,11 +906,15 @@ impl ProductionController {
         let Some(binding) = guard(&self.plan.ir).map_err(|_| hold())? else {
             return Ok(None);
         };
+        // Include time spent awaiting the named read, even on the first
+        // check or a failed request.
+        self.projection_clock.now().ok_or_else(hold)?;
         let object =
             kube::Api::<ConfigMap>::namespaced(self.kube.client.clone(), &binding.namespace)
                 .get(PROFILE_NAME)
-                .await
-                .map_err(|_| hold())?;
+                .await;
+        let now = self.projection_clock.now().ok_or_else(hold)?;
+        let object = object.map_err(|_| hold())?;
         if object.metadata.deletion_timestamp.is_some()
             || object.metadata.namespace.as_ref() != Some(&binding.namespace)
             || object.metadata.name.as_deref() != Some(PROFILE_NAME)
@@ -879,14 +922,6 @@ impl ProductionController {
         {
             return Err(hold());
         }
-        let checked_at = Instant::now();
-        let wall_now = SystemTime::now();
-        let now = wall_now
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| hold())?
-            .as_secs()
-            .try_into()
-            .map_err(|_| hold())?;
         let projection = Projection::verify(
             &binding,
             object.metadata.uid.as_deref().ok_or_else(hold)?,
@@ -894,16 +929,11 @@ impl ProductionController {
             now,
         )
         .map_err(|_| hold())?;
-        let valid_until = projection.valid_until().map_err(|_| hold())?;
-        let seconds = u64::try_from(valid_until).map_err(|_| hold())?;
-        let wall = UNIX_EPOCH
-            .checked_add(Duration::from_secs(seconds))
-            .ok_or_else(hold)?;
-        let monotonic = checked_at
-            .checked_add(wall.duration_since(wall_now).map_err(|_| hold())?)
-            .ok_or_else(hold)?;
-        let deadline = ProjectionDeadline { wall, monotonic };
-        self.diagnostics.constrain_readiness(deadline).await;
+        let deadline = ProjectionDeadline {
+            valid_until: projection.valid_until().map_err(|_| hold())?,
+            clock: self.projection_clock.clone(),
+        };
+        self.diagnostics.constrain_readiness(&deadline).await;
         if deadline.expired() {
             return Err(hold());
         }
@@ -2288,6 +2318,7 @@ mod tests {
             diagnostics_bind: "127.0.0.1:0".parse()?,
         };
         Ok(ProductionController {
+            projection_clock: Arc::default(),
             plan: plan.clone(),
             authority: RuntimeAuthority::new(
                 client.clone(),
