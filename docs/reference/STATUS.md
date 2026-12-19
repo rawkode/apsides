@@ -281,6 +281,13 @@ row it answers. The main scenarios cover the following behaviors.
   becoming co-owned, that the chained handler records exactly the output each
   step settles on, and that restarting the controller rewrites neither
   output;
+- the [shop scenario](../../crates/acceptance/tests/kind/reactive.rs) requires
+  all twelve TypeScript outputs and checks both application Pods before and
+  after equivalent and effective edits. A controller restart must leave the
+  recorded decisions and replica identities intact. A separate isolated
+  Kubernetes v1.34.3 run exercised the generated controller and read the
+  startup flags from two replicas. The local mTLS endpoint and partial
+  Landlock enforcement leave signed kind qualification open.
 - the phase, uncertain-writer and cleanup scenarios stop `aps deploy` after each
   stored phase and resume it, block activation after the predecessor's
   termination evidence is lost, run last-type cleanup through an unresolved

@@ -128,6 +128,22 @@ class ReleaseTests(unittest.TestCase):
             (scenario / "report.json").write_bytes(gate.encoded(report))
         return results
 
+    def test_shop_is_mandatory_and_the_four_observations_are_bound_to_the_receipt(self):
+        results = self.reports()
+        expected = {
+            "twelve-decisions-and-two-serving-pods", "equivalent-edit-keeps-both-pods",
+            "effective-edit-replaces-both-pods-once", "restart-preserves-checkpoints-and-replicas",
+        }
+        self.assertEqual(gate.SCENARIOS["reactive-shop"], expected)
+        self.assertEqual(len(gate.SCENARIOS), 9)
+        report = results / "reactive-shop/report.json"
+        value = json.loads(report.read_bytes())
+        for name in expected:
+            partial = [row for row in value["checks"] if row["check"] != name]
+            report.write_bytes(gate.encoded({**value, "checks": partial}))
+            with self.subTest(missing=name), self.assertRaises(ValueError):
+                gate.report_hashes(results)
+
     def test_scenario_requires_all_named_checks_and_evidence(self):
         results = self.reports()
         for name in gate.SCENARIOS:
@@ -165,7 +181,7 @@ class ReleaseTests(unittest.TestCase):
                         "-out", public], check=True)
         return private, public
 
-    def test_review_requires_the_exact_candidate_and_eight_reports(self):
+    def test_review_requires_the_exact_candidate_and_nine_reports(self):
         reports = self.reports()
         evidence = gate.receipt(reports, self.prefix, self.expected, self.context)
         receipt = self.dist / gate.RECEIPT
@@ -248,6 +264,7 @@ class ReleaseTests(unittest.TestCase):
         reports = evidence["reports"]
         for bad in ({"stage": "0" * 64}, {"binary": "0" * 64},
                     {"reports": {"handler-output": "0" * 64}},
+                    {"reports": {k: v for k, v in reports.items() if k != "reactive-shop"}},
                     {"reports": {**reports, "other": "0" * 64}},
                     {"reports": {**reports, "handler-output": "z" * 64}}):
             receipt.write_bytes(gate.encoded({**evidence, **bad}))

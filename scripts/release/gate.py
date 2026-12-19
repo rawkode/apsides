@@ -62,6 +62,12 @@ SCENARIOS = {
         "3-chained-handler-reads-the-whole-output",
         "4-restart-seeds-and-rewrites-nothing",
     },
+    "reactive-shop": {
+        "twelve-decisions-and-two-serving-pods",
+        "equivalent-edit-keeps-both-pods",
+        "effective-edit-replaces-both-pods-once",
+        "restart-preserves-checkpoints-and-replicas",
+    },
     "runtime-credentials": {
         "a-writers-carry-policy-image-pull-secrets", "b-projected-token-bound-to-the-proxy-pod",
         "c-declared-capabilities-gaps-and-denials", "d-subject-access-reviews-match",

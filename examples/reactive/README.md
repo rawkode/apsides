@@ -57,6 +57,12 @@ checkout and recommendations order. The application serves the startup snapshot 
 ConfigMap changes later. Check every replica after a rollout. An unchanged output can still get
 a new input checkpoint. This fixture demonstrates configuration delivery. It has no checkout logic.
 
+On an isolated [acceptance host](../../docs/reference/ACCEPTANCE.md), run
+`cuenv task acceptancePrepare` and then `cuenv task acceptanceReactiveTest`.
+The test deploys the signed program, checks twelve decisions, reads both Pod responses,
+replays equivalent settings, changes the checkout flag and restarts the controller.
+The generic Bash fixture cannot run the nginx workload or supply the handler-owned keys.
+
 The SLO fixture contains 2 errors in 5,000 requests over five minutes and 20 in 50,000 over an hour.
 At a 99.9% objective both windows consume 0.4× budget, below this release's 0.5× reference. The result
 is `proceed` after the five-minute dwell. Both windows at 14.4× freeze the proposal. Missing samples,

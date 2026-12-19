@@ -30,15 +30,16 @@ share it, and every controller applies a Landlock lockdown at startup. Each
 scenario checks this before creating its cluster.
 
 ```sh
-cuenv task acceptancePrepare   # build, release and sign the five releases
+cuenv task acceptancePrepare   # build, release and sign the six releases
 cuenv task acceptanceTest      # run every scenario, one kind cluster each
 cuenv task acceptanceCheck     # Clippy for the suite
 ```
 
 `acceptancePrepare` generates the CloudNativePG types, builds releases of
 `examples/cnpg/initial`, `examples/cnpg`, `examples/cnpg/cleanup`,
-`crates/acceptance/programs/cnpg-owner` and
-`crates/acceptance/programs/handler-output` with `aps build` and `aps release`,
+`crates/acceptance/programs/cnpg-owner`,
+`crates/acceptance/programs/handler-output` and
+[`examples/reactive`](../../examples/reactive/README.md) with `aps build` and `aps release`,
 attests each release's `release.json` through an in-process Sigstore stand-in
 created for that run (`crates/test-sigstore`: a throwaway certificate
 authority and transparency log, no network and no external program), as a
@@ -49,10 +50,10 @@ It verifies every release with `aps verify-release`, fetches the CloudNativePG
 1.30.0 operator manifest and accepts it only with its pinned SHA-256. It writes
 `work/acceptance/inputs.json`, which `acceptanceTest` passes to the scenarios as
 `APSIDES_ACCEPTANCE_INPUTS`. A scenario fails, and never skips, when that file is
-missing.
+missing. Regenerate earlier v1 inputs with `cuenv task acceptancePrepare`. The v2 file includes the signed shop release.
 
 The [checks workflow](../../.github/workflows/check.yml) prepares once in
-`acceptance-prepare` and hands the releases and their `aps` executable to six
+`acceptance-prepare` and hands the releases and their `aps` executable to seven
 `acceptance` matrix jobs. Each runs one task with `--test-threads=1`.
 
 | Task | Scenarios |
@@ -61,6 +62,7 @@ The [checks workflow](../../.github/workflows/check.yml) prepares once in
 | `acceptancePhasesTest` | Interrupted upgrades |
 | `acceptanceCleanupTest` | Finalizers, cleanup and UID replacement |
 | `acceptanceCredentialsTest` | Runtime credentials and handler output |
+| `acceptanceReactiveTest` | Twelve live shop decisions, Pod HTTP checks, rollout and controller restart |
 | `acceptanceArgoTest` | Argo CD with EU and US staging profiles |
 | `acceptanceFluxTest` | Flux with EU and US staging profiles |
 
@@ -75,7 +77,7 @@ The [standalone controller labs](../../compatibility/README.md) and
 evidence. They cannot substitute for these four kind results.
 
 The [manual CLI signing procedure](../../scripts/release/README.md) requires
-the eight native scenario reports. It does not attest partner qualification.
+the nine native scenario reports. It does not attest partner qualification.
 The [fleet checks](../ROADMAP.md#how-to-verify-a-change) exercise additional
 controls, including the external deployment protocol and model replay.
 
@@ -121,6 +123,7 @@ files before they are written. CI uploads only this directory.
 | | (e) The disclosed `sensitive-revision-change-observable` gap holds: adding a key to the observed Secret rolls the API out to a new revision and removing it restores the original one | Exercise the runtime credential outside scope (the disclosed profile) |
 | | (f), (g) The proxy Pod and `ServiceAccount` are unchanged throughout, and the token, the pull secret and every other Secret value or rollout key appear nowhere in `aps` output, controller logs or the inventory database | Inspect artifacts, logs, metrics, and inventory |
 | `handlers::a_handler_commits_exactly_its_owned_keys_and_seeds_across_a_restart` | Deploys `crates/acceptance/programs/handler-output`, whose first handler (no egress) copies every key of the observed `handler-source` `ConfigMap` into its output `handler-derived`, and whose second handler, chained on `handler-derived`, writes that output's whole `data` as one `entries` key of `handler-summary`. (1) The first invocation writes exactly the input's keys, with the `apsides.dev/handler-input-revision` annotation; the handler field manager owns those keys and the annotation, and the reconciler's manager owns the labels. (2) Changing the input drops the key the handler no longer writes and changes the revision. (3) A key another field manager adds survives the next commit and is never co-owned by the handler manager. After each of (1)-(3), `handler-summary` records exactly the `handler-derived` data that step settled on, owned by the handler manager. (4) Deleting the controller Pod leaves both outputs' `resourceVersion` unchanged: the restarted controller seeds both revisions from the annotations and rewrites nothing | Change a handler's trigger input and restart the controller |
+| [`reactive::shop_decisions_reach_every_replica_and_survive_restart`](../../crates/acceptance/tests/kind/reactive.rs) | Deploy the signed shop in `shop-staging`. Check all twelve input checkpoints and outputs. Read `/flags` by port-forward to both Pods and compare the UID and public values with the reviewed fixture. Replaying equivalent spellings must keep the same two Pods. Turning checkout off must advance one Deployment generation and replace both Pods. Restart the writer and recheck all twelve decisions and both responses. | Run the twelve-handler example on its original image and prove the effective value on every replica. |
 
 ### Which interruption points are proven
 
