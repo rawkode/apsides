@@ -100,7 +100,7 @@ class Workflow(unittest.TestCase):
         reply.status = 200
         reply.read.return_value = b'{"value":"a.b.c"}'
         audience = "urn:apsides:p1:shop-prod:shop:prod:deploy"
-        self.assertEqual(launch.oidc(env, audience), b"a.b.c")
+        self.assertEqual(launch.oidc(env, audience, (0, 10**12, 10**12)), b"a.b.c")
         connect.assert_called_once_with("token.actions.githubusercontent.com", timeout=10)
         method, target = channel.request.call_args.args
         self.assertEqual(method, "GET")
@@ -109,13 +109,21 @@ class Workflow(unittest.TestCase):
         self.assertEqual(channel.request.call_args.kwargs["headers"]["Authorization"], "Bearer job-private-marker")
         reply.status = 307
         with self.assertRaises(ValueError):
-            launch.oidc(env, audience)
+            launch.oidc(env, audience, (0, 10**12, 10**12))
         self.assertEqual(channel.request.call_count, 2)
         reply.status = 200
         for body in (b'{"value":"a.b.c","value":"x.y.z"}', b"*" * 65537, b'{"value":"a.b.c\\n"}'):
             reply.read.return_value = body
             with self.assertRaises(ValueError):
-                launch.oidc(env, audience)
+                launch.oidc(env, audience, (0, 10**12, 10**12))
+
+    @patch.object(launch.http.client, "HTTPSConnection")
+    def test_tls_delay_precedes_job_credential_exposure(self, connect):
+        with patch.object(launch.time, "time", return_value=41), self.assertRaises(ValueError):
+            launch.oidc(environment(), "audience", (40, 41, 10**12))
+        connect.return_value.connect.assert_called_once_with()
+        connect.return_value.request.assert_not_called()
+        connect.return_value.close.assert_called_once_with()
 
     @patch.object(launch.http.client, "HTTPSConnection")
     def test_bad_endpoints_do_not_receive_job_credentials(self, connect):
@@ -124,5 +132,5 @@ class Workflow(unittest.TestCase):
                     "https://user@token.actions.githubusercontent.com/path"):
             env = dict(environment(), ACTIONS_ID_TOKEN_REQUEST_URL=url)
             with self.assertRaises(ValueError):
-                launch.oidc(env, "audience")
+                launch.oidc(env, "audience", (0, 10**12, 10**12))
         connect.assert_not_called()

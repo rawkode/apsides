@@ -79,7 +79,18 @@ def private_write(path, data):
         os.close(fd)
 
 
-def oidc(env, audience):
+def check_lifetime(lifetime):
+    started, deadline, monotonic_end = lifetime
+    require(started <= time.time() < deadline and time.monotonic() < monotonic_end)
+
+
+def ticket_digest(ticket):
+    # All ticket fields use ASCII keys and integral values in the Rust contract.
+    raw = json.dumps(ticket, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
+
+
+def oidc(env, audience, lifetime):
     """Use the runner's one-job OIDC channel. No proxy, redirects or retries."""
     url = urlsplit(env["ACTIONS_ID_TOKEN_REQUEST_URL"])
     require(url.scheme == "https" and url.netloc == url.hostname and not url.fragment)
@@ -91,6 +102,8 @@ def oidc(env, audience):
     require(token and token.isascii() and token.isprintable())
     channel = http.client.HTTPSConnection(url.hostname, timeout=10)
     try:
+        channel.connect()
+        check_lifetime(lifetime)
         channel.request("GET", url.path + "?" + query, headers={"Authorization": "Bearer " + token})
         reply = channel.getresponse()
         require(reply.status == 200 and reply.headers.get_content_type() == "application/json")
@@ -98,6 +111,7 @@ def oidc(env, audience):
         require(len(body) <= 65536)
         jwt = decode(body)["value"]
         require(len(jwt) <= 32768 and re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2}", jwt))
+        check_lifetime(lifetime)
         return jwt.encode("ascii")
     finally:
         channel.close()
@@ -199,6 +213,8 @@ def deploy(env):
     cli = binary(env)
     context, private, paths, ticket, audience = reservation(env)
     journal = ["--policy", paths["wavePolicy"], "--database", paths["waveDatabase"]]
+    begin = time.monotonic()
+    started = time.time()
     before = invoke(cli, private, ["waves", *journal])
     state = progress(before, ticket)
     require(before["anchored"] is True and state["pending"] == ticket)
@@ -206,13 +222,21 @@ def deploy(env):
         approval = state["approval"]
         require(approval["subject"] == ticket["subject"])
         require(approval["issuedAt"] <= time.time() < approval["expiresAt"])
-    assessment = invoke(cli, private, ["preflight", "--context", str(context)])
+    preflight = invoke(cli, private, ["preflight", "--context", str(context)])
+    assessment = preflight["assessment"]
+    require(assessment["ticketDigest"] == ticket_digest(ticket))
+    deadline = min(preflight["validUntil"], assessment["validUntil"])
+    if env["APS_FLEET_STAGE"] == "production":
+        deadline = min(deadline, state["approval"]["expiresAt"])
+    lifetime = started, deadline, begin + (deadline - started)
     pin = assessment["evidenceDigest"]
-    require(assessment["holds"] == [] and assessment["validUntil"] > time.time())
+    require(assessment["holds"] == [])
+    check_lifetime(lifetime)
     require(re.fullmatch("sha256:[0-9a-f]{64}", pin))
     private_write(private / "started", b"await independent read-back\n")
     token = Path(paths["idTokenFile"])
-    private_write(token, oidc(env, audience))
+    check_lifetime(lifetime)
+    private_write(token, oidc(env, audience, lifetime))
     try:
         result = invoke(cli, private, ["deploy", "--context", str(context), "--placement-digest", pin])
     finally:

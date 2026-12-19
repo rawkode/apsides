@@ -77,13 +77,15 @@ class Activation(unittest.TestCase):
                        "observedAt": 999, "expiresAt": 1010, "tlsValidUntil": 1050},
         }
         self.audit = {"anchored": True, "replayed": True, "head": "witness-2"}
-        self.assessment = {"evidenceDigest": "sha256:" + "c" * 64, "holds": [], "validUntil": 1020}
+        self.assessment = {"evidenceDigest": "sha256:" + "c" * 64, "holds": [], "validUntil": 1020,
+                           "ticketDigest": launch.ticket_digest(self.ticket)}
+        self.authorization_end = 1020
         self.result["placement"] = self.assessment.copy()
         self.commands = []
         self.failure = False
         self.enterContext(patch.multiple(launch, STORE=self.store, RUNTIME=self.runtime,
                                          INSTALL=self.install, ADMIN_UID=os.geteuid()))
-        self.enterContext(patch.object(launch.time, "time", return_value=1000))
+        self.clock = self.enterContext(patch.object(launch.time, "time", return_value=1000))
         self.sleep = self.enterContext(patch.object(launch.time, "sleep"))
         self.oidc = self.enterContext(patch.object(launch, "oidc", return_value=b"synthetic.id.token"))
         self.enterContext(patch.object(launch.subprocess, "run", side_effect=self.command))
@@ -99,7 +101,7 @@ class Activation(unittest.TestCase):
         if command == "preflight":
             self.assertFalse(self.token.exists())
             self.assertEqual(args[3:], ["--context", str(self.context)])
-            result = self.assessment
+            result = {"assessment": self.assessment, "validUntil": self.authorization_end}
         elif command == "deploy":
             self.assertEqual(args[3:], ["--context", str(self.context), "--placement-digest",
                                         self.assessment["evidenceDigest"]])
@@ -124,7 +126,8 @@ class Activation(unittest.TestCase):
 
     def test_success_and_duplicate_attempt(self):
         launch.deploy(self.env)
-        self.oidc.assert_called_once_with(self.env, self.audience)
+        self.oidc.assert_called_once()
+        self.assertEqual(self.oidc.call_args.args[:2], (self.env, self.audience))
         self.assertEqual(self.commands, ["waves", "preflight", "deploy", "waves", "audit-waves", "waves"])
         self.assertEqual(json.loads((self.private / "attempt.json").read_text()), self.result)
         with self.assertRaises(ValueError):
@@ -133,12 +136,38 @@ class Activation(unittest.TestCase):
 
     def test_held_or_expired_placement_cannot_request_oidc(self):
         for field, invalid in (("holds", ["insufficient-zones"]), ("validUntil", 1000),
-                               ("evidenceDigest", "unbound")):
+                               ("ticketDigest", "unrelated"), ("evidenceDigest", "unbound")):
             with self.subTest(field=field), patch.dict(self.assessment, {field: invalid}):
                 with self.assertRaises(ValueError):
                     launch.deploy(self.env)
                 self.oidc.assert_not_called()
                 self.assertFalse((self.private / "started").exists())
+
+    def expire_during_marker_write(self):
+        original = launch.private_write
+
+        def delayed(path, data):
+            original(path, data)
+            self.clock.return_value = 1001
+
+        with patch.object(launch, "private_write", delayed), self.assertRaises(ValueError):
+            launch.deploy(self.env)
+        self.oidc.assert_not_called()
+        self.assertEqual(self.commands, ["waves", "preflight"])
+        self.assertTrue((self.private / "started").is_file())
+        self.assertFalse(self.token.exists())
+
+    def test_marker_write_outlasts_placement(self):
+        self.assessment["validUntil"] = 1001
+        self.expire_during_marker_write()
+
+    def test_marker_write_outlasts_permit(self):
+        self.authorization_end = 1001
+        self.expire_during_marker_write()
+
+    def test_marker_write_outlasts_production_approval(self):
+        self.pending["approval"]["expiresAt"] = 1001
+        self.expire_during_marker_write()
 
     def test_mismatched_placement_receipt_cannot_advance(self):
         self.result["placement"]["validUntil"] += 1

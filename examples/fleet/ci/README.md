@@ -125,7 +125,9 @@ fresh compact JWT with private permissions and removes it after the CLI returns.
 The launcher checks the anchored pending ticket, any production approval and a successful
 `aps fleet preflight --context <protected-path>` before requesting OIDC. It writes an exclusive
 `private/started` marker and invokes `aps fleet deploy --context <protected-path> --placement-digest <digest>`
-once. The CLI rechecks the live reservation, permit, placement, provider, cluster and released artifacts. A matching CLI attempt is written to
+once. It binds the preflight result to the exact pending ticket and checks the earliest authorization,
+approval and placement deadline after saving the marker, after TLS connection and after the token response.
+The CLI rechecks the live reservation, permit, placement, provider, cluster and released artifacts. A matching CLI attempt is written to
 `private/attempt.json`. The external observer must verify the live registry, generation,
 artifact and route, supply its own signed receipt and fresh health, and complete the required
 fence protocol. An independent witness anchors each new journal head.
