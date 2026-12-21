@@ -167,6 +167,9 @@ fn anchored(policy: &Policy, head: &Head, now: i64) -> Result<i64> {
         .map_err(|_| CORRUPT)?;
     let signed: Signed<Checkpoint> = decode(&data, 8192, "delivery checkpoint")?;
     let checkpoint = signed.verify(CHECKPOINT, &policy.checkpoint_key)?;
+    if checkpoint.head.fleet_id == head.fleet_id && checkpoint.head.sequence < head.sequence {
+        return Err(Error::Unwitnessed("delivery"));
+    }
     require(
         &checkpoint.head == head
             && timely(checkpoint.issued_at, now, 300)

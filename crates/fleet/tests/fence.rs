@@ -599,7 +599,12 @@ fn read_only_admission_excludes_racing_activations_and_binds_every_permit_field(
     };
     assert!(lab.submit(&mut db, wrong_ticket).is_err());
     lab.run(&mut db, "finish 142")?;
-    lab.run(&mut db, "publish first")?;
+    let last = lab.run(&mut db, "publish first")?;
+    db.execute_live(lab.command(&last.head, Operation::Suspend)?)?;
+    assert!(matches!(
+        check(&mut reader),
+        Err(fleet::Error::Unwitnessed(_))
+    ));
     Ok(())
 }
 

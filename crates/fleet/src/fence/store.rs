@@ -83,6 +83,11 @@ impl Record {
             .map_err(|_| UNWITNESSED)?;
         let signed: Signed<Checkpoint> = decode(&raw, 4096, "profile checkpoint")?;
         let pin = signed.verify(CHECKPOINT_PURPOSE, &policy.checkpoint_key)?;
+        if pin.head.policy_digest == self.head.policy_digest
+            && pin.head.sequence < self.head.sequence
+        {
+            return Err(Error::Unwitnessed("profile"));
+        }
         timely(pin.issued_at, pin.expires_at, now)?;
         require(
             pin.head == self.head,

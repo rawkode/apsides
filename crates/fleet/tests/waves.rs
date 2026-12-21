@@ -758,6 +758,45 @@ fn reviewer_cannot_swap_production_and_qa_under_unchanged_platform_digest() -> T
 }
 
 #[test]
+fn peer_commands_hold_a_running_activation_only_until_witnessed() -> Test {
+    let mut lab = Lab::new()?;
+    for op in ["start 1 1", "finish 1 1", "health 1 1", "start 2 1"] {
+        lab.step(op)?;
+    }
+    let ticket = lab.ticket("stg-eu")?;
+    let previous = lab.state.head.clone();
+    let journal = lab.journal.as_mut().ok_or("offline")?;
+    let review = journal.authorize_live(&ticket)?.review;
+    lab.state = journal.execute_live(Command::Start {
+        target: "stg-us".into(),
+        executor: "github-202-1".into(),
+        revision: 1,
+    })?;
+    assert!(matches!(
+        journal.authorize_live(&ticket),
+        Err(fleet::Error::Unwitnessed(_))
+    ));
+    lab.anchor(&lab.state.head)?;
+    let journal = lab.journal.as_mut().ok_or("offline")?;
+    assert_eq!(journal.authorize_live(&ticket)?.review, review);
+
+    // A diverging or restored journal is never mistaken for a slow witness.
+    let mut ahead = lab.state.head.clone();
+    ahead.sequence += 1;
+    let mut diverged = lab.state.head.clone();
+    diverged.checksum = previous.checksum;
+    for head in [ahead, diverged] {
+        lab.anchor(&head)?;
+        let journal = lab.journal.as_mut().ok_or("offline")?;
+        assert!(matches!(
+            journal.authorize_live(&ticket),
+            Err(fleet::Error::Invalid(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn abandoned_before_allocation_recovers_physical_sequence_and_rejects_old_authority() -> Test {
     let mut lab = Lab::new()?;
     lab.step("start 1 1")?;

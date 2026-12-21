@@ -34,6 +34,10 @@ pub enum Error {
     Document(&'static str),
     #[error("invalid canonical representation")]
     Encoding(#[from] compiler_core::Error),
+    /// The journal accepted a command its independent witness has yet to sign.
+    /// Nothing is authorized until it does, but the caller may read again.
+    #[error("independent witness has not anchored this {0} head")]
+    Unwitnessed(&'static str),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

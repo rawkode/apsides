@@ -98,6 +98,38 @@ fn crossing_a_shorter_authority_during_the_last_read_is_not_success() -> Result<
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn only_a_lagging_witness_is_awaited_within_a_bound() -> Result<()> {
+    let lagging = || fleet::Error::Unwitnessed("delivery");
+    for (signed_after, accepted) in [(0, true), (3, true), (u32::MAX, false)] {
+        let reads = std::cell::Cell::new(0);
+        let start = tokio::time::Instant::now();
+        let result = super::witnessed(|| {
+            let read = reads.replace(reads.get() + 1);
+            async move {
+                (read >= signed_after)
+                    .then_some(())
+                    .ok_or_else(|| lagging().into())
+            }
+        })
+        .await;
+        assert_eq!(result.is_ok(), accepted);
+        assert!(start.elapsed() <= super::WITNESS_WAIT);
+        if accepted {
+            assert_eq!(reads.get(), signed_after + 1);
+        }
+    }
+    let reads = std::cell::Cell::new(0);
+    let refusal = super::witnessed(|| {
+        reads.set(reads.get() + 1);
+        async { Err("stale delivery reservation".into()) }
+    })
+    .await;
+    refused(refusal, "stale delivery reservation")?;
+    assert_eq!(reads.get(), 1);
+    Ok(())
+}
+
 fn wrong_inputs(context: &Invocation) -> Result<()> {
     let mut wrong = context.clone();
     let mut ticket: Ticket = document(&wrong.ticket, "ticket")?;

@@ -25,7 +25,13 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, sleep, timeout_at};
+
+/// How long one check waits for a witness to sign a newer journal head, and
+/// how often it reads all evidence again. A command for another target moves
+/// the shared head while this activation runs.
+const WITNESS_WAIT: Duration = Duration::from_secs(30);
+const WITNESS_POLL: Duration = Duration::from_secs(1);
 
 /// One protected invocation descriptor. Each authority comes from outside
 /// the release directory and apart from the bearer token provided by CI.
@@ -625,7 +631,7 @@ impl Authority {
         if Instant::now() >= self.deadline {
             return Err("expired activation deadline".into());
         }
-        timeout_at(self.deadline, self.live_evidence())
+        timeout_at(self.deadline, witnessed(|| self.live_evidence()))
             .await
             .map_err(|_| "timed out checking activation")??;
         if Instant::now() >= self.deadline {
@@ -658,6 +664,25 @@ impl Authority {
             },
             now,
         )
+    }
+}
+
+/// Repeat the complete check while a journal head awaits its witness. Any other
+/// refusal is final. Nothing is authorized before one whole check succeeds.
+async fn witnessed<F: Future<Output = Result<()>>>(check: impl Fn() -> F) -> Result<()> {
+    let end = Instant::now() + WITNESS_WAIT;
+    loop {
+        match check().await {
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<fleet::Error>(),
+                    Some(fleet::Error::Unwitnessed(_))
+                ) && Instant::now() + WITNESS_POLL < end =>
+            {
+                sleep(WITNESS_POLL).await;
+            }
+            outcome => return outcome,
+        }
     }
 }
 
