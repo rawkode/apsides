@@ -66,9 +66,9 @@ The system MUST provide:
 
 The architecture MUST support repositories that emit one or several domains. A domain MAY span several namespaces in a later implementation. One controller per application is not required. Domains SHOULD align with trust boundaries; a single organisation-wide domain deliberately combines the authority of its contents.
 
-The initial release MUST NOT provide shell hooks, dynamic plugins, general workflow execution, business-event processing, automated database failover, runtime RBAC administration, or arbitrary runtime target creation. Runtime TypeScript is limited to declared event handlers: modules fixed at build time, compiled into the controller image, and restricted to their declared inputs, outputs and egress hosts. Handlers receive no Kubernetes credential and cannot create targets or read Secrets.
+The initial release MUST NOT provide shell hooks, dynamic plugins, general workflow execution, business-event processing, automated database failover, or arbitrary runtime target creation. Runtime TypeScript is limited to declared event handlers: modules fixed at build time, compiled into the controller image, and restricted to their declared inputs, outputs and egress hosts. Handlers receive no Kubernetes credential and cannot create targets or read Secrets.
 
-The initial release supports fixed names within one workload namespace per domain. This is an implementation boundary, not a restriction on the long-term domain model.
+A domain MAY manage any Kubernetes resource type, built-in or defined by a CRD, namespaced or cluster-wide. The compiler MUST report what each could do rather than refuse a type or field. The initial release supports fixed names, with namespaced objects in one workload namespace per domain. This is an implementation boundary, not a restriction on the long-term domain model.
 
 ## 4. System architecture
 
@@ -138,6 +138,8 @@ Signature verification establishes provenance, not semantic correctness. A trust
 OIDC integration MUST verify issuer, audience, subject, and the supported repository, workflow, ref, or environment restrictions required by platform policy. Claim formats and provider mappings MUST be validated for the selected integration; a GitHub OIDC token is not automatically a Kubernetes credential. GitHub OIDC reference
 
 Routine deployment credentials SHOULD be scoped to the domain and required coordination objects. Increasing a permission ceiling is a separate platform change. Kubernetes requires a deployer to possess the rights it grants or hold the relevant escalation/binding permissions; arbitrary RBAC creation MUST NOT be assumed to bypass that check. Kubernetes RBAC bootstrapping
+
+CI/CD, authenticated through OIDC, deploys the controller and the RBAC generated for it. The controller applies everything the program declares. The workload namespace MUST exist before the first deployment, because the controller's Role is created in it.
 
 Runtime controllers MUST NOT manage their own Deployment, ServiceAccount, RBAC, enforcement policies, or activation authority. Controller workloads and sensitive control state SHOULD reside outside the workload namespace they manage. Permitted workload service accounts MUST exclude identities that can administer those control resources.
 
@@ -411,7 +413,9 @@ The report MUST separately enumerate:
 - API-enforcement gaps and indirect privilege risks.
 - Required external admission controls and verified policy identities.
 
-Capabilities MUST include namespace, resource, subresource, verb, and names where applicable. No wildcards are allowed in v1. Named watches MUST use matching name selectors. Top-level create cannot be restricted by resourceNames; this excess scope requires explicit ceiling acceptance. Kubernetes RBAC
+Capabilities MUST include namespace, resource, subresource, verb, and names where applicable. The compiler MUST NOT add wildcards of its own. Named watches MUST use matching name selectors. The runtime creates objects through Server-Side Apply, whose create authorization `resourceNames` does restrict; a plain POST cannot be restricted by name and is not used.
+
+A controller that manages a Role or ClusterRole MUST hold that role's rules, wildcards included, so Kubernetes lets it write the role without `escalate` and refuses any wider one. The same applies to the role a managed binding names. Only where the rules cannot be known from the program, or cannot be held, does the compiler request `escalate` or `bind` on that one named role, and it MUST report `role-escalation:<object>`. A controller that may bind `cluster-admin` can make itself an administrator. Kubernetes RBAC
 
 For the chosen apply strategy, request requirements MUST match actual API behaviour. Server-Side Apply requires patch for existing resources and create when creating them. Apply permissions
 
@@ -566,7 +570,7 @@ The previous approved policy governs an object omitted from the new source. An e
 
 Before deletion, cleanup MUST verify the authorized identity, current claim, recorded UID, and expected ownership. A UID mismatch MUST stop deletion. Cleanup MUST use API preconditions where supported and MUST NOT remove unknown finalizers to force progress.
 
-Deletion of namespaces, storage-bearing resources, and objects with external side effects requires a resource-specific lifecycle policy and is outside the initial resource set. Orphaned objects MUST be reported as retained resources; orphaning is not equivalent to successful deletion or removal of risk.
+A domain's `prune` default MUST NOT apply to a Namespace, PersistentVolumeClaim or CustomResourceDefinition, whose deletion destroys data. Deleting one requires `delete` on the resource itself and MUST be reported as `persistent-data-deletion`. Orphaned objects MUST be reported as retained resources; orphaning is not equivalent to successful deletion or removal of risk.
 
 Before irreversible cleanup, a failed transition MAY restore the prior build using a new generation and restored authorization. After deletion or external effects, rollback becomes a new forward recovery plan. It MUST NOT promise restoration of data or former object UIDs.
 
@@ -648,7 +652,7 @@ The compiler MUST pin the schemas and supported API versions it uses. Deployment
 
 Each domain declares a minimum Kubernetes version as `MAJOR.MINOR` (`minKubernetesVersion` on the Controller, default `1.34`). It MUST NOT be below the implementation's qualified floor (1.34); a domain MAY raise it. Deployment and live preview MUST read the server's discovery version and refuse a server below the declared minimum. The declared minimum is not a qualification claim: the report MUST also state the exact server version the version-dependent mechanisms, such as the absent-only conditional create, were qualified on (currently v1.34.3).
 
-V1 does not install arbitrary CRDs or webhooks as domain-managed resources. Later custom-resource support MUST declare schema and operator assumptions separately; schemas do not describe all controller side effects.
+CRDs, API services and admission webhooks are managed like any other resource and reported as `api-extension` and `admission-control`. The runtime applies CRDs before the objects that use them and webhooks last. Schemas do not describe a controller's side effects, so custom resources are reported as `opaque-custom-resource-effects`.
 
 Runtime discovery, if needed, MUST appear in the request plan. Discovery MUST NOT expand authority or introduce new runtime behaviour. Unsupported API removal, schema changes, or policy changes MUST fail visibly rather than falling back to an unreviewed generic operation.
 

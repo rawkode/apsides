@@ -1,6 +1,6 @@
 ---
 title: Custom resources from CRDs
-description: Generate typed Apsides components from a pinned namespaced Kubernetes CRD.
+description: Generate typed Apsides components from a pinned Kubernetes CRD.
 ---
 
 This workflow generates a typed `Cluster` component from the CloudNativePG
@@ -10,8 +10,8 @@ workload.
 
 ## Create the project
 
-Run these commands from the Apsides repository root after installing its Deno
-dependencies. The locally built CLI uses the checkout assets. With an installed
+Run these commands from the Apsides repository root after installing its
+dependencies with `cuenv task install`. The locally built CLI uses the checkout assets. With an installed
 CLI bundle, use `aps` in place of `target/debug/aps`; compiler and CRD tooling
 resolve from that installation.
 
@@ -45,8 +45,8 @@ target/debug/aps crds fetch \
 ```
 
 The generated module exports `ClusterSpec` for editor completion and a `Cluster`
-JSX component. Its descriptor fixes the API version, kind, namespaced REST
-plural and a digest of the fetched CRD source. That digest binds the generated
+JSX component. Its descriptor fixes the API version, kind, REST plural,
+scope and a digest of the fetched CRD source. That digest binds the generated
 module to those source bytes; it is not a canonical schema digest or proof of
 the schema installed in a cluster.
 

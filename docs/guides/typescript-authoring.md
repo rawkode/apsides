@@ -61,41 +61,60 @@ resolves these at startup. A reference grants no controller permission to read
 the object. Reserve the environment profile and binding for platform checks.
 Declare `rolloutOn` separately to replace Pods when the effective data changes.
 
-For a read-only root filesystem you can request one memory-backed `emptyDir`
-with a positive whole MiB limit such as `4Mi`. Mount it once at `/tmp` and
-include the scratch budget in the container memory limit.
+Every Pod field is available, checked against the types of the pinned
+Kubernetes release and then by the cluster's own dry run. Some raise a risk
+that the platform policy must accept before deployment:
 
-Other volumes can hold a PersistentVolumeClaim, a ConfigMap or a Secret, each
-optionally with `items`. Mount every volume you declare, at an absolute path
-that neither contains nor sits inside another mount of the same container.
-Host paths, projected tokens, `subPath` and disk-backed `emptyDir` fail
-compilation. A Secret volume raises the same `workload-secret-reference` risk
-as a Secret key in `env`.
+| Risk | Raised by |
+| --- | --- |
+| `privileged-workload:<object>` | privileged containers, added capabilities, privilege escalation, disabled confinement |
+| `host-access:<object>` | host paths, host namespaces, host ports |
+| `workload-secret-reference` | a Secret in `env`, `envFrom` or a volume |
+| `mutable-workload-image` | an image without a digest |
 
-`initContainers` run before the containers under the same security rules, and
-cannot declare probes.
-
-For HTTP `startupProbe`, `readinessProbe` and `livenessProbe`, use a local path
-such as `/` or `/health/ready`. A segment accepts letters, numbers, hyphens and underscores.
-Use a port number or name such as `http` that resolves to one declared TCP
-port in that container. A name may contain up to 15 lowercase ASCII letters,
-digits and interior hyphens. Include at least one letter and avoid consecutive
-hyphens. Quoted numbers, host overrides, custom headers and other probe actions
-fail compilation.
 A failing readiness probe removes the Pod from ready endpoints. A failing
 liveness probe can restart the container. Keep external dependencies out of
-liveness checks. A startup probe holds back the other two until it passes. Set
-`failureThreshold` to allow a slow start.
+liveness checks. A startup probe holds back the other two until it passes.
 
 An optional `spec.revisionHistoryLimit` on a Deployment controls how many
 old ReplicaSets Kubernetes may keep after a rollout completes. Zero removes
 rollback history after cleanup. Omission leaves the server default in effect.
 Keep [release archives](../../crates/fleet/RETENTION.md) independently.
 
+## Other Kubernetes resources
+
+Import any other built-in type from its API group and version:
+
+```tsx
+import { StatefulSet } from "@apsides/kubernetes/apps/v1.ts";
+import { ServiceAccount } from "@apsides/kubernetes/core/v1.ts";
+import { ClusterRole } from "@apsides/kubernetes/rbac.authorization.k8s.io/v1.ts";
+
+<ClusterRole
+  metadata={{ name: "pod-reader" }}
+  rules={[{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list"] }]}
+/>
+```
+
+Cluster-wide objects take no `namespace`. Namespaced ones belong to the
+Controller's own namespace; use one Controller for each namespace. That
+namespace must exist before the first deployment, because the controller's Role
+is created in it, so do not declare it in the program. For types defined by a
+CRD, see [custom resources](/guides/custom-resources/).
+
+A `Secret` takes no `data` or `stringData`: the values would be readable in the
+controller image. Let something in the cluster fill it.
+
+`aps compile` writes `rbac.json`, the access the controller needs for all of
+this. To manage a role, the controller must hold every permission in it. The
+review lists `role-administration:<object>` for each managed role or binding,
+and `role-escalation:<object>` where the controller could gain more than the
+program shows, such as by binding `cluster-admin`.
+
 ## Keeping data
 
 `PersistentVolumeClaim` accepts `accessModes`, `storageClassName` and a storage
-request in whole Mi, Gi or Ti. Removing it from the program leaves the claim
+request. Removing it from the program leaves the claim
 and its data in the cluster. The Controller's `prune` default does not change
 that. Set `deletionPolicy="delete"` on the claim itself to have it deleted, and
 expect the review to report `persistent-data-deletion`.

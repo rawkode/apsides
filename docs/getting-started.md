@@ -11,7 +11,7 @@ deploy to a cluster or establish production readiness.
 - Rust and Cargo as selected by `rust-toolchain.toml`
 - Deno, which hosts the source compiler and performs its type checking and
   permission-restricted evaluation
-- the repository's JavaScript dependencies installed with `deno install`
+- the repository's JavaScript dependencies and generated Kubernetes types, installed with `cuenv task install`
 
 The full native image build also needs podman or Docker with the pinned
 builder and runtime images in its local image store, prepared Cargo

@@ -52,8 +52,8 @@ rollout. Components run at build time, not in Kubernetes. The compiler supplies 
 separate synthetic test fixtures.
 
 The [complete example guide](examples/web-application/README.md) explains source locking and
-compilation. The [IR contract](docs/reference/IR-CONTRACT.md) documents the supported
-resource subset; unsupported operations fail validation.
+compilation. The [IR contract](docs/reference/IR-CONTRACT.md) documents what
+a program can declare; unsupported operations fail validation.
 
 A relocatable CLI bundle is available through `cuenv task packageCli`; see
 [CLI distribution](docs/reference/CLI-DISTRIBUTION.md) for installation and prerequisites.

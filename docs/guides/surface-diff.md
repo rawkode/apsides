@@ -171,6 +171,7 @@ jobs:
           cargo fetch --locked
           cargo build --locked -p cli
           deno install --frozen
+          deno run --allow-all packages/compiler/src/kubernetes.ts
 
       - name: Compile the base surface
         run: |

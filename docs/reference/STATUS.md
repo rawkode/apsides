@@ -29,12 +29,20 @@ its jobs complete on the candidate under review.
   moves a copy of the packaged CLI and verifies the moved project after
   both compilation prefixes and output paths disappear. The test retains
   the original distribution for comparison. The source checkout remains readable.
-- Imported namespaced resources retain their explicit plural, scope and schema
+- Any built-in or custom resource type can be managed, including cluster-wide
+  objects, roles, CRDs, webhooks and Secrets without values. `aps compile`
+  writes `rbac.json`, the roles that hold what the compiled program needs. The
+  academy's Tartan, External Secrets, Cilium and access-role manifests (100
+  objects) were applied to a real v1.34.3 API server by an identity holding
+  only those roles, which could not widen a managed role or write other
+  objects. A deployed controller has not yet applied cluster-wide objects on a
+  live cluster.
+- Imported resources retain their explicit plural, scope and schema
   digest through compilation and deployment review. Force apply remains a
   per-resource choice requiring explicit policy acceptance, including custom
-  resources. Managed Secrets remain unsupported; Secret inputs are observed.
+  resources. Secret inputs are observed.
 - `@apsides/kubernetes` provides the bounded TSX authoring surface for Controllers,
-  ConfigMaps, Services, PersistentVolumeClaims, Deployments, declared inputs,
+  every built-in Kubernetes type, declared inputs,
   rollout reactions, and event handlers (`<On>`, `useHandlerOutput`). IR schema
   `apsides.dev/ir/v2`
   carries `handlers`, `outputs`, `output`-mode inputs and
