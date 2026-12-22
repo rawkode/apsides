@@ -38,6 +38,8 @@ use crate::{
     block_reason, insert_revision, manager_main_resource_entries, validate_exact_apply_owner,
 };
 
+mod removals;
+
 const MAX_DIAGNOSTIC_CONDITIONS: usize = 256;
 const MAX_POLL_MILLIS: u64 = 30_000;
 const MAX_BACKOFF_MILLIS: u64 = 60_000;
@@ -1169,7 +1171,7 @@ impl ProductionController {
             .iter()
             .filter(|resource| resource.kind != "ConfigMap")
             .collect();
-        remaining.sort_by_key(|resource| apply_order(resource));
+        remaining.sort_by_key(|resource| kind_order(&resource.kind));
         for resource in remaining {
             let mut desired = resource.desired.clone();
             let mut reactions = self
@@ -1212,6 +1214,7 @@ impl ProductionController {
                 Err(error) => conditions.push(condition_for(resource, &error)),
             }
         }
+        conditions.extend(self.remove_approved(verified).await?);
         conditions.truncate(MAX_DIAGNOSTIC_CONDITIONS);
         Ok(CycleResult {
             observations: observations.into_values().collect(),
@@ -1466,8 +1469,8 @@ async fn apply_preflight_result(
 /// Write what other objects depend on first, and what intercepts their writes
 /// last. An object whose type or namespace is not ready yet is reported and
 /// retried in the next cycle, so this only avoids needless failures.
-fn apply_order(resource: &Resource) -> u8 {
-    match resource.kind.as_str() {
+fn kind_order(kind: &str) -> u8 {
+    match kind {
         "Namespace" => 0,
         "CustomResourceDefinition" => 1,
         "ServiceAccount" => 2,
@@ -2120,6 +2123,7 @@ mod tests {
     use tower::service_fn;
 
     mod environment;
+    mod removals;
     mod signal_loop;
 
     #[test]
@@ -2196,6 +2200,7 @@ mod tests {
                 max_handler_heap_bytes: 0,
             },
             status: ActivationStatus::Active,
+            approved_removals: vec![],
             approved_claims: vec![ApprovedClaim {
                 claim: ProtectedClaim {
                     identity: ResourceIdentity {
@@ -2930,6 +2935,7 @@ mod tests {
                 max_handler_heap_bytes: 0,
             },
             status: ActivationStatus::Active,
+            approved_removals: vec![],
             approved_claims: vec![ApprovedClaim {
                 claim: ProtectedClaim {
                     identity: ResourceIdentity {
@@ -3533,6 +3539,7 @@ mod tests {
                 },
                 status: ActivationStatus::Active,
                 approved_claims,
+                approved_removals: vec![],
                 rollout_key_id: None,
             })
         }

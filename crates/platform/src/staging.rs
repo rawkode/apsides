@@ -1,8 +1,10 @@
-use crate::{NamespaceRegistry, PlatformClient, Result, Versioned, invalid};
+use crate::{
+    NamespaceRegistry, PlatformClient, Result, Versioned, invalid, removal::removal_role_name,
+};
 use deploy::{Phase, plan_transition};
 use kube::{
     Api,
-    api::{ApiResource, DynamicObject, PostParams},
+    api::{ApiResource, DeleteParams, DynamicObject, PostParams, Preconditions},
     core::GroupVersionKind,
 };
 use serde_json::{Value, json};
@@ -15,7 +17,7 @@ impl PlatformClient {
     ) -> Result<()> {
         let name = &stored.plan.generation_reservation.service_account_name;
         for (api_version, kind, namespace, desired) in
-            identity_resources(stored, &self.control_namespace, &self.workload_namespace)?
+            identity_resources(stored, &self.control_namespace)?
         {
             let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
             let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind));
@@ -69,8 +71,7 @@ impl PlatformClient {
             ));
         }
         let name = &stored.plan.generation_reservation.service_account_name;
-        let resources =
-            identity_resources(&stored, &self.control_namespace, &self.workload_namespace)?;
+        let resources = identity_resources(&stored, &self.control_namespace)?;
         for (api_version, kind, namespace, desired) in resources {
             let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
             let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind));
@@ -119,15 +120,113 @@ impl PlatformClient {
     }
 }
 
+impl PlatformClient {
+    /// Let the new generation's controller delete the objects this transition
+    /// removes, and nothing else. The names belong to this generation alone, so
+    /// an object already there must be this one exactly.
+    pub(crate) async fn grant_removal_access(
+        &self,
+        stored: &crate::transition_session::ResolvedStoredTransition,
+    ) -> Result<()> {
+        for (kind, namespace, desired) in removal_roles(stored, &self.control_namespace) {
+            let (api, name) = self.removal_role_api(stored, kind, &namespace);
+            let expected: DynamicObject = serde_json::from_value(desired)?;
+            let actual = match api.get_opt(&name).await? {
+                Some(object) => object,
+                None => api.create(&PostParams::default(), &expected).await?,
+            };
+            if actual.data != expected.data
+                || actual.metadata.annotations != expected.metadata.annotations
+                || actual.metadata.deletion_timestamp.is_some()
+            {
+                return Err(invalid("removal access differs from the approved plan"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Unbind the removal Role. The Role itself stays, like the runtime Roles
+    /// of a retired generation, and grants nothing without its binding.
+    pub(crate) async fn revoke_removal_access(
+        &self,
+        stored: &crate::transition_session::ResolvedStoredTransition,
+    ) -> Result<()> {
+        for (kind, namespace, desired) in removal_roles(stored, &self.control_namespace) {
+            if !kind.ends_with("Binding") {
+                continue;
+            }
+            let (api, name) = self.removal_role_api(stored, kind, &namespace);
+            let expected: DynamicObject = serde_json::from_value(desired)?;
+            let Some(object) = api.get_opt(&name).await? else {
+                continue;
+            };
+            if object.data != expected.data
+                || object.metadata.annotations != expected.metadata.annotations
+            {
+                return Err(invalid("removal access differs from the approved plan"));
+            }
+            let params = DeleteParams {
+                preconditions: Some(Preconditions {
+                    uid: object.metadata.uid,
+                    resource_version: object.metadata.resource_version,
+                }),
+                ..Default::default()
+            };
+            api.delete(&name, &params).await?;
+            if api.get_opt(&name).await?.is_some() {
+                return Err(crate::pending("removal access withdrawal pending"));
+            }
+        }
+        Ok(())
+    }
+
+    fn removal_role_api(
+        &self,
+        stored: &crate::transition_session::ResolvedStoredTransition,
+        kind: &str,
+        namespace: &str,
+    ) -> (Api<DynamicObject>, String) {
+        let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(
+            "rbac.authorization.k8s.io",
+            "v1",
+            kind,
+        ));
+        (
+            crate::scoped_api(&self.client, namespace, &ar),
+            removal_role_name(&stored.plan.generation_reservation.service_account_name),
+        )
+    }
+}
+
+fn removal_roles(
+    stored: &crate::transition_session::ResolvedStoredTransition,
+    control_namespace: &str,
+) -> Vec<(&'static str, String, Value)> {
+    let account = &stored.plan.generation_reservation.service_account_name;
+    role_objects(
+        &removal_role_name(account),
+        account,
+        control_namespace,
+        &transition_annotations(stored),
+        &stored.plan.cleanup_capabilities,
+    )
+    .into_iter()
+    .map(|(_, kind, namespace, desired)| (kind, namespace, desired))
+    .collect()
+}
+
+fn transition_annotations(stored: &crate::transition_session::ResolvedStoredTransition) -> Value {
+    json!({"apsides.dev/transition": stored.plan.request.transition_id,
+        "apsides.dev/generation": stored.plan.request.next.generation_id,
+        "apsides.dev/plan-digest": stored.plan.plan_digest})
+}
+
 fn identity_resources(
     stored: &crate::transition_session::ResolvedStoredTransition,
     control_namespace: &str,
-    workload_namespace: &str,
 ) -> Result<Vec<(&'static str, &'static str, String, Value)>> {
     let name = &stored.plan.generation_reservation.service_account_name;
-    let transition_id = &stored.plan.request.transition_id;
-    let annotations = json!({"apsides.dev/transition": transition_id, "apsides.dev/generation": stored.plan.request.next.generation_id,
-        "apsides.dev/plan-digest":stored.plan.plan_digest});
+    let annotations = transition_annotations(stored);
     let mut resources = vec![(
         "v1",
         "ServiceAccount",
@@ -138,18 +237,33 @@ fn identity_resources(
         }),
     )];
     for capability in &stored.plan.request.next.compiled.capabilities {
-        if !capability.namespace.is_empty()
-            && capability.namespace != workload_namespace
-            && capability.namespace != control_namespace
-        {
+        if crate::platform_authority_namespace(&capability.namespace) {
             return Err(invalid(
-                "runtime capability lies outside platform staging scopes",
+                "a controller may not hold access in a platform authority namespace",
             ));
         }
     }
-    for (namespace, rules) in
-        compiler_core::rbac_rules(&stored.plan.request.next.compiled.capabilities)
-    {
+    resources.extend(role_objects(
+        name,
+        name,
+        control_namespace,
+        &annotations,
+        &stored.plan.request.next.compiled.capabilities,
+    ));
+    Ok(resources)
+}
+
+/// A Role and its binding to `account` in every namespace `capabilities` reach,
+/// or a `ClusterRole` and binding for cluster-wide access.
+fn role_objects(
+    name: &str,
+    account: &str,
+    control_namespace: &str,
+    annotations: &Value,
+    capabilities: &[compiler_core::Capability],
+) -> Vec<(&'static str, &'static str, String, Value)> {
+    let mut resources = Vec::new();
+    for (namespace, rules) in compiler_core::rbac_rules(capabilities) {
         let mut metadata = json!({"name":name,"annotations":annotations});
         let (role, binding) = if namespace.is_empty() {
             ("ClusterRole", "ClusterRoleBinding")
@@ -167,9 +281,9 @@ fn identity_resources(
             json!({
                 "apiVersion":"rbac.authorization.k8s.io/v1","kind":binding,"metadata":metadata,
                 "roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":role,"name":name},
-                "subjects":[{"kind":"ServiceAccount","name":name,"namespace":control_namespace}]
+                "subjects":[{"kind":"ServiceAccount","name":account,"namespace":control_namespace}]
             }),
         ));
     }
-    Ok(resources)
+    resources
 }

@@ -91,6 +91,7 @@ mod registry;
 mod registry_model;
 mod transition_audit;
 pub(crate) use ownership::OWNERSHIP_INTENT_NAMESPACE;
+mod removal;
 mod runtime;
 #[cfg(feature = "deployer")]
 mod staging;
@@ -129,6 +130,11 @@ pub(crate) fn registry_authority_name(
 }
 
 pub(crate) const REGISTRY_AUTHORITY_NAMESPACE: &str = "apsides-platform";
+
+/// Namespaces holding what bounds a controller, which no controller may reach.
+pub(crate) fn platform_authority_namespace(namespace: &str) -> bool {
+    [REGISTRY_AUTHORITY_NAMESPACE, OWNERSHIP_INTENT_NAMESPACE].contains(&namespace)
+}
 pub const REGISTRY_SCHEMA_VERSION: &str = "apsides.dev/namespace-registry/v8";
 pub const REGISTRY_AUTHORITY_SCHEMA_VERSION: &str = "apsides.dev/registry-authority/v1";
 pub const SCHEMA_VERSION: &str = "apsides.dev/platform/v1";
@@ -205,6 +211,12 @@ fn valid_scope(value: &str) -> bool {
 
 fn valid_namespace(value: &str) -> bool {
     value.len() <= 63 && !value.contains('.') && valid_name(value)
+}
+
+/// Whether an inventory condition can carry `name`.
+#[must_use]
+pub fn valid_condition_name(name: &str) -> bool {
+    valid_name(name)
 }
 
 fn valid_name(value: &str) -> bool {

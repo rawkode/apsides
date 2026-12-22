@@ -38,6 +38,15 @@ pub struct ApprovedClaim {
     pub allow_create: bool,
 }
 
+/// One object the predecessor declared and this generation must delete.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovedRemoval {
+    pub claim: ProtectedClaim,
+    pub api_version: String,
+    pub kind: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActivationState {
@@ -45,6 +54,9 @@ pub struct ActivationState {
     pub binding: RuntimeBinding,
     pub status: ActivationStatus,
     pub approved_claims: Vec<ApprovedClaim>,
+    /// Emptied when the transition that approved the removals commits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_removals: Vec<ApprovedRemoval>,
     pub rollout_key_id: Option<String>,
 }
 

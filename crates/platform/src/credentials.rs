@@ -51,13 +51,13 @@ impl DeploymentIdentity {
         &self,
         expected_domain: &str,
         expected_cluster: &str,
-        expected_workload_namespace: &str,
+        control_namespace: &str,
     ) -> Result<()> {
         if self.schema_version != DEPLOYMENT_IDENTITY_SCHEMA_V2
             || self
                 .preview
                 .as_ref()
-                .is_some_and(|approval| !approval.validate(expected_workload_namespace))
+                .is_some_and(|approval| !approval.validate(control_namespace))
             || self.domain_id != expected_domain
             || self.cluster_binding != expected_cluster
             || !valid_name(&self.service_account_name)
@@ -78,14 +78,17 @@ impl DeploymentIdentity {
 }
 
 impl DeploymentPreviewApproval {
-    fn validate(&self, expected_workload_namespace: &str) -> bool {
+    fn validate(&self, control_namespace: &str) -> bool {
         self.targets.len() <= MAX_PREVIEW_TARGETS
             && !self
                 .targets
                 .windows(2)
                 .any(|pair| matches!(pair, [previous, current] if previous >= current))
             && self.targets.iter().all(|target| {
-                (target.namespace == expected_workload_namespace || target.namespace.is_empty())
+                (target.namespace.is_empty()
+                    || (crate::valid_namespace(&target.namespace)
+                        && target.namespace != control_namespace
+                        && !crate::platform_authority_namespace(&target.namespace)))
                     && (target.api_group.is_empty() || valid_name(&target.api_group))
                     && crate::valid_namespace(&target.resource)
                     && compiler_core::valid_object_name(&target.api_group, &target.name)
@@ -111,7 +114,7 @@ impl PlatformClient {
         )
         .await?;
         let identity = &state.value;
-        identity.validate(domain, &self.cluster_binding, &self.workload_namespace)?;
+        identity.validate(domain, &self.cluster_binding, &self.control_namespace)?;
         Ok(state)
     }
 

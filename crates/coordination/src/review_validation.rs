@@ -137,13 +137,12 @@ pub(super) fn validate(value: &ReviewMetadata) -> Result<()> {
                 && previous_identity.is_none_or(|old| old < identity)
                 && identity.api_group == mapping.api_group
                 && identity.resource == mapping.plural
-                && identity.namespace
-                    == match mapping.scope {
-                        compiler_core::ApiResourceScope::Namespaced => {
-                            scope.workload_namespace.as_str()
-                        }
-                        compiler_core::ApiResourceScope::Cluster => "",
+                && match mapping.scope {
+                    compiler_core::ApiResourceScope::Namespaced => {
+                        scope.manages(&identity.namespace)
                     }
+                    compiler_core::ApiResourceScope::Cluster => identity.namespace.is_empty(),
+                }
                 && compiler_core::valid_object_name(&identity.api_group, &identity.name)
                 && source(&resource.source)
                 && sorted(&resource.apply_fields)
@@ -186,7 +185,7 @@ fn validate_outputs(value: &ReviewMetadata) -> Result<BTreeSet<&String>> {
                 && previous.is_none_or(|old| old < &output.id)
                 && ids.insert(&output.id)
                 && name(&output.name)
-                && output.namespace == value.scope.claim_scope.workload_namespace,
+                && value.scope.claim_scope.manages(&output.namespace),
             "review output identity or order",
         )?;
         previous = Some(&output.id);
@@ -245,7 +244,7 @@ fn validate_inputs(
                 && input.api_version == "v1"
                 && matches!(input.kind.as_str(), "ConfigMap" | "Secret")
                 && name(&input.name)
-                && input.namespace == value.scope.claim_scope.workload_namespace
+                && value.scope.claim_scope.manages(&input.namespace)
                 && input.projection == ["data"]
                 && input.missing == "block-dependent-mutations"
                 && input.sensitive == (input.kind == "Secret")

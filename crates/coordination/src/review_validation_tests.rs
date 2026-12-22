@@ -328,10 +328,12 @@ fn review_capability_name_contract_and_derived_apis_are_checked() -> Result<()> 
     assert!(value.validate().is_err());
     value.enforcement.runtime_ceiling.capabilities = vec![capability.clone()];
     value.validate()?;
+    // A program can span namespaces, each covered by the ceiling.
     capability.namespace = "other".into();
     value.runtime_permissions = vec![capability.clone()];
-    value.enforcement.runtime_ceiling.capabilities = vec![capability];
     assert!(value.validate().is_err());
+    value.enforcement.runtime_ceiling.capabilities = vec![capability];
+    value.validate()?;
     value = metadata()?;
     value
         .compatibility

@@ -94,7 +94,7 @@ impl InventoryScope {
 impl InventorySnapshot {
     /// Validate a bounded, sorted metadata-only snapshot and return canonical bytes.
     /// # Errors
-    /// Rejects duplicate identities, foreign namespaces or unsupported metadata.
+    /// Rejects duplicate identities, malformed namespaces or unsupported metadata.
     pub fn encode(&self, scope: &InventoryScope) -> Result<Vec<u8>> {
         scope.key()?;
         if self.schema_version != INVENTORY_SCHEMA
@@ -106,7 +106,7 @@ impl InventorySnapshot {
         let mut previous = None;
         for resource in &self.resources {
             let key = &resource.identity;
-            if !(key.namespace.is_empty() || key.namespace == scope.namespace)
+            if !(key.namespace.is_empty() || identifier(&key.namespace, 63))
                 || (!key.api_group.is_empty() && !identifier(&key.api_group, 253))
                 || !identifier(&key.resource, 63)
                 || !compiler_core::valid_object_name(&key.api_group, &key.name)

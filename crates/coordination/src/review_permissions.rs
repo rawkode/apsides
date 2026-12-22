@@ -139,12 +139,12 @@ pub(super) fn validate(value: &ReviewMetadata) -> Result<()> {
     require(
         value.runtime_permissions.iter().all(|c| {
             c.namespace.is_empty()
-                || c.namespace == scope.workload_namespace
+                || scope.manages(&c.namespace)
                 || c.namespace == scope.control_namespace
         }) && value
             .cleanup_permissions
             .iter()
-            .all(|c| c.namespace.is_empty() || c.namespace == scope.workload_namespace),
+            .all(|c| c.namespace.is_empty() || scope.manages(&c.namespace)),
         "review requested permission scope",
     )?;
     let e = &value.enforcement;

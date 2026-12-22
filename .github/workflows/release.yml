@@ -183,7 +183,8 @@ jobs:
           require(stage["sha256"] == {s: digest(s) for s in subjects})
           require(receipt["stage"] == env["STAGE"])
           scenarios = {"cnpg-upgrade", "ownership-collision", "uncertain-writer", "phase-interruption",
-                       "cleanup-finalizer", "cleanup-replacement", "handler-output", "runtime-credentials", "reactive-shop"}
+                       "cleanup-finalizer", "cleanup-replacement", "handler-output", "runtime-credentials", "reactive-shop",
+                       "cluster-wide"}
           require(isinstance(receipt["reports"], dict) and set(receipt["reports"]) == scenarios)
           require(all(re.fullmatch("[0-9a-f]{64}", value)
                       for value in [receipt["binary"], *receipt["reports"].values()]))

@@ -430,7 +430,7 @@ export class Domain {
     const clusterWide = definition.apiResource?.scope === "Cluster";
     const namespace = clusterWide ? "" : dnsLabel(definition.desired.metadata.namespace, 63, `${definition.kind}.metadata.namespace`);
     if (!clusterWide) this.#requireNamespace(namespace, `${definition.kind} ${name}`);
-    const id = dnsLabel(optionalId(rawOptions.id, "manage.id") ?? definition.id ?? derivedId(`${definition.kind.toLowerCase()}-${name}`), 63, "manage.id");
+    const id = dnsLabel(optionalId(rawOptions.id, "manage.id") ?? definition.id ?? this.#derivedId(definition.kind.toLowerCase(), namespace, name), 63, "manage.id");
     const prune = this.#state.options.prune && !DATA_OWNERS.has(`${definition.apiVersion}/${definition.kind}`);
     const deletionPolicy = rawOptions.deletionPolicy === undefined ? (prune ? "delete" : "orphan") : enumValue(rawOptions.deletionPolicy, ["orphan", "delete"] as const, "manage.deletionPolicy");
     const force = optionalBoolean(rawOptions.force, "manage.force") ?? this.#state.options.force ?? false;
@@ -476,7 +476,7 @@ export class Domain {
     this.#requireNamespace(namespace, `${kind.kind} ${name}`);
     projection(raw.projection, "observe.projection");
     enumValue(raw.missing, ["block-dependent-mutations"] as const, "observe.missing");
-    const id = dnsLabel(optionalId(raw.id, "observe.id") ?? derivedId(`observed-${kind.kind.toLowerCase()}-${name}`), 63, "observe.id");
+    const id = dnsLabel(optionalId(raw.id, "observe.id") ?? this.#derivedId(`observed-${kind.kind.toLowerCase()}`, namespace, name), 63, "observe.id");
     const declaration = this.#addInput({
       id,
       apiVersion: "v1",
@@ -731,9 +731,15 @@ export class Domain {
     return declaration;
   }
 
+  /** Objects of one name in several namespaces need distinct IDs, so an ID names any namespace but the domain's own. */
+  #derivedId(prefix: string, namespace: string, name: string): string {
+    const elsewhere = namespace !== "" && namespace !== this.#state.options.namespace;
+    return derivedId(elsewhere ? `${prefix}-${namespace}-${name}` : `${prefix}-${name}`);
+  }
+
   #requireNamespace(namespace: string, context: string): void {
-    if (namespace !== this.#state.options.namespace) {
-      throw new Error(`${context} is outside domain namespace ${this.#state.options.namespace}; cross-domain operations are unsupported`);
+    if (namespace === this.#state.options.controlNamespace) {
+      throw new Error(`${context} is in the control namespace ${namespace}, which holds the controller itself`);
     }
   }
 }

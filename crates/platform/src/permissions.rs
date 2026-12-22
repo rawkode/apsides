@@ -1,6 +1,6 @@
 //! Required API access for the fixed deployment executor. This report neither
 //! grants RBAC nor claims that authorization or admission will allow a request.
-use crate::{Result, invalid};
+use crate::{Result, invalid, removal::removal_role_name};
 use compiler_core::Capability;
 use deploy::{TransitionPlan, plan_transition};
 use serde::Serialize;
@@ -134,11 +134,9 @@ pub fn deployment_permissions(plan: &TransitionPlan) -> Result<DeploymentPermiss
     }
     let mut requests = Requests::default();
     control_state(plan, &mut requests)?;
-    let roles = stage_generation(plan, &mut requests);
+    let mut roles = stage_generation(plan, &mut requests);
     previous_generation(plan, &mut requests);
-    for capability in &plan.cleanup_capabilities {
-        requests.capability(capability);
-    }
+    roles.extend(removal_access(plan, &mut requests));
     for intent in &plan.request.ownership_intents {
         requests.add(
             Some(crate::OWNERSHIP_INTENT_NAMESPACE),
@@ -252,23 +250,55 @@ fn stage_generation(plan: &TransitionPlan, requests: &mut Requests) -> Vec<RoleD
     }
     requests.add(Some(control), "apps", "deployments", "update", Some(name));
     requests.stage(control, "", "services", &proxy);
+    delegate(&plan.request.next.compiled.capabilities, name, requests)
+}
+
+/// The Role that lets the new controller delete what the program dropped, held
+/// by the deployer because it grants it, and unbound at commit.
+fn removal_access(plan: &TransitionPlan, requests: &mut Requests) -> Vec<RoleDelegation> {
+    for capability in &plan.cleanup_capabilities {
+        requests.capability(capability);
+    }
+    let name = removal_role_name(&plan.generation_reservation.service_account_name);
+    let delegations = delegate(&plan.cleanup_capabilities, &name, requests);
+    for delegation in &delegations {
+        let resource = role_resources(&delegation.namespace)[1];
+        requests.add(
+            scope(&delegation.namespace),
+            "rbac.authorization.k8s.io",
+            resource,
+            "delete",
+            Some(&name),
+        );
+    }
+    delegations
+}
+
+const fn role_resources(namespace: &str) -> [&'static str; 2] {
+    if namespace.is_empty() {
+        ["clusterroles", "clusterrolebindings"]
+    } else {
+        ["roles", "rolebindings"]
+    }
+}
+
+fn delegate(
+    capabilities: &[Capability],
+    name: &str,
+    requests: &mut Requests,
+) -> Vec<RoleDelegation> {
     let mut namespaces: BTreeMap<String, Vec<Capability>> = BTreeMap::new();
-    for capability in &plan.request.next.compiled.capabilities {
+    for capability in capabilities {
         namespaces
             .entry(capability.namespace.clone())
             .or_default()
             .push(capability.clone());
     }
     namespaces.into_iter().map(|(namespace, capabilities)| {
-        let resources = if namespace.is_empty() {
-            ["clusterroles", "clusterrolebindings"]
-        } else {
-            ["roles", "rolebindings"]
-        };
-        for resource in resources {
+        for resource in role_resources(&namespace) {
             requests.stage(&namespace, "rbac.authorization.k8s.io", resource, name);
         }
-        RoleDelegation { namespace, role_name: name.clone(), granted_capabilities: capabilities,
+        RoleDelegation { namespace, role_name: name.to_owned(), granted_capabilities: capabilities,
             create_requirement: "hold all granted capabilities in this scope OR be authorized to escalate the Role",
             bind_requirement: "hold all granted capabilities in this scope OR be authorized to bind the Role" }
     }).collect()

@@ -3,7 +3,7 @@
 //!
 //! The protected control objects, the empty namespace registry and its
 //! authority anchor, the issuer and deployer identities with their
-//! permissions, and the rollout key. The registry is initialised through
+//! permissions, every other namespace the releases use, and the rollout key. The registry is initialised through
 //! `PlatformClient::bootstrap_registry` with its claim, audit and review
 //! stores in the same database file `aps` is given as
 //! `APSIDES_INVENTORY_DATABASE`, exactly as a deployment job would find them.
@@ -98,7 +98,11 @@ pub struct Settings<'a> {
 pub async fn bootstrap(objects: &Objects, settings: &Settings<'_>) -> Result<Platform> {
     let scope = settings.scope()?;
     let control = scope.control_namespace.as_str();
-    for namespace in [control, PLATFORM_NAMESPACE] {
+    let extra = settings.extra_namespaces(scope);
+    for namespace in [control, PLATFORM_NAMESPACE]
+        .into_iter()
+        .chain(extra.iter().map(String::as_str))
+    {
         objects
             .create(
                 &json!({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": namespace}}),
@@ -131,6 +135,20 @@ pub async fn bootstrap(objects: &Objects, settings: &Settings<'_>) -> Result<Pla
 }
 
 impl Settings<'_> {
+    /// The namespaces the releases use besides the control and workload ones.
+    fn extra_namespaces(&self, scope: &Domain) -> BTreeSet<String> {
+        self.candidates
+            .iter()
+            .flat_map(|candidate| &candidate.plan.capabilities)
+            .map(|capability| capability.namespace.clone())
+            .filter(|namespace| {
+                !namespace.is_empty()
+                    && *namespace != scope.namespace
+                    && *namespace != scope.control_namespace
+            })
+            .collect()
+    }
+
     /// The scope every candidate shares, after checking that the policies
     /// name exactly the candidates' domains.
     fn scope(&self) -> Result<&Domain> {
@@ -450,17 +468,17 @@ async fn permissions(objects: &Objects, settings: &Settings<'_>, scope: &Domain)
         control,
     )
     .await?;
+    let extra = settings.extra_namespaces(scope);
+    let namespaces = ["kube-system", control, workload]
+        .into_iter()
+        .chain(extra.iter().map(String::as_str))
+        .collect::<Vec<_>>();
     role(
         objects,
         None,
         TARGET_ROLE,
         &[
-            rule(
-                "",
-                &["namespaces"],
-                &["get"],
-                &["kube-system", control, workload],
-            ),
+            rule("", &["namespaces"], &["get"], &namespaces),
             rule("", &["nodes"], &["get"], &[settings.node]),
         ],
         DEPLOYER,
@@ -475,7 +493,6 @@ async fn permissions(objects: &Objects, settings: &Settings<'_>, scope: &Domain)
 /// deletion of every object a release deletes when an upgrade removes it.
 async fn delegated_roles(objects: &Objects, settings: &Settings<'_>, scope: &Domain) -> Result {
     let control = scope.control_namespace.as_str();
-    let workload = scope.namespace.as_str();
     let mut delegated: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut seen = Vec::new();
     for capability in settings
@@ -487,10 +504,6 @@ async fn delegated_roles(objects: &Objects, settings: &Settings<'_>, scope: &Dom
             continue;
         }
         seen.push(capability);
-        ensure(
-            capability.namespace == control || capability.namespace == workload,
-            "candidate capability escapes the CNPG demo namespaces",
-        )?;
         let resource = capability.subresource.as_ref().map_or_else(
             || capability.resource.clone(),
             |subresource| format!("{}/{subresource}", capability.resource),
@@ -535,24 +548,30 @@ async fn delegated_roles(objects: &Objects, settings: &Settings<'_>, scope: &Dom
                 &[&identity.name],
             ));
     }
-    delegated.entry(workload.to_owned()).or_default().extend([
-        rule(
-            "rbac.authorization.k8s.io",
-            &["roles", "rolebindings"],
-            &["get", "create"],
-            &[],
-        ),
-        rule(
-            "rbac.authorization.k8s.io",
-            &["rolebindings"],
-            &["delete"],
-            &[],
-        ),
-    ]);
-    for (namespace, rules) in &delegated {
+    delegated.entry(scope.namespace.clone()).or_default();
+    for (namespace, rules) in &mut delegated {
+        let resources = if namespace.is_empty() {
+            ["clusterroles", "clusterrolebindings"]
+        } else {
+            ["roles", "rolebindings"]
+        };
+        rules.extend([
+            rule(
+                "rbac.authorization.k8s.io",
+                &resources,
+                &["get", "create"],
+                &[],
+            ),
+            rule(
+                "rbac.authorization.k8s.io",
+                &resources[1..],
+                &["delete"],
+                &[],
+            ),
+        ]);
         role(
             objects,
-            Some(namespace),
+            Some(namespace.as_str()).filter(|namespace| !namespace.is_empty()),
             "candidate-capabilities",
             rules,
             DEPLOYER,

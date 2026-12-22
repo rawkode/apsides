@@ -56,6 +56,7 @@ fn build_activation(
         },
         status: ActivationStatus::Active,
         approved_claims: claims,
+        approved_removals: vec![],
         rollout_key_id: None,
     })
 }

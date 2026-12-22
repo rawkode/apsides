@@ -178,7 +178,7 @@ async fn quiescence_and_cleanup_refuse_exhausted_receipts_before_writes() -> Tes
     ])?;
     let platform = registry.bind(client, "control", "workload", "cluster-a", TRANSITION_B)?;
     let error = platform
-        .execute_cleanup(TRANSITION_B, "executor-a")
+        .settle_cleanup(TRANSITION_B, "executor-a")
         .await
         .err()
         .ok_or("exhausted cleanup unexpectedly succeeded")?;

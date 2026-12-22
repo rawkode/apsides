@@ -120,6 +120,7 @@ impl PlatformClient {
                 binding: binding.clone(),
                 status: ActivationStatus::Inactive,
                 approved_claims: claims,
+                approved_removals: vec![],
                 rollout_key_id: key_id,
             };
             crate::control_capacity::validate_activation(stored, &activation)?;
@@ -462,6 +463,39 @@ pub(crate) fn approved_claims(
                 claim,
                 deletion_policy: resource.lifecycle.deletion_policy,
                 allow_create: true,
+            })
+        })
+        .collect()
+}
+
+/// The planned deletions of objects whose UID the registry protects. An object
+/// never seen on the cluster has no UID and is not deleted.
+pub(crate) fn approved_removals(
+    registry: &NamespaceRegistry,
+    stored: &crate::transition_session::ResolvedStoredTransition,
+) -> Result<Vec<crate::ApprovedRemoval>> {
+    stored
+        .plan
+        .cleanup
+        .iter()
+        .filter(|item| {
+            item.policy == compiler_core::DeletionPolicy::Delete && item.expected_uid.is_some()
+        })
+        .map(|item| {
+            let claim = registry
+                .claims
+                .iter()
+                .find(|claim| claim.identity == item.identity)
+                .filter(|claim| {
+                    claim.state == ClaimState::Releasing
+                        && claim.transition_id == stored.plan.request.transition_id
+                        && claim.uid == item.expected_uid
+                })
+                .ok_or_else(|| invalid("removal claim changed"))?;
+            Ok(crate::ApprovedRemoval {
+                claim: claim.clone(),
+                api_version: item.api_version.clone(),
+                kind: item.kind.clone(),
             })
         })
         .collect()

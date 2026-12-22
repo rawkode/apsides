@@ -234,7 +234,7 @@ impl IssuedDeployment {
         identity.value.validate(
             &identity.value.domain_id,
             &platform.cluster_binding,
-            &platform.workload_namespace,
+            &platform.control_namespace,
         )?;
         let expires = k8s_openapi::jiff::Timestamp::from_second(
             k8s_openapi::jiff::Timestamp::now()

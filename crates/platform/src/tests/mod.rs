@@ -730,6 +730,7 @@ fn activation(plan: &CompiledPlan, policy: &PolicyState) -> TestResult<Activatio
             max_handler_heap_bytes: 0,
         },
         status: ActivationStatus::Active,
+        approved_removals: vec![],
         approved_claims: vec![ApprovedClaim {
             claim: ProtectedClaim {
                 identity: ResourceIdentity {

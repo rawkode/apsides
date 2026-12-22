@@ -1,0 +1,14 @@
+{
+  "entry": "program.tsx",
+  "inputs": [
+    {
+      "path": "program.tsx",
+      "sha256": "0e2255e32045f706da6d93351fdad5572b9d2c46e4dd2c14e72536c65ec7c2fa"
+    },
+    {
+      "path": "widget.ts",
+      "sha256": "cf3b15e488f87f492032ce08ca7fae494238204ece961acc16336c479e2cb078"
+    }
+  ],
+  "schemaVersion": "apsides.dev/source-lock/v1"
+}

@@ -273,6 +273,12 @@ fn validate_domain(ir: &Ir) -> Result<()> {
     Ok(())
 }
 
+/// A domain may use any namespace but the one holding its controller. Which
+/// ones it may actually reach is for the platform's permission ceiling.
+fn workload_namespace(domain: &crate::Domain, namespace: &str) -> bool {
+    dns_label(namespace, 63) && namespace != domain.control_namespace
+}
+
 fn validate_resources(ir: &Ir) -> Result<BTreeMap<String, &Resource>> {
     let mut resources = BTreeMap::new();
     let mut identities = BTreeSet::new();
@@ -286,8 +292,8 @@ fn validate_resources(ir: &Ir) -> Result<BTreeMap<String, &Resource>> {
         require(
             valid_object_name(&api.api_group, &resource.name)
                 && (api.scope == ApiResourceScope::Cluster
-                    || resource.namespace == ir.domain.namespace),
-            "resource identity is outside the fixed workload scope",
+                    || workload_namespace(&ir.domain, &resource.namespace)),
+            "resource identity is outside the workload scope",
         )?;
         require(
             !(api.api_group.is_empty()
@@ -370,8 +376,8 @@ fn validate_outputs<'a>(
             "invalid or duplicate output id",
         )?;
         require(
-            object_name(&output.name) && output.namespace == ir.domain.namespace,
-            "output identity is outside the fixed workload scope",
+            object_name(&output.name) && workload_namespace(&ir.domain, &output.namespace),
+            "output identity is outside the workload scope",
         )?;
         let resource = resources.get(&output.id).ok_or_else(|| {
             Error::Invalid(format!(
@@ -430,8 +436,8 @@ fn validate_inputs<'a>(
             "unsupported observed API type",
         )?;
         require(
-            object_name(&input.name) && input.namespace == ir.domain.namespace,
-            "input identity is outside the fixed workload scope",
+            object_name(&input.name) && workload_namespace(&ir.domain, &input.namespace),
+            "input identity is outside the workload scope",
         )?;
         require(
             input.projection == ["data"] && input.missing == "block-dependent-mutations",

@@ -18,7 +18,7 @@ The acceptance job downloads only the candidate artifact ID from this run. It ch
 
 For the shop, [the receipt checker](shop_evidence.py) reconstructs both expected response digests from each Pod UID and the public flags. It checks all twelve input and output version pairs, the single rollout, stable replicas during restart and a fresh checkpoint from the same replacement writer. This checks report consistency. The producing job remains responsible for observing the cluster.
 
-The signing job takes no checkout and executes no candidate files. It checks main again, requires all nine receipt hashes and matches the tested binary digest to the staged SBOM, then verifies independent approval and generates GitHub Sigstore SLSA provenance over all five files and a CycloneDX attestation on the archive. It verifies both bundles before retaining the result. These are CLI distribution attestations. The separate `aps verify-release` command validates a controller's own `release.json`, compiler policy and signer trust.
+The signing job takes no checkout and executes no candidate files. It checks main again, requires all ten receipt hashes and matches the tested binary digest to the staged SBOM, then verifies independent approval and generates GitHub Sigstore SLSA provenance over all five files and a CycloneDX attestation on the archive. It verifies both bundles before retaining the result. These are CLI distribution attestations. The separate `aps verify-release` command validates a controller's own `release.json`, compiler policy and signer trust.
 
 ## Approve one run
 
@@ -26,7 +26,7 @@ The signing job takes no checkout and executes no candidate files. It checks mai
 
 Keep the private key outside Actions and off the build runners. The operator delivering an approval through the environment cannot change the trust root there. Protect workflow changes independently from environment administration. A maintainer who can unilaterally replace the workflow could also change its approval logic.
 
-While the signing job waits for approval, obtain `RUN`, `ATTEMPT` and the full `COMMIT` from the protected run. From a trusted checkout use a fresh directory and download the exact artifacts. Compare the manifest and receipt SHA-256 values to the acceptance job summary and the two matching build outputs. Review the nine reports and confirm the intended changes. Never execute the candidate on the signing workstation.
+While the signing job waits for approval, obtain `RUN`, `ATTEMPT` and the full `COMMIT` from the protected run. From a trusted checkout use a fresh directory and download the exact artifacts. Compare the manifest and receipt SHA-256 values to the acceptance job summary and the two matching build outputs. Review the ten reports and confirm the intended changes. Never execute the candidate on the signing workstation.
 
 ```bash
 set -euo pipefail

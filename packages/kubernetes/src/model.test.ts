@@ -270,7 +270,16 @@ const external = crossA.observe(ConfigMap, { name: "external", namespace: "workl
 const otherTarget = crossB.manage(deployment("other"), { source });
 throws(() => watch(external).project("data").rollout(otherTarget), "cross-domain");
 throws(() => crossA.manage(new ConfigMap({ metadata: { name: "external", namespace: "workload" } }), { source }), "aliases observed");
-throws(() => domain().observe(Secret, { name: "elsewhere", namespace: "other", projection: ["data"], missing: "block-dependent-mutations", source }), "outside domain namespace");
+throws(() => domain().observe(Secret, { name: "elsewhere", namespace: "apsides-system", projection: ["data"], missing: "block-dependent-mutations", source }), "control namespace");
+{
+  const spanning = domain();
+  const here = spanning.manage(new ConfigMap({ metadata: { name: "shared", namespace: "workload" } }), { source });
+  const there = spanning.manage(new ConfigMap({ metadata: { name: "shared", namespace: "other" } }), { source });
+  equal(here.id, "configmap-shared", "the domain's own namespace is not part of a derived id");
+  equal(there.id, "configmap-other-shared", "another namespace is");
+  equal(spanning.toIR().resources.map((resource) => resource.namespace).sort().join(","), "other,workload", "one domain spans namespaces");
+  throws(() => spanning.manage(new ConfigMap({ metadata: { name: "own", namespace: "apsides-system" } }), { source }), "control namespace");
+}
 
 const missingProvenance = defineDomain({
   id: "missing-source",

@@ -3,7 +3,7 @@ use crate::{
     RuntimeInventory, SCHEMA_VERSION, Versioned, invalid,
 };
 use crate::{
-    controller::approved_claims,
+    controller::{approved_claims, approved_removals},
     store::{read_state, replace_state},
 };
 use compiler_core::digest;
@@ -49,6 +49,7 @@ impl PlatformClient {
         self.verify_staged_controller(&registry, transition).await?;
         if stored.record.phase == Phase::Quiesced {
             registry = self.transfer_upgrade_claims(&registry, transition).await?;
+            self.grant_removal_access(&stored).await?;
             registry = self
                 .publish_upgrade_activation(&registry, transition, executor)
                 .await?;
@@ -65,8 +66,9 @@ impl PlatformClient {
         .await
     }
 
-    /// Execute cleanup and atomically release only completed plan-authorized
-    /// claims. Receipts are obtained internally from real Kubernetes operations.
+    /// Wait for the controller's deletions, withdraw its access to delete, and
+    /// atomically release only completed plan-authorized claims. Receipts come
+    /// from this job's own reads, never from what the controller reports.
     /// # Errors
     /// Pending finalizers, changed authority or missing retirement blocks commit.
     pub async fn commit_upgrade(
@@ -89,12 +91,13 @@ impl PlatformClient {
             return Ok(registry);
         }
         self.verify_upgrade_authority(&stored).await?;
-        let progress = self.execute_cleanup(transition, executor).await?;
+        let progress = self.settle_cleanup(transition, executor).await?;
         if !progress.pending.is_empty() {
             return Err(Error::Pending(
                 "cleanup remains pending; claims retained".into(),
             ));
         }
+        self.withdraw_removals(&stored).await?;
         let fresh = self.load_registry().await?;
         if fresh.uid != registry.uid || fresh.resource_version != registry.resource_version {
             return Err(invalid(
@@ -218,6 +221,41 @@ impl PlatformClient {
         Ok(())
     }
 
+    /// End the authority to delete: first the activation stops naming the
+    /// removals, then the Role that allowed them is unbound.
+    async fn withdraw_removals(
+        &self,
+        stored: &crate::transition_session::ResolvedStoredTransition,
+    ) -> Result<()> {
+        let binding = stored
+            .runtime_binding
+            .as_ref()
+            .ok_or_else(|| invalid("new binding missing"))?;
+        let name = format!("apsides-activation-{}", binding.domain_id);
+        let current: Versioned<ActivationState> =
+            read_state(&self.client, &self.control_namespace, &name).await?;
+        let key = format!("v1/ConfigMap/{}/{name}", self.control_namespace);
+        if stored.staged_identity_uids.get(&key) != Some(&current.uid)
+            || current.value.binding != *binding
+            || current.value.status != ActivationStatus::Active
+        {
+            return Err(invalid("activation changed before removals were withdrawn"));
+        }
+        if !current.value.approved_removals.is_empty() {
+            let mut next = current.value.clone();
+            next.approved_removals.clear();
+            replace_state(
+                &self.client,
+                &self.control_namespace,
+                &name,
+                &current,
+                &next,
+            )
+            .await?;
+        }
+        self.revoke_removal_access(stored).await
+    }
+
     async fn transfer_upgrade_claims(
         &self,
         registry: &Versioned<NamespaceRegistry>,
@@ -293,6 +331,7 @@ impl PlatformClient {
             binding: binding.clone(),
             status: ActivationStatus::Active,
             approved_claims: approved_claims(&registry.value, &stored)?,
+            approved_removals: approved_removals(&registry.value, &stored)?,
             rollout_key_id: self.preprovisioned_key_id(&stored).await?,
         };
         crate::control_capacity::validate_activation(&stored, &next)?;
@@ -314,33 +353,9 @@ impl PlatformClient {
             &active.resource_version,
         )?;
         crate::control_capacity::validate_activation(&stored, &active.value)?;
-        let inventory_name = format!("apsides-inventory-{}", binding.domain_id);
-        let inventory: Versioned<RuntimeInventory> =
-            read_state(&self.client, &self.control_namespace, &inventory_name).await?;
-        let inventory_key = format!("v1/ConfigMap/{}/{inventory_name}", self.control_namespace);
-        if previous.inventory_uid != inventory.uid
-            || (inventory.value.binding != *old_binding && inventory.value.binding != *binding)
-        {
-            return Err(invalid("inventory identity changed across quiescence"));
-        }
-        let fresh_inventory = RuntimeInventory {
-            schema_version: SCHEMA_VERSION.into(),
-            binding: binding.clone(),
-            activation_uid: active.uid.clone(),
-            activation_resource_version: active.resource_version.clone(),
-            observations: vec![],
-            conditions: vec![],
-            drained: false,
-        };
-        crate::control_capacity::validate_inventory(&stored, &fresh_inventory)?;
-        replace_state(
-            &self.client,
-            &self.control_namespace,
-            &inventory_name,
-            &inventory,
-            &fresh_inventory,
-        )
-        .await?;
+        let (inventory_key, inventory_uid) = self
+            .reset_upgrade_inventory(&stored, previous, binding, &active)
+            .await?;
         let mut next_registry = registry.value.clone();
         let entry = next_registry
             .transitions
@@ -349,7 +364,7 @@ impl PlatformClient {
         entry.staged_identity_uids.insert(key, active.uid.clone());
         entry
             .staged_identity_uids
-            .insert(inventory_key, inventory.uid);
+            .insert(inventory_key, inventory_uid);
         entry.record = advance(
             &stored.plan,
             &entry.record,
@@ -367,5 +382,44 @@ impl PlatformClient {
             },
         )?;
         self.persist_registry(registry, &next_registry).await
+    }
+
+    /// Bind an empty inventory to the activation just published.
+    async fn reset_upgrade_inventory(
+        &self,
+        stored: &crate::transition_session::ResolvedStoredTransition,
+        previous: &crate::WriterCheckpoint,
+        binding: &crate::RuntimeBinding,
+        active: &Versioned<ActivationState>,
+    ) -> Result<(String, String)> {
+        let inventory_name = format!("apsides-inventory-{}", binding.domain_id);
+        let inventory: Versioned<RuntimeInventory> =
+            read_state(&self.client, &self.control_namespace, &inventory_name).await?;
+        let inventory_key = format!("v1/ConfigMap/{}/{inventory_name}", self.control_namespace);
+        if previous.inventory_uid != inventory.uid
+            || (inventory.value.binding != previous.runtime_binding
+                && inventory.value.binding != *binding)
+        {
+            return Err(invalid("inventory identity changed across quiescence"));
+        }
+        let fresh_inventory = RuntimeInventory {
+            schema_version: SCHEMA_VERSION.into(),
+            binding: binding.clone(),
+            activation_uid: active.uid.clone(),
+            activation_resource_version: active.resource_version.clone(),
+            observations: vec![],
+            conditions: vec![],
+            drained: false,
+        };
+        crate::control_capacity::validate_inventory(stored, &fresh_inventory)?;
+        replace_state(
+            &self.client,
+            &self.control_namespace,
+            &inventory_name,
+            &inventory,
+            &fresh_inventory,
+        )
+        .await?;
+        Ok((inventory_key, inventory.uid))
     }
 }

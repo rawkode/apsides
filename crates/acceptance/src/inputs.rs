@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub const ENVIRONMENT: &str = "APSIDES_ACCEPTANCE_INPUTS";
 
 /// The inputs file's schema.
-pub const SCHEMA: &str = "apsides.dev/acceptance-inputs/v2";
+pub const SCHEMA: &str = "apsides.dev/acceptance-inputs/v3";
 
 const MAX_BYTES: u64 = 64 * 1024;
 
@@ -40,6 +40,11 @@ pub struct Inputs {
     pub handler_output_release: PathBuf,
     /// Signed shop with twelve handlers and two application replicas.
     pub reactive_release: PathBuf,
+    /// Signed release of `crates/acceptance/programs/cluster-wide`: objects
+    /// outside any namespace and in a second one.
+    pub cluster_wide_release: PathBuf,
+    /// Signed release of the same domain keeping only two of them.
+    pub cluster_wide_reduced_release: PathBuf,
     /// The trust policy the releases verify against: the run's Sigstore
     /// stand-in, the signing workload and the approved compiler digests.
     pub trust_policy: PathBuf,
@@ -99,6 +104,8 @@ impl Inputs {
             &self.owner_release,
             &self.handler_output_release,
             &self.reactive_release,
+            &self.cluster_wide_release,
+            &self.cluster_wide_reduced_release,
             &self.trust_policy,
             &self.operator_manifest,
         ] {
@@ -139,6 +146,8 @@ mod tests {
             owner_release: file.clone(),
             handler_output_release: file.clone(),
             reactive_release: file.clone(),
+            cluster_wide_release: file.clone(),
+            cluster_wide_reduced_release: file.clone(),
             trust_policy: file.clone(),
             operator_manifest: file,
             results: directory.join("results"),

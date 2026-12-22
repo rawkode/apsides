@@ -96,10 +96,10 @@ import { ClusterRole } from "@apsides/kubernetes/rbac.authorization.k8s.io/v1.ts
 />
 ```
 
-Cluster-wide objects take no `namespace`. Namespaced ones belong to the
-Controller's own namespace; use one Controller for each namespace. That
-namespace must exist before the first deployment, because the controller's Role
-is created in it, so do not declare it in the program. For types defined by a
+Cluster-wide objects take no `namespace`. Every other object names one, which can
+be any namespace except the Controller's control namespace. Every namespace a program uses must exist before the deployment that
+first uses it, because the controller's Role is created there, so do not declare
+it in the same program. For types defined by a
 CRD, see [custom resources](/guides/custom-resources/).
 
 A `Secret` takes no `data` or `stringData`: the values would be readable in the

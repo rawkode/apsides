@@ -52,7 +52,7 @@ fn identity(
 }
 
 fn validate(identity: &DeploymentIdentity) -> Result<()> {
-    identity.validate("example", "cluster-a", "workload")
+    identity.validate("example", "cluster-a", "control")
 }
 
 #[test]
@@ -133,16 +133,16 @@ fn preview_targets_are_closed_scoped_sorted_unique_and_bounded() {
             "settings",
         )])),
     );
-    assert!(valid.validate("other", "cluster-a", "workload").is_err());
+    assert!(valid.validate("other", "cluster-a", "control").is_err());
     assert!(
         valid
-            .validate("example", "other-cluster", "workload")
+            .validate("example", "other-cluster", "control")
             .is_err()
     );
-    assert!(valid.validate("example", "cluster-a", "other").is_err());
+    assert!(valid.validate("example", "cluster-a", "workload").is_err());
 
     let invalid_targets = [
-        vec![review_target("configmaps", "other", "settings")],
+        vec![review_target("configmaps", "control", "settings")],
         vec![review_target("Secrets", "workload", "settings")],
         vec![review_target("configmaps", "workload", "Invalid")],
         vec![ReviewIdentity {

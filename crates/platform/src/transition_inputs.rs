@@ -34,6 +34,10 @@ pub struct TransitionInputs {
     pub plan_digest: String,
     pub policy_digest: String,
     pub ownership_intents: Vec<deploy::FrozenOwnershipIntent>,
+    /// Namespaces besides the registry's own two where the controller gets a
+    /// Role, sorted. They bound which staged identities may be recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_role_namespaces: Vec<String>,
 }
 
 impl TransitionInputs {
@@ -82,6 +86,22 @@ impl TransitionInputs {
                 })
             })
             .transpose()?;
+        let additional_role_namespaces = plan
+            .request
+            .next
+            .compiled
+            .capabilities
+            .iter()
+            .map(|capability| &capability.namespace)
+            .filter(|namespace| {
+                !namespace.is_empty()
+                    && **namespace != claims.scope.workload_namespace
+                    && **namespace != claims.scope.control_namespace
+            })
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         Ok(Self {
             schema_version: "apsides.dev/transition-inputs/v1".into(),
             registry: FrozenRegistrySnapshot {
@@ -95,6 +115,7 @@ impl TransitionInputs {
             plan_digest: plan.plan_digest.clone(),
             policy_digest: compiler_core::digest(policy)?,
             ownership_intents: deploy::freeze_ownership_intents(&plan.request)?,
+            additional_role_namespaces,
         })
     }
 
@@ -117,6 +138,12 @@ impl TransitionInputs {
             || history.revision != self.registry.revision
             || history.cluster_binding != scope.cluster_binding
             || !crate::valid_namespace(&history.domain_id)
+            || !self.additional_role_namespaces.is_sorted_by(|a, b| a < b)
+            || self.additional_role_namespaces.iter().any(|namespace| {
+                !crate::valid_namespace(namespace)
+                    || *namespace == scope.workload_namespace
+                    || *namespace == scope.control_namespace
+            })
             || !crate::valid_digest(&self.plan_digest)
             || !crate::valid_digest(&self.policy_digest)
             || history.active_allocation.as_ref() != self.previous.as_ref().map(|p| &p.allocation)

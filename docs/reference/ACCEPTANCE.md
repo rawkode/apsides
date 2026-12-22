@@ -30,7 +30,7 @@ share it, and every controller applies a Landlock lockdown at startup. Each
 scenario checks this before creating its cluster.
 
 ```sh
-cuenv task acceptancePrepare   # build, release and sign the six releases
+cuenv task acceptancePrepare   # build, release and sign the eight releases
 cuenv task acceptanceTest      # run every scenario, one kind cluster each
 cuenv task acceptanceCheck     # Clippy for the suite
 ```
@@ -38,7 +38,8 @@ cuenv task acceptanceCheck     # Clippy for the suite
 `acceptancePrepare` generates the CloudNativePG types, builds releases of
 `examples/cnpg/initial`, `examples/cnpg`, `examples/cnpg/cleanup`,
 `crates/acceptance/programs/cnpg-owner`,
-`crates/acceptance/programs/handler-output` and
+`crates/acceptance/programs/handler-output`, the
+[`cluster-wide`](../../crates/acceptance/programs/cluster-wide/README.md) pair and
 [`examples/reactive`](../../examples/reactive/README.md) with `aps build` and `aps release`,
 attests each release's `release.json` through an in-process Sigstore stand-in
 created for that run (`crates/test-sigstore`: a throwaway certificate
@@ -50,7 +51,7 @@ It verifies every release with `aps verify-release`, fetches the CloudNativePG
 1.30.0 operator manifest and accepts it only with its pinned SHA-256. It writes
 `work/acceptance/inputs.json`, which `acceptanceTest` passes to the scenarios as
 `APSIDES_ACCEPTANCE_INPUTS`. A scenario fails, and never skips, when that file is
-missing. Regenerate earlier v1 inputs with `cuenv task acceptancePrepare`. The v2 file includes the signed shop release.
+missing. Regenerate inputs of an earlier version with `cuenv task acceptancePrepare`.
 
 The [checks workflow](../../.github/workflows/check.yml) prepares once in
 `acceptance-prepare` and hands the releases and their `aps` executable to seven
@@ -60,7 +61,7 @@ The [checks workflow](../../.github/workflows/check.yml) prepares once in
 |---|---|
 | `acceptanceUpgradeTest` | P0, uncertain writer and ownership collision with live preview |
 | `acceptancePhasesTest` | Interrupted upgrades |
-| `acceptanceCleanupTest` | Finalizers, cleanup and UID replacement |
+| `acceptanceCleanupTest` | Finalizers, cleanup, UID replacement and cluster-wide objects |
 | `acceptanceCredentialsTest` | Runtime credentials and handler output |
 | `acceptanceReactiveTest` | Twelve live shop decisions, Pod HTTP checks, rollout and controller restart |
 | `acceptanceArgoTest` | Argo CD with EU and US staging profiles |
@@ -77,7 +78,7 @@ The [standalone controller labs](../../compatibility/README.md) and
 evidence. They cannot substitute for these four kind results.
 
 The [manual CLI signing procedure](../../scripts/release/README.md) requires
-the nine native scenario reports. It does not attest partner qualification.
+the ten native scenario reports. It does not attest partner qualification.
 The [fleet checks](../ROADMAP.md#how-to-verify-a-change) exercise additional
 controls, including the external deployment protocol and model replay.
 
@@ -106,9 +107,9 @@ control must keep its own UID. If either stop fails, inspect the scenario's
   `aps-deploy-successor-pending.stderr.log` for the last CLI diagnostic.
   The test only releases its own finalizer on the original deleting Backup.
 - In `cleanup-replacement`, check `aps-deploy-successor-held.stderr.log`.
-  The report distinguishes the CLI exit result, the expected admission
-  message, the stored phase and the UID pin. A failure before the DELETE
-  hold leaves the replacement check untested.
+  The report distinguishes how the CLI stopped, the stored phase and the UID
+  pin. The scenario waits for the controller to report its denied DELETE in the
+  runtime inventory; without that the replacement check is untested.
 
 The Rust checks run `cuenv task acceptanceUnitTest` for these observer
 regressions and the other acceptance tests that need no cluster.
@@ -129,9 +130,10 @@ regressions and the other acceptance tests that need no cluster.
 | --- | --- | --- |
 | `phases::every_interrupted_phase_resumes_to_commit` | Upgrades alternate between the initial release and the successor on one cluster. Each `aps deploy` is stopped right after its registry write into one phase (Planned, Staged, Quiesced, Activated, Cleaning, in turn). Rerunning `aps deploy` of the same release with the same executor commits that transition: no new allocation, no unfinished transition, and the same inventory when repeated. Afterwards the new generation's controller and proxy are ready, no Pod of the old runtime account runs, the CNPG Cluster is Ready and, for the successor, the API rolls out | Interrupt deployment after each phase |
 | `uncertain::lost_writer_evidence_blocks_activation` | `aps deploy` of the successor is stopped right after its write into Quiesced, before activation transfers any claim. The predecessor controller's retained terminal Pod is then deleted and its `apsides.dev/termination-evidence` finalizer removed. Rerunning `aps deploy` fails with `live writer set differs from complete protected Pod history`. The transition stays Quiesced, the successor runtime stays at zero replicas with no Pod, activation still names the draining predecessor, and the registry, activation and inventory `ConfigMap`s and every metadata database row are unchanged | Lose certainty about old writer termination |
-| `cleanup::cleanup_waits_for_a_finalizer_then_commits` | From `examples/cnpg/cleanup` to `examples/cnpg`, with a test-owned finalizer on the claimed `Backup`: `aps deploy` deletes it and reports `cleanup remains pending` while the finalizer stays, and is killed. Once the finalizer is removed, the rerun commits the same transition and the `Backup` and its claim are gone | Remove the last managed resource of an API type; Leave a finalizer unresolved |
-| `cleanup::cleanup_refuses_a_replacement_uid` | A policy denying the deployer's DELETE of the `Backup` stops cleanup with the original UID pinned in Cleaning. The `Backup` is then deleted and recreated under the same field manager. Rerunning `aps deploy` fails with `cleanup refuses to delete a replacement UID`. The replacement is untouched, the registry is unchanged, and the claim stays Releasing for the original UID | Replace a pending-delete object with a new UID |
-| both cleanup scenarios | an unclaimed `Backup` of the same type is untouched, and no workload Role bound to the successor's runtime account grants anything on `Backup`s | Remove the last managed resource of an API type |
+| `cleanup::cleanup_waits_for_a_finalizer_then_commits` | From `examples/cnpg/cleanup` to `examples/cnpg`, with a test-owned finalizer on the claimed `Backup`: the successor's controller deletes it, and `aps deploy` reports `cleanup remains pending` while the finalizer stays, and is killed. Once the finalizer is removed, the rerun commits the same transition and the `Backup` and its claim are gone | Remove the last managed resource of an API type; Leave a finalizer unresolved |
+| `cleanup::cleanup_refuses_a_replacement_uid` | A policy denying the controller's DELETE of the `Backup` keeps cleanup pending with the original UID pinned in Cleaning. The `Backup` is then deleted and recreated under the same field manager. Rerunning `aps deploy` fails with `cleanup refuses to delete a replacement UID`. The replacement is untouched, the registry is unchanged, and the claim stays Releasing for the original UID | Replace a pending-delete object with a new UID |
+| both cleanup scenarios | an unclaimed `Backup` of the same type is untouched, and the successor's own workload Role grants nothing on `Backup`s. Its `-removals` Role is bound only while the removal is unfinished | Remove the last managed resource of an API type |
+| `cluster_wide::cluster_wide_objects_are_applied_then_deleted_by_the_controller` | The controller applies a CustomResourceDefinition and an object of it, a PriorityClass, a ClusterRole and its binding, and objects in two namespaces, with only the access generated from the program. Upgrading to a program that keeps two of them deletes the rest, leaves those two with their UIDs, and leaves no binding that allows deletion | (cluster-wide and multi-namespace programs) |
 | `collision::a_claimed_object_cannot_be_claimed_by_another_domain` | The registry is bootstrapped for two domains. `aps deploy` of `cnpg-owner` commits and claims `default/api-config`. `aps deploy` of the CNPG initial release, another domain declaring the same `ConfigMap`, then fails with `new target collides with a protected claim`. The registry object, every object in the control and workload namespaces, the owner's `ConfigMap` and every metadata database row are unchanged. The contender has no transition and no writer | Deploy a second domain claiming the same object |
 | `collision::a_claimed_object_cannot_be_claimed_by_another_domain` (preview) | The owner's deployment identity approves live preview of its one `ConfigMap`. Under a hold that denies every registry update by the deployer, `aps deploy` of the owner runs the preview and is refused at its reservation. The registry state and every `ServiceAccount`, `ConfigMap`, Secret, Service, Deployment, Role and RoleBinding in the control and workload namespaces keep their UID and resourceVersion, and `api-config` does not exist. The report records which metadata database tables the reservation wrote before its denied registry write. Without the hold, the committed report's `review.liveImpact` is `available`, observed `fresh-pre-reservation`, for exactly the approved target | (live preview is read-only; no §28 row) |
 | `credentials::the_runtime_credential_holds_exactly_its_declared_capabilities` | (a) Under a policy naming an image pull secret, `aps deploy` of the successor commits, and the controller and proxy Deployments it staged, and the proxy Pod, carry exactly that `imagePullSecrets` list | (platform image pull credentials) |
@@ -167,7 +169,7 @@ unchanged for 5 s before it lifts the hold.
 | Planned, Staged, Quiesced, Activated, Cleaning | `phases::every_interrupted_phase_resumes_to_commit`, live |
 | Quiesced, then lost termination evidence | `uncertain::lost_writer_evidence_blocks_activation`, live |
 | Cleaning, with cleanup pending on a finalizer | `cleanup::cleanup_waits_for_a_finalizer_then_commits`, live (SIGKILL while `aps` retries) |
-| Cleaning, with the cleanup DELETE denied | `cleanup::cleanup_refuses_a_replacement_uid`, live (a separate DELETE hold; `aps` exits on the denial) |
+| Cleaning, with the cleanup DELETE denied | `cleanup::cleanup_refuses_a_replacement_uid`, live (a separate DELETE hold; SIGKILL while `aps` retries) |
 | Committed, before the inventory is published | In process only. No registry write follows Committed, and the inventory is written to the local metadata database, so no admission policy can hold this gap. `deploy::tests::reruns_resume_every_stored_phase_and_republish_a_commit` (`crates/cli`) shows a rerun after every stored phase resumes the transition, and after Committed routes to the report that republishes the inventory. `committed_inventory_persists_metadata_and_retries_after_reopen` (`crates/platform`) shows that inventory publication for a Committed registry with no head succeeds from a freshly opened store, and that repeating it returns the same head |
 
 No scenario stops `aps` in the middle of a phase's Kubernetes writes at a

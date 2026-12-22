@@ -38,9 +38,14 @@ with that resource in the approved plan and inventory.
 During cleanup:
 
 - `orphan` releases tracking and leaves the live resource in place;
-- `delete` requires the protected claim and live object to match the recorded
-  UID before issuing a preconditioned deletion; and
+- `delete` lets the new controller delete the object, and only after matching
+  the recorded UID and its own field ownership, with a preconditioned request;
+  and
 - a missing trusted UID permits only an absence check, never deletion by name.
+
+The controller deletes in the reverse of the order it applies, so a custom
+resource goes before its definition. It holds access to delete only until the
+upgrade commits. CI checks for itself that each object is gone before then.
 
 Finalizers remain Kubernetes-owned. Inventory stays pending until a requested
 deletion actually completes.

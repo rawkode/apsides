@@ -294,6 +294,13 @@ fn cleanup_capability(id: &ResourceIdentity, verb: &str) -> Capability {
     }
 }
 
+/// Whether the cleanup ceiling lets a controller find and delete `identity`.
+#[must_use]
+pub fn removal_allowed(identity: &ResourceIdentity, ceiling: &PermissionCeiling) -> bool {
+    let capabilities = ["get", "delete"].map(|verb| cleanup_capability(identity, verb));
+    cleanup_allowed(&capabilities, ceiling).is_ok()
+}
+
 fn cleanup_allowed(capabilities: &[Capability], ceiling: &PermissionCeiling) -> Result<()> {
     for requested in capabilities {
         let covered = ceiling.capabilities.iter().any(|allowed| {

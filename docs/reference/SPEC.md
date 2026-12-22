@@ -68,7 +68,7 @@ The architecture MUST support repositories that emit one or several domains. A d
 
 The initial release MUST NOT provide shell hooks, dynamic plugins, general workflow execution, business-event processing, automated database failover, or arbitrary runtime target creation. Runtime TypeScript is limited to declared event handlers: modules fixed at build time, compiled into the controller image, and restricted to their declared inputs, outputs and egress hosts. Handlers receive no Kubernetes credential and cannot create targets or read Secrets.
 
-A domain MAY manage any Kubernetes resource type, built-in or defined by a CRD, namespaced or cluster-wide. The compiler MUST report what each could do rather than refuse a type or field. The initial release supports fixed names, with namespaced objects in one workload namespace per domain. This is an implementation boundary, not a restriction on the long-term domain model.
+A domain MAY manage any Kubernetes resource type, built-in or defined by a CRD, namespaced or cluster-wide. The compiler MUST report what each could do rather than refuse a type or field. The initial release supports fixed names and namespaces. A domain MAY span several workload namespaces, but never its control namespace or one holding platform authority. This is an implementation boundary, not a restriction on the long-term domain model.
 
 ## 4. System architecture
 
@@ -139,7 +139,7 @@ OIDC integration MUST verify issuer, audience, subject, and the supported reposi
 
 Routine deployment credentials SHOULD be scoped to the domain and required coordination objects. Increasing a permission ceiling is a separate platform change. Kubernetes requires a deployer to possess the rights it grants or hold the relevant escalation/binding permissions; arbitrary RBAC creation MUST NOT be assumed to bypass that check. Kubernetes RBAC bootstrapping
 
-CI/CD, authenticated through OIDC, deploys the controller and the RBAC generated for it. The controller applies everything the program declares. The workload namespace MUST exist before the first deployment, because the controller's Role is created in it.
+CI/CD, authenticated through OIDC, deploys the controller and the RBAC generated for it. The controller applies everything the program declares. Every workload namespace MUST exist before the first deployment that uses it, because the controller's Role is created in it.
 
 Runtime controllers MUST NOT manage their own Deployment, ServiceAccount, RBAC, enforcement policies, or activation authority. Controller workloads and sensitive control state SHOULD reside outside the workload namespace they manage. Permitted workload service accounts MUST exclude identities that can administer those control resources.
 
@@ -546,8 +546,8 @@ The phases MUST perform the following work:
 2. Staged: provision the new generation’s distinct ServiceAccount and required bindings; prepare the controller without starting a writer. Do not add new permissions to the old identity.
 3. Quiesced: stop old reconciliation, drain work and in-flight requests, terminate old writer processes, and revoke obsolete runtime access. Preserve enough records to resume or roll back safely.
 4. Activated: record the new active generation and start its controller. The controller MUST verify its activation before writes. This cooperative check is not hard fencing against a malicious process.
-5. Cleaning: perform authorized removals and orphan releases using a separately scoped transition identity. V1 cleanup runs in the trusted deployment job, so it retains explicit old-resource knowledge even if the new binary no longer supports that type.
-6. Committed: confirm transition completion, release obsolete claims, remove unused credentials/bindings, and retain an audit record.
+5. Cleaning: perform authorized removals and orphan releases. The new controller deletes, as it applies, using a separate Role that names only the objects this transition removes. The activation names each one with its protected UID, API version and kind, so the new binary needs no knowledge of the old program. The trusted deployment job confirms from its own reads that they are gone.
+6. Committed: confirm transition completion, withdraw the approved removals and unbind their Role, release obsolete claims, remove unused credentials/bindings, and retain an audit record.
 
 Authorization for cleanup MUST be separately derived from prior inventory and lifecycle plans, and independently ceiling-checked. It MUST NOT be silently included in the steady-state controller’s permissions.
 

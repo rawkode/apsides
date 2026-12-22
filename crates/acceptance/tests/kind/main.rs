@@ -9,6 +9,7 @@
 //! specification's acceptance rows.
 
 mod cleanup;
+mod cluster_wide;
 mod collision;
 mod credentials;
 mod handlers;
