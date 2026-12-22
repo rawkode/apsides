@@ -239,7 +239,7 @@ impl WriterCheckpoint {
     }
 }
 
-const fn role_binding_kind(namespace: &str) -> &'static str {
+pub(crate) const fn role_binding_kind(namespace: &str) -> &'static str {
     if namespace.is_empty() {
         "ClusterRoleBinding"
     } else {

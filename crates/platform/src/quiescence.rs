@@ -35,16 +35,25 @@ impl PlatformClient {
                 && stored.record.executor_id == executor
                 && stored.upgrade_drain.is_some()
             {
-                self.transition_event(
-                    &registry,
-                    transition,
-                    executor,
-                    Event::Blocked {
-                        event_id: format!("blocked-quiesce-{}", stored.record.verification_epoch),
-                        reason: reason.clone(),
-                    },
-                )
-                .await?;
+                let recorded = self
+                    .transition_event(
+                        &registry,
+                        transition,
+                        executor,
+                        Event::Blocked {
+                            event_id: format!(
+                                "blocked-quiesce-{}",
+                                stored.record.verification_epoch
+                            ),
+                            reason: reason.clone(),
+                        },
+                    )
+                    .await;
+                if let Err(error) = recorded {
+                    return Err(invalid(&format!(
+                        "{reason} (and the transition was not recorded as blocked: {error})"
+                    )));
+                }
             }
         }
         result

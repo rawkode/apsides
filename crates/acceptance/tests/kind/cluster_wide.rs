@@ -77,10 +77,14 @@ async fn apply_then_delete(
         .deploy(&platform, &reduced.root, "deploy-reduced")
         .await?;
     let committed = aps::committed(&run, &reduced.release_digest, &reduced.manifest.ir_digest)?;
-    // The definition may be gone, and with it the type of its object.
     for resource in &removed {
+        // With the definition gone, the API server has no path for its object.
+        let gone = match live(&objects, resource).await {
+            Err(Error::Kube(kube::Error::Api(status))) if status.code == 404 => true,
+            result => result?.is_none(),
+        };
         ensure(
-            live(&objects, resource).await?.is_none(),
+            gone,
             format!("{} {} outlived its removal", resource.kind, resource.name),
         )?;
     }

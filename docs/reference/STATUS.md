@@ -35,8 +35,10 @@ its jobs complete on the candidate under review.
   academy's Tartan, External Secrets, Cilium and access-role manifests (100
   objects) were applied to a real v1.34.3 API server by an identity holding
   only those roles, which could not widen a managed role or write other
-  objects. A deployed controller has not yet applied cluster-wide objects on a
-  live cluster.
+  objects. On a kind cluster running v1.34.3, a deployed controller applied a
+  program with a CRD and its object, a ClusterRole and its binding, a
+  PriorityClass and objects in two namespaces. After an upgrade, the new
+  controller deleted the ones the program had dropped and kept the rest.
 - Imported resources retain their explicit plural, scope and schema
   digest through compilation and deployment review. Force apply remains a
   per-resource choice requiring explicit policy acceptance, including custom
@@ -345,6 +347,10 @@ records are described in [resource inventory](/reference/inventory/#current-limi
   approval before signing. The approval key has no enrolled value. Complete
   protected-runner, reviewer and hosted attestation qualification. Record
   native reproducibility and engine parity separately.
+- **Fleet delivery of cluster-wide objects.** `aps fleet` refuses a deployment
+  identity that can create a `ClusterRoleBinding`, and deploying a program with
+  cluster-wide objects needs exactly that. Deliver such programs with
+  `aps deploy` until the fleet check can tell a bounded grant from an open one.
 - **Federation.** The [deployment workflow](../../examples/fleet/ci/README.md)
   has no activating caller in this repository. A [local exchange](../../examples/fleet/exchange/README.md)
   with a synthetic issuer and a Kubernetes TokenRequest exercises the protocol.

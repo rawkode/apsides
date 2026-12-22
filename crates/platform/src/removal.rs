@@ -75,8 +75,8 @@ impl RuntimeAuthority {
     /// Rejects a replacement object and one this domain does not own.
     pub async fn removal_target(&self, removal: &ApprovedRemoval) -> Result<Option<DynamicObject>> {
         let identity = &removal.claim.identity;
-        let api = metadata_api(self.client(), identity, &removal.api_version, &removal.kind)?;
-        let Some(live) = api.get_opt(&identity.name).await? else {
+        let live = read_removed(self.client(), identity, &removal.api_version, &removal.kind);
+        let Some(live) = live.await? else {
             return Ok(None);
         };
         if live.metadata.uid != removal.claim.uid {
@@ -120,6 +120,50 @@ impl RuntimeAuthority {
         api.delete(&identity.name, &params).await?;
         Ok(())
     }
+}
+
+/// Read an object that may be gone together with the definition of its type.
+///
+/// Without the definition the API server has no such path, and answers with a
+/// plain 404 rather than "not found". It does the same when the type is still
+/// served in another version. The object can then exist, so that is pending.
+pub(crate) async fn read_removed(
+    client: &kube::Client,
+    identity: &ResourceIdentity,
+    api_version: &str,
+    kind: &str,
+) -> Result<Option<DynamicObject>> {
+    let api = metadata_api(client, identity, api_version, kind)?;
+    match api.get_opt(&identity.name).await {
+        Err(kube::Error::Api(response)) if response.code == 404 => {
+            if type_is_served(client, identity).await? {
+                return Err(crate::pending(
+                    "a removed object's type is still served in another version",
+                ));
+            }
+            Ok(None)
+        }
+        result => Ok(result?),
+    }
+}
+
+/// Whether any version of the API group serves the resource type.
+async fn type_is_served(client: &kube::Client, identity: &ResourceIdentity) -> Result<bool> {
+    let groups = client.list_api_groups().await?.groups;
+    for group in groups.iter().filter(|g| g.name == identity.api_group) {
+        for version in &group.versions {
+            let served = client.list_api_group_resources(&version.group_version);
+            if served
+                .await?
+                .resources
+                .iter()
+                .any(|resource| resource.name == identity.resource)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn metadata_api(
@@ -183,4 +227,52 @@ pub(crate) fn owned_metadata_uid(
         .clone()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| invalid("cleanup candidate lacks UID"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    fn groups(names: &[&str]) -> Value {
+        let groups: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let version = json!({"groupVersion": format!("{name}/v2"), "version": "v2"});
+                json!({"name": name, "versions": [version], "preferredVersion": version})
+            })
+            .collect();
+        json!({"kind": "APIGroupList", "apiVersion": "v1", "groups": groups})
+    }
+
+    fn resources(plural: &str) -> Value {
+        json!({"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": "example.test/v2",
+            "resources": [{"name": plural, "singularName": "", "namespaced": true,
+                "kind": "Widget", "verbs": ["get"]}]})
+    }
+
+    #[tokio::test]
+    async fn an_object_is_gone_only_once_no_version_serves_its_type() -> TestResult {
+        let identity = ResourceIdentity {
+            api_group: "example.test".into(),
+            resource: "widgets".into(),
+            namespace: "workload".into(),
+            name: "old".into(),
+        };
+        let unserved = json!({"wireHttpStatus": 404, "body": "404 page not found"});
+        for (replies, gone) in [
+            (vec![groups(&["other.test"])], true),
+            (vec![groups(&["example.test"]), resources("gadgets")], true),
+            (vec![groups(&["example.test"]), resources("widgets")], false),
+        ] {
+            let responses = [vec![unserved.clone()], replies].concat();
+            let (client, _) = crate::tests::wire(responses)?;
+            let read = read_removed(&client, &identity, "example.test/v1", "Widget").await;
+            assert_eq!(matches!(read, Ok(None)), gone, "{read:?}");
+            assert_eq!(matches!(read, Err(crate::Error::Pending(_))), !gone);
+        }
+        Ok(())
+    }
 }

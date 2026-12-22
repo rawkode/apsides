@@ -67,6 +67,7 @@ impl ProductionController {
 /// API messages may contain observed values, so only the category is kept.
 fn refusal(error: &platform::Error) -> &'static str {
     match error {
+        platform::Error::Pending(_) => "removal-pending",
         platform::Error::Kubernetes(kube::Error::Api(response)) if response.code == 409 => {
             "removal-pending"
         }

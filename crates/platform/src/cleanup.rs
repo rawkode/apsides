@@ -1,4 +1,4 @@
-use crate::removal::{metadata_api, owned_metadata_uid};
+use crate::removal::{metadata_api, owned_metadata_uid, read_removed};
 use crate::{NamespaceRegistry, PlatformClient, Result, Versioned, invalid};
 #[cfg(test)]
 use compiler_core::Resource;
@@ -243,11 +243,10 @@ impl PlatformClient {
             let [claim] = claims.as_slice() else {
                 return Err(invalid("cleanup requires one exact protected claim"));
             };
-            let api = metadata_api(&self.client, &item.identity, &item.api_version, &item.kind)?;
             let live = if item.policy == compiler_core::DeletionPolicy::Orphan {
                 None // Orphaning releases a claim without reading or mutating the object.
             } else {
-                api.get_opt(&item.identity.name).await?
+                read_removed(&self.client, &item.identity, &item.api_version, &item.kind).await?
             };
             let observation = match &live {
                 None => deploy::LiveCleanupObject::Absent,
