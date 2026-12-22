@@ -193,6 +193,7 @@ fn classify(
                     && cap.api_group == claim.identity.api_group
                     && cap.resource == claim.identity.resource
                     && cap.subresource.is_none()
+                    && cap.names.contains(&claim.identity.name)
             })
         {
             return Err(invalid("pending claim forbids absent target creation"));

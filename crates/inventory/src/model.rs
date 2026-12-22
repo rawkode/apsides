@@ -106,10 +106,10 @@ impl InventorySnapshot {
         let mut previous = None;
         for resource in &self.resources {
             let key = &resource.identity;
-            if key.namespace != scope.namespace
+            if !(key.namespace.is_empty() || key.namespace == scope.namespace)
                 || (!key.api_group.is_empty() && !identifier(&key.api_group, 253))
                 || !identifier(&key.resource, 63)
-                || !identifier(&key.name, 253)
+                || !compiler_core::valid_object_name(&key.api_group, &key.name)
                 || resource.kind.is_empty()
                 || resource.kind.len() > 63
                 || !resource.kind.bytes().all(|b| b.is_ascii_alphanumeric())

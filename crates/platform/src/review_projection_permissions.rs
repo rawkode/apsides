@@ -187,7 +187,7 @@ fn api_requirements(capabilities: &[ReviewCapability]) -> Vec<ReviewApiRequireme
                 resource: c.resource.clone(),
                 subresource: c.subresource.clone(),
                 verb: c.verb.clone(),
-                namespaced: true,
+                namespaced: !c.namespace.is_empty(),
             })
             .collect(),
     )

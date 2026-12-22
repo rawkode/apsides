@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+mod delegation;
+mod effects;
 mod environment;
 mod handler_budgets;
 mod json;
@@ -31,9 +33,7 @@ pub use kubernetes_version::{
     parse_server_version,
 };
 pub use model::*;
-pub use resource_api::{
-    ResolvedApiResource, builtin_api, resolve_namespaced_api, resolve_resource_api,
-};
+pub use resource_api::{ResolvedApiResource, builtin_api, resolve_api, resolve_resource_api};
 pub use review::review_documents;
 pub use rollout::*;
 pub use semantic::*;
@@ -52,7 +52,7 @@ pub use surface_diff_markdown::render_markdown;
 pub use surface_policy::{
     PolicyRule, SURFACE_POLICY_SCHEMA, SurfacePolicy, evaluate_policy, parse_policy,
 };
-pub use validate::{validate, validate_ceiling};
+pub use validate::{valid_object_name, validate, validate_ceiling};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {

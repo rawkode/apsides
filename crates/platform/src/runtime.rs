@@ -343,7 +343,7 @@ fn verify_claims(plan: &CompiledPlan, activation: &ActivationState) -> Result<()
                     && c.api_group == claim.identity.api_group
                     && c.resource == claim.identity.resource
                     && c.namespace == claim.identity.namespace
-                    && c.names.is_empty()
+                    && c.names.contains(&claim.identity.name)
             })
         {
             return Err(invalid(

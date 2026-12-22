@@ -347,7 +347,10 @@ fn validate_chain_and_retirement(
             {
                 service_account_seen = true;
             }
-            ("rbac.authorization.k8s.io", "rolebindings") => {}
+            ("rbac.authorization.k8s.io", "clusterrolebindings")
+                if item.identity.namespace.is_empty() => {}
+            ("rbac.authorization.k8s.io", "rolebindings")
+                if !item.identity.namespace.is_empty() => {}
             _ => return Err(Error::Invalid("audit retirement resource")),
         }
         previous_identity = Some(&item.identity);
@@ -361,8 +364,8 @@ fn validate_chain_and_retirement(
 fn validate_identity(identity: &ResourceIdentity) -> Result<()> {
     if (!identity.api_group.is_empty() && !subdomain(&identity.api_group))
         || !namespace(&identity.resource)
-        || !namespace(&identity.namespace)
-        || !subdomain(&identity.name)
+        || !(identity.namespace.is_empty() || namespace(&identity.namespace))
+        || !compiler_core::valid_object_name(&identity.api_group, &identity.name)
     {
         return Err(Error::Invalid("audit resource identity"));
     }

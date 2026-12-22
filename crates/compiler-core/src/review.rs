@@ -45,7 +45,7 @@ pub fn review_documents(plan: &CompiledPlan) -> BTreeMap<&'static str, Value> {
         })
         .collect();
     let apis: BTreeSet<_> = plan
-        .capabilities
+        .exercised_capabilities()
         .iter()
         .map(|c| {
             (

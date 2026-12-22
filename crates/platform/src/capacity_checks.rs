@@ -120,5 +120,8 @@ pub(crate) fn staged_keys(stored: &StoredTransition) -> Vec<String> {
             ));
         }
     }
+    for kind in ["ClusterRole", "ClusterRoleBinding"] {
+        keys.push(format!("rbac.authorization.k8s.io/v1/{kind}//{name}"));
+    }
     keys
 }

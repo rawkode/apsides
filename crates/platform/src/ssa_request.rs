@@ -58,8 +58,13 @@ pub fn conditional_apply_request(
     force: bool,
     precondition: ApplyPrecondition<'_>,
 ) -> Result<ConditionalApplyRequest> {
-    if !super::valid_name(name)
-        || !super::valid_namespace(namespace)
+    let api_group = desired
+        .get("apiVersion")
+        .and_then(Value::as_str)
+        .and_then(|version| version.split_once('/'))
+        .map_or("", |(group, _)| group);
+    if !compiler_core::valid_object_name(api_group, name)
+        || !super::valid_scope(namespace)
         || field_manager.is_empty()
         || field_manager.len() > 128
         || field_manager.chars().any(char::is_control)
@@ -74,7 +79,7 @@ pub fn conditional_apply_request(
         .and_then(Value::as_object_mut)
         .ok_or_else(|| super::invalid("conditional apply desired metadata is invalid"))?;
     if metadata.get("name").and_then(Value::as_str) != Some(name)
-        || metadata.get("namespace").and_then(Value::as_str) != Some(namespace)
+        || !super::in_scope(metadata.get("namespace").and_then(Value::as_str), namespace)
     {
         return Err(super::invalid(
             "conditional apply desired metadata is invalid",

@@ -210,7 +210,7 @@ impl PlatformClient {
                 _ => return Err(invalid("retired identity key invalid")),
             };
             let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind));
-            let api: Api<DynamicObject> = Api::namespaced_with(self.client.clone(), namespace, &ar);
+            let api: Api<DynamicObject> = crate::scoped_api(&self.client, namespace, &ar);
             if api.get_opt(name).await?.is_some() {
                 return Err(invalid("obsolete credential identity reappeared"));
             }

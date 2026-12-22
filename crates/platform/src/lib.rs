@@ -176,6 +176,33 @@ fn valid_digest(value: &str) -> bool {
     })
 }
 
+/// Address one resource type in a namespace, or in the whole cluster when the
+/// namespace is empty.
+#[must_use]
+pub fn scoped_api(
+    client: &kube::Client,
+    namespace: &str,
+    resource: &kube::api::ApiResource,
+) -> kube::Api<kube::core::DynamicObject> {
+    if namespace.is_empty() {
+        kube::Api::all_with(client.clone(), resource)
+    } else {
+        kube::Api::namespaced_with(client.clone(), namespace, resource)
+    }
+}
+
+/// Whether an object's namespace is the wanted scope. Cluster-wide objects have
+/// no namespace, which identities record as an empty one.
+#[must_use]
+pub fn in_scope(namespace: Option<&str>, wanted: &str) -> bool {
+    namespace.unwrap_or_default() == wanted
+}
+
+/// A namespace, or the empty scope of cluster-wide objects.
+fn valid_scope(value: &str) -> bool {
+    value.is_empty() || valid_namespace(value)
+}
+
 fn valid_namespace(value: &str) -> bool {
     value.len() <= 63 && !value.contains('.') && valid_name(value)
 }

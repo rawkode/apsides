@@ -57,8 +57,7 @@ pub fn environment_binding(ir: &Ir) -> Result<Option<ProfileBinding>> {
             .iter()
             .all(|i| i.kind != "ConfigMap" || i.name != BINDING_NAME)
             && ir.resources.iter().all(|r| {
-                r.kind != "Deployment"
-                    || !references_reserved_name(&r.desired["spec"]["template"]["spec"])
+                crate::effects::pod_spec(r).is_none_or(|pod| !references_reserved_name(pod))
             }),
         "reserved profile is read-only and cannot supply workload configuration",
     )?;

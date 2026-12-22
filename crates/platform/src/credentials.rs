@@ -11,8 +11,7 @@ const MAX_PREVIEW_TARGETS: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeploymentPreviewProfile {
     /// Approves exact named LIST/PATCH dry-run SSA and acknowledges that the required Kubernetes
-    /// CREATE permission is broader across the target namespace and GVR. RBAC is provisioned
-    /// independently; this value grants no credential, session, client binding or live-write
+    /// permissions are provisioned independently; this value grants no credential, session, client binding or live-write
     /// authority.
     #[serde(rename = "static-ssa-issued-deployer/v1")]
     StaticSsaIssuedDeployerV1,
@@ -86,13 +85,10 @@ impl DeploymentPreviewApproval {
                 .windows(2)
                 .any(|pair| matches!(pair, [previous, current] if previous >= current))
             && self.targets.iter().all(|target| {
-                target.namespace == expected_workload_namespace
-                    && valid_name(&target.name)
-                    && matches!(
-                        (target.api_group.as_str(), target.resource.as_str()),
-                        ("", "configmaps" | "services" | "persistentvolumeclaims")
-                            | ("apps", "deployments")
-                    )
+                (target.namespace == expected_workload_namespace || target.namespace.is_empty())
+                    && (target.api_group.is_empty() || valid_name(&target.api_group))
+                    && crate::valid_namespace(&target.resource)
+                    && compiler_core::valid_object_name(&target.api_group, &target.name)
             })
     }
 }

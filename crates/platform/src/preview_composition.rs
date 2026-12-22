@@ -137,11 +137,13 @@ fn validate_object(value: &Value, resource: &ReviewResource, limit: usize) -> Re
             .and_then(|v| v.get("name"))
             .and_then(Value::as_str)
             != Some(resource.identity.name.as_str())
-        || value
-            .get("metadata")
-            .and_then(|v| v.get("namespace"))
-            .and_then(Value::as_str)
-            != Some(resource.identity.namespace.as_str())
+        || !crate::in_scope(
+            value
+                .get("metadata")
+                .and_then(|v| v.get("namespace"))
+                .and_then(Value::as_str),
+            &resource.identity.namespace,
+        )
     {
         return Err(invalid("preview composition object identity mismatch"));
     }

@@ -21,8 +21,7 @@ impl PlatformClient {
         {
             let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
             let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind));
-            let api: Api<DynamicObject> =
-                Api::namespaced_with(self.client.clone(), &namespace, &ar);
+            let api: Api<DynamicObject> = crate::scoped_api(&self.client, &namespace, &ar);
             let actual = api.get(name).await?;
             let expected: DynamicObject = serde_json::from_value(desired)?;
             let key = format!("{api_version}/{kind}/{namespace}/{name}");
@@ -77,8 +76,7 @@ impl PlatformClient {
         for (api_version, kind, namespace, desired) in resources {
             let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
             let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind));
-            let api: Api<DynamicObject> =
-                Api::namespaced_with(self.client.clone(), &namespace, &ar);
+            let api: Api<DynamicObject> = crate::scoped_api(&self.client, &namespace, &ar);
             let key = format!("{api_version}/{kind}/{namespace}/{name}");
             let expected: DynamicObject = serde_json::from_value(desired)?;
             let known_uid = registry
@@ -155,7 +153,10 @@ fn identity_resources(
     )];
     let mut rules: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for capability in &stored.plan.request.next.compiled.capabilities {
-        if capability.namespace != workload_namespace && capability.namespace != control_namespace {
+        if !capability.namespace.is_empty()
+            && capability.namespace != workload_namespace
+            && capability.namespace != control_namespace
+        {
             return Err(invalid(
                 "runtime capability lies outside platform staging scopes",
             ));
@@ -166,14 +167,26 @@ fn identity_resources(
             .push(role_rule(capability));
     }
     for (namespace, rules) in rules {
-        resources.push(("rbac.authorization.k8s.io/v1", "Role", namespace.into(), json!({
-            "apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role","metadata":{"name":name,"namespace":namespace,"annotations":annotations},"rules":rules
+        let mut metadata = json!({"name":name,"annotations":annotations});
+        let (role, binding) = if namespace.is_empty() {
+            ("ClusterRole", "ClusterRoleBinding")
+        } else {
+            metadata["namespace"] = json!(namespace);
+            ("Role", "RoleBinding")
+        };
+        resources.push(("rbac.authorization.k8s.io/v1", role, namespace.into(), json!({
+            "apiVersion":"rbac.authorization.k8s.io/v1","kind":role,"metadata":metadata,"rules":rules
         })));
-        resources.push(("rbac.authorization.k8s.io/v1", "RoleBinding", namespace.into(), json!({
-            "apiVersion":"rbac.authorization.k8s.io/v1","kind":"RoleBinding","metadata":{"name":name,"namespace":namespace,"annotations":annotations},
-            "roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":name},
-            "subjects":[{"kind":"ServiceAccount","name":name,"namespace":control_namespace}]
-        })));
+        resources.push((
+            "rbac.authorization.k8s.io/v1",
+            binding,
+            namespace.into(),
+            json!({
+                "apiVersion":"rbac.authorization.k8s.io/v1","kind":binding,"metadata":metadata,
+                "roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":role,"name":name},
+                "subjects":[{"kind":"ServiceAccount","name":name,"namespace":control_namespace}]
+            }),
+        ));
     }
     Ok(resources)
 }

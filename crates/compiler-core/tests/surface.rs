@@ -217,16 +217,6 @@ fn verb(name: &str, names: &[&str]) -> SurfaceVerb {
     }
 }
 
-/// An unrestricted [`SurfaceVerb`]: some capability requesting this verb
-/// against the target had no name (e.g. `create`'s list-before-create).
-fn verb_all(name: &str) -> SurfaceVerb {
-    SurfaceVerb {
-        verb: name.into(),
-        all_names: true,
-        names: None,
-    }
-}
-
 fn permission(
     namespace: &str,
     api_group: &str,
@@ -280,7 +270,7 @@ fn expected_permissions() -> Vec<SurfacePermission> {
             "",
             "configmaps",
             vec![
-                verb_all("create"),
+                verb("create", &["api-config"]),
                 verb("get", &["external-settings"]),
                 verb("list", &["api-config", "external-settings"]),
                 verb("patch", &["api-config"]),
@@ -302,7 +292,7 @@ fn expected_permissions() -> Vec<SurfacePermission> {
             "",
             "services",
             vec![
-                verb_all("create"),
+                verb("create", &["api"]),
                 verb("list", &["api"]),
                 verb("patch", &["api"]),
             ],
@@ -312,7 +302,7 @@ fn expected_permissions() -> Vec<SurfacePermission> {
             "apps",
             "deployments",
             vec![
-                verb_all("create"),
+                verb("create", &["api"]),
                 verb("list", &["api"]),
                 verb("patch", &["api"]),
             ],

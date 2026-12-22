@@ -3,12 +3,13 @@ use super::*;
 #[test]
 fn custom_force_risk_retains_the_kind_and_identity_contract() -> Result<()> {
     for risk in [
-        "force-apply:Secret/workload/database".to_string(),
-        "force-apply:cluster/workload/database".into(),
+        "force-apply:cluster/workload/database".to_string(),
         "force-apply:Cluster!/workload/database".into(),
         format!("force-apply:{}/workload/database", "C".repeat(64)),
         "force-apply:Cluster/workload/database/extra".into(),
         "force-apply:Cluster//database".into(),
+        "force-apply".into(),
+        "unknown-risk:Cluster/workload/database".into(),
     ] {
         let mut value = metadata()?;
         value.enforcement.indirect_risks = vec![risk.clone()];
@@ -148,7 +149,9 @@ fn custom_resource_mapping_is_explicit_and_exact() -> Result<()> {
     value.validate()?;
 
     let mut invalid = value.clone();
+    invalid.resources[0].api_version = "v1".into();
     invalid.resources[0].kind = "Secret".into();
+    invalid.resources[0].identity.api_group.clear();
     assert!(invalid.validate().is_err());
 
     invalid = value.clone();
@@ -189,9 +192,18 @@ fn custom_resource_mapping_is_explicit_and_exact() -> Result<()> {
     assert!(invalid.validate().is_err());
 
     invalid = value.clone();
-    invalid.resources[0].api_version = "v1".into();
-    invalid.resources[0].identity.api_group.clear();
+    invalid.resources[0].identity.namespace.clear();
     assert!(invalid.validate().is_err());
+
+    invalid = value.clone();
+    invalid.resources[0]
+        .api_resource
+        .as_mut()
+        .ok_or(Error::Invalid("test custom mapping"))?
+        .scope = ReviewApiResourceScope::Cluster;
+    assert!(invalid.validate().is_err());
+    invalid.resources[0].identity.namespace.clear();
+    invalid.validate()?;
 
     invalid = value;
     invalid.resources[0].api_resource = Some(ReviewApiResourceMapping {
@@ -205,10 +217,6 @@ fn custom_resource_mapping_is_explicit_and_exact() -> Result<()> {
     invalid.resources[0].identity.resource = "configmaps".into();
     assert!(invalid.validate().is_err());
 
-    let mut encoded =
-        serde_json::to_value(custom_resource()).map_err(|_| Error::Invalid("test encoding"))?;
-    encoded["apiResource"]["scope"] = serde_json::json!("Cluster");
-    assert!(serde_json::from_value::<ReviewResource>(encoded).is_err());
     let encoded =
         serde_json::to_value(resource("builtin")).map_err(|_| Error::Invalid("test encoding"))?;
     assert!(encoded.get("apiResource").is_none());
@@ -308,14 +316,19 @@ fn review_capability_name_contract_and_derived_apis_are_checked() -> Result<()> 
         api_group: String::new(),
         resource: "configmaps".into(),
         subresource: None,
-        verb: "get".into(),
-        names: vec![],
+        verb: "create".into(),
+        names: vec!["owned".into()],
     };
     value.runtime_permissions = vec![capability.clone()];
     value.enforcement.runtime_ceiling.capabilities = vec![capability.clone()];
+    value.validate()?;
+    // An unnamed permission is approved only by an equally unnamed ceiling.
+    capability.names.clear();
+    value.runtime_permissions = vec![capability.clone()];
     assert!(value.validate().is_err());
-    capability.verb = "create".into();
-    capability.names.push("owned".into());
+    value.enforcement.runtime_ceiling.capabilities = vec![capability.clone()];
+    value.validate()?;
+    capability.namespace = "other".into();
     value.runtime_permissions = vec![capability.clone()];
     value.enforcement.runtime_ceiling.capabilities = vec![capability];
     assert!(value.validate().is_err());

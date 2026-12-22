@@ -74,6 +74,9 @@ pub(super) fn project(plan: &TransitionPlan) -> Result<Declarations> {
                         compiler_core::ApiResourceScope::Namespaced => {
                             coordination::ReviewApiResourceScope::Namespaced
                         }
+                        compiler_core::ApiResourceScope::Cluster => {
+                            coordination::ReviewApiResourceScope::Cluster
+                        }
                     },
                     schema_sha256: mapping.schema_sha256.clone(),
                 }

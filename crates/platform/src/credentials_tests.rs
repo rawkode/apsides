@@ -143,11 +143,11 @@ fn preview_targets_are_closed_scoped_sorted_unique_and_bounded() {
 
     let invalid_targets = [
         vec![review_target("configmaps", "other", "settings")],
-        vec![review_target("secrets", "workload", "settings")],
+        vec![review_target("Secrets", "workload", "settings")],
         vec![review_target("configmaps", "workload", "Invalid")],
         vec![ReviewIdentity {
-            api_group: "apps".into(),
-            resource: "configmaps".into(),
+            api_group: "Apps".into(),
+            resource: "deployments".into(),
             namespace: "workload".into(),
             name: "settings".into(),
         }],

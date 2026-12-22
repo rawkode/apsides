@@ -194,22 +194,19 @@ fn metadata_api(
     api_version: &str,
     kind: &str,
 ) -> Result<Api<DynamicObject>> {
-    let resolved = compiler_core::resolve_namespaced_api(
+    let resolved = compiler_core::resolve_api(
         api_version,
         kind,
         &identity.api_group,
         &identity.resource,
+        compiler_core::ApiResourceScope::of_namespace(&identity.namespace),
     )
     .map_err(|_| invalid("unsupported cleanup API identity"))?;
     let ar = ApiResource::from_gvk_with_plural(
         &GroupVersionKind::gvk(&resolved.api_group, &resolved.version, &resolved.kind),
         &resolved.plural,
     );
-    Ok(Api::namespaced_with(
-        client.clone(),
-        &identity.namespace,
-        &ar,
-    ))
+    Ok(crate::scoped_api(client, &identity.namespace, &ar))
 }
 
 #[cfg(test)]
@@ -240,7 +237,7 @@ fn owned_metadata_uid(
         })
         .collect();
     if object.metadata.name.as_deref() != Some(&identity.name)
-        || object.metadata.namespace.as_deref() != Some(&identity.namespace)
+        || !crate::in_scope(object.metadata.namespace.as_deref(), &identity.namespace)
         || object
             .metadata
             .resource_version

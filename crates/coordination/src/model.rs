@@ -133,8 +133,8 @@ fn validate_claim(scope: &ClaimScope, claim: &ProtectedClaim) -> Result<()> {
     let identity = &claim.identity;
     if (!identity.api_group.is_empty() && !subdomain(&identity.api_group))
         || !namespace(&identity.resource)
-        || !subdomain(&identity.name)
-        || identity.namespace != scope.workload_namespace
+        || !compiler_core::valid_object_name(&identity.api_group, &identity.name)
+        || !(identity.namespace.is_empty() || identity.namespace == scope.workload_namespace)
         || !namespace(&claim.domain_id)
         || claim
             .uid

@@ -45,7 +45,140 @@ fn digest(value: &str) -> bool {
     })
 }
 
-/// The fixed `(apiVersion, group, plural)` of a builtin managed kind.
+/// A Kubernetes type whose REST identity is fixed by Kubernetes itself.
+pub(crate) struct KnownApi {
+    pub(crate) api_version: &'static str,
+    pub(crate) kind: &'static str,
+    pub(crate) plural: &'static str,
+    pub(crate) scope: ApiResourceScope,
+}
+
+const fn known(
+    api_version: &'static str,
+    kind: &'static str,
+    plural: &'static str,
+    scope: ApiResourceScope,
+) -> KnownApi {
+    KnownApi {
+        api_version,
+        kind,
+        plural,
+        scope,
+    }
+}
+
+use ApiResourceScope::{Cluster, Namespaced};
+
+/// The types whose effects Apsides classifies. Any other type is accepted
+/// through its declared mapping and reported as opaque.
+pub(crate) const KNOWN_APIS: &[KnownApi] = &[
+    known("v1", "ConfigMap", "configmaps", Namespaced),
+    known("v1", "Namespace", "namespaces", Cluster),
+    known(
+        "v1",
+        "PersistentVolumeClaim",
+        "persistentvolumeclaims",
+        Namespaced,
+    ),
+    known("v1", "Pod", "pods", Namespaced),
+    known("v1", "PodTemplate", "podtemplates", Namespaced),
+    known(
+        "v1",
+        "ReplicationController",
+        "replicationcontrollers",
+        Namespaced,
+    ),
+    known("v1", "Secret", "secrets", Namespaced),
+    known("v1", "Service", "services", Namespaced),
+    known("v1", "ServiceAccount", "serviceaccounts", Namespaced),
+    known("apps/v1", "DaemonSet", "daemonsets", Namespaced),
+    known("apps/v1", "Deployment", "deployments", Namespaced),
+    known("apps/v1", "ReplicaSet", "replicasets", Namespaced),
+    known("apps/v1", "StatefulSet", "statefulsets", Namespaced),
+    known("batch/v1", "CronJob", "cronjobs", Namespaced),
+    known("batch/v1", "Job", "jobs", Namespaced),
+    known(
+        "autoscaling/v2",
+        "HorizontalPodAutoscaler",
+        "horizontalpodautoscalers",
+        Namespaced,
+    ),
+    known(
+        "policy/v1",
+        "PodDisruptionBudget",
+        "poddisruptionbudgets",
+        Namespaced,
+    ),
+    known("networking.k8s.io/v1", "Ingress", "ingresses", Namespaced),
+    known(
+        "networking.k8s.io/v1",
+        "NetworkPolicy",
+        "networkpolicies",
+        Namespaced,
+    ),
+    known(
+        "rbac.authorization.k8s.io/v1",
+        "ClusterRole",
+        "clusterroles",
+        Cluster,
+    ),
+    known(
+        "rbac.authorization.k8s.io/v1",
+        "ClusterRoleBinding",
+        "clusterrolebindings",
+        Cluster,
+    ),
+    known("rbac.authorization.k8s.io/v1", "Role", "roles", Namespaced),
+    known(
+        "rbac.authorization.k8s.io/v1",
+        "RoleBinding",
+        "rolebindings",
+        Namespaced,
+    ),
+    known(
+        "apiextensions.k8s.io/v1",
+        "CustomResourceDefinition",
+        "customresourcedefinitions",
+        Cluster,
+    ),
+    known(
+        "apiregistration.k8s.io/v1",
+        "APIService",
+        "apiservices",
+        Cluster,
+    ),
+    known(
+        "admissionregistration.k8s.io/v1",
+        "MutatingWebhookConfiguration",
+        "mutatingwebhookconfigurations",
+        Cluster,
+    ),
+    known(
+        "admissionregistration.k8s.io/v1",
+        "ValidatingWebhookConfiguration",
+        "validatingwebhookconfigurations",
+        Cluster,
+    ),
+    known(
+        "admissionregistration.k8s.io/v1",
+        "ValidatingAdmissionPolicy",
+        "validatingadmissionpolicies",
+        Cluster,
+    ),
+    known(
+        "admissionregistration.k8s.io/v1",
+        "ValidatingAdmissionPolicyBinding",
+        "validatingadmissionpolicybindings",
+        Cluster,
+    ),
+];
+
+fn group_of(api_version: &str) -> &str {
+    api_version.split_once('/').map_or("", |(group, _)| group)
+}
+
+/// The fixed `(apiVersion, group, plural)` of a kind that needs no declared
+/// mapping.
 #[must_use]
 pub fn builtin_api(kind: &str) -> Option<(&'static str, &'static str, &'static str)> {
     match kind {
@@ -57,39 +190,45 @@ pub fn builtin_api(kind: &str) -> Option<(&'static str, &'static str, &'static s
     }
 }
 
-/// Validate a resolved namespaced Kubernetes REST identity.
+/// Validate a resolved Kubernetes REST identity.
+///
+/// A known kind or plural keeps the identity Kubernetes gives it, so a mapping
+/// cannot present one type's authority under another type's name.
 ///
 /// # Errors
-/// Rejects malformed GVK/GVR pairs and alternate routing for builtin resources.
-pub fn resolve_namespaced_api(
+/// Rejects malformed GVK/GVR pairs and alternate routing for known types.
+pub fn resolve_api(
     api_version: &str,
     kind_name: &str,
     api_group: &str,
     plural: &str,
+    scope: ApiResourceScope,
 ) -> Result<ResolvedApiResource> {
     let (derived_group, version) = api_version
         .split_once('/')
         .map_or(("", api_version), |(group, version)| (group, version));
-    let custom = builtin_api(kind_name).is_none();
-    let valid_version = dns_label(version, 63);
-    let valid_group = if custom {
-        !derived_group.is_empty() && dns_subdomain(derived_group)
-    } else {
-        derived_group.is_empty() || dns_subdomain(derived_group)
-    };
-    let builtin_matches = builtin_api(kind_name).is_none_or(|(version, group, resource)| {
-        api_version == version && api_group == group && plural == resource
-    });
+    let known_matches = KNOWN_APIS
+        .iter()
+        .filter(|api| {
+            group_of(api.api_version) == derived_group
+                && (api.kind == kind_name || api.plural == plural)
+        })
+        .all(|api| {
+            api.api_version == api_version
+                && api.kind == kind_name
+                && api.plural == plural
+                && api.scope == scope
+        });
     if api_version.matches('/').count() > 1
         || derived_group != api_group
-        || !valid_group
-        || !valid_version
+        || !(derived_group.is_empty() && !api_version.contains('/') || dns_subdomain(derived_group))
+        || !dns_label(version, 63)
         || !kind(kind_name)
         || !dns_label(plural, 63)
-        || !builtin_matches
+        || !known_matches
     {
         return Err(Error::Invalid(
-            "invalid namespaced Kubernetes API resource mapping".into(),
+            "invalid Kubernetes API resource mapping".into(),
         ));
     }
     Ok(ResolvedApiResource {
@@ -97,51 +236,64 @@ pub fn resolve_namespaced_api(
         version: version.into(),
         kind: kind_name.into(),
         plural: plural.into(),
-        scope: ApiResourceScope::Namespaced,
+        scope,
     })
 }
 
 /// Resolve the canonical REST identity for one managed resource.
 ///
 /// # Errors
-/// Rejects unsupported builtins, remapped builtins, malformed custom resource
-/// mappings, cluster-scoped resources, and invalid schema digests.
+/// Rejects a missing or malformed mapping, a remapped builtin, and a namespace
+/// that does not fit the declared scope.
 pub fn resolve_resource_api(resource: &Resource) -> Result<ResolvedApiResource> {
-    if resource.kind == "Secret" {
-        return Err(Error::Invalid(
-            "Secret is observation-only and cannot be a managed resource".into(),
-        ));
-    }
-    match (builtin_api(&resource.kind), &resource.api_resource) {
+    let api = match (builtin_api(&resource.kind), &resource.api_resource) {
         (Some((api_version, group, plural)), None) if resource.api_version == api_version => {
-            resolve_namespaced_api(&resource.api_version, &resource.kind, group, plural)
+            resolve_api(
+                &resource.api_version,
+                &resource.kind,
+                group,
+                plural,
+                Namespaced,
+            )?
         }
-        (Some(_), _) => Err(Error::Invalid(
-            "builtin Kubernetes resources require their canonical REST mapping".into(),
-        )),
+        (_, None) => {
+            return Err(Error::Invalid(format!(
+                "{} requires an explicit REST mapping",
+                resource.kind
+            )));
+        }
+        (Some((api_version, ..)), Some(_)) if resource.api_version == api_version => {
+            return Err(Error::Invalid(
+                "builtin Kubernetes resources require their canonical REST mapping".into(),
+            ));
+        }
         (
-            None,
+            _,
             Some(ApiResourceMapping {
                 plural,
                 scope,
                 schema_sha256,
             }),
         ) => {
-            if *scope != ApiResourceScope::Namespaced || !digest(schema_sha256) {
-                return Err(Error::Invalid(
-                    "invalid custom resource scope or schema digest".into(),
-                ));
+            if !digest(schema_sha256) {
+                return Err(Error::Invalid("invalid resource schema digest".into()));
             }
-            let group = resource
-                .api_version
-                .split_once('/')
-                .map_or("", |(group, _)| group);
-            resolve_namespaced_api(&resource.api_version, &resource.kind, group, plural)
+            resolve_api(
+                &resource.api_version,
+                &resource.kind,
+                group_of(&resource.api_version),
+                plural,
+                *scope,
+            )?
         }
-        (None, None) => Err(Error::Invalid(
-            "custom managed resource requires an explicit REST mapping".into(),
-        )),
+    };
+    if resource.namespace.is_empty() != (api.scope == Cluster) {
+        return Err(Error::Invalid(format!(
+            "{} {} must declare a namespace exactly when its type is namespaced",
+            resource.kind, resource.name
+        )));
     }
+    Ok(api)
 }
 
 #[cfg(test)]
@@ -215,8 +367,8 @@ mod tests {
         for (api_version, kind, plural, digest) in [
             (
                 "v1",
-                "Cluster",
-                "clusters",
+                "Settings",
+                "secrets",
                 format!("sha256:{}", "a".repeat(64)),
             ),
             (
@@ -244,7 +396,7 @@ mod tests {
                 scope: ApiResourceScope::Namespaced,
                 schema_sha256: digest,
             });
-            assert!(resolve_resource_api(&custom).is_err());
+            assert!(resolve_resource_api(&custom).is_err(), "{custom:?}");
         }
     }
 }

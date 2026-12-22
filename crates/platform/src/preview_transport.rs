@@ -30,7 +30,7 @@ pub struct PreviewTarget {
 }
 
 impl PreviewTarget {
-    /// Construct one closed, namespaced managed-resource target.
+    /// Construct one closed managed-resource target.
     /// # Errors
     /// Rejects unsupported GVK/GVR combinations or malformed names and namespaces.
     pub fn new(
@@ -41,22 +41,26 @@ impl PreviewTarget {
         namespace: &str,
         name: &str,
     ) -> Result<Self> {
-        let resolved =
-            compiler_core::resolve_namespaced_api(api_version, kind, api_group, resource)
-                .map_err(|_| invalid("preview target API is unsupported"))?;
-        if !super::valid_namespace(namespace) || !super::valid_name(name) {
+        let resolved = compiler_core::resolve_api(
+            api_version,
+            kind,
+            api_group,
+            resource,
+            compiler_core::ApiResourceScope::of_namespace(namespace),
+        )
+        .map_err(|_| invalid("preview target API is unsupported"))?;
+        if !super::valid_scope(namespace) || !compiler_core::valid_object_name(api_group, name) {
             return Err(invalid("preview target identity is invalid"));
         }
         let path = if api_group.is_empty() {
-            format!(
-                "/api/{}/namespaces/{namespace}/{resource}",
-                resolved.version
-            )
+            format!("/api/{}", resolved.version)
         } else {
-            format!(
-                "/apis/{api_group}/{}/namespaces/{namespace}/{resource}",
-                resolved.version
-            )
+            format!("/apis/{api_group}/{}", resolved.version)
+        };
+        let path = if namespace.is_empty() {
+            format!("{path}/{resource}")
+        } else {
+            format!("{path}/namespaces/{namespace}/{resource}")
         };
         Ok(Self {
             api_version: api_version.into(),
@@ -246,10 +250,12 @@ fn validate_apply(target: &PreviewTarget, apply: &ConditionalApplyRequest) -> Re
     if payload.get("apiVersion").and_then(Value::as_str) != Some(&target.api_version)
         || payload.get("kind").and_then(Value::as_str) != Some(&target.kind)
         || payload.pointer("/metadata/name").and_then(Value::as_str) != Some(&target.name)
-        || payload
-            .pointer("/metadata/namespace")
-            .and_then(Value::as_str)
-            != Some(&target.namespace)
+        || !super::in_scope(
+            payload
+                .pointer("/metadata/namespace")
+                .and_then(Value::as_str),
+            &target.namespace,
+        )
         || !valid_version_option(
             payload
                 .pointer("/metadata/resourceVersion")
@@ -268,7 +274,7 @@ fn matches_target(object: &DynamicObject, target: &PreviewTarget) -> bool {
         .as_ref()
         .is_some_and(|types| types.api_version == target.api_version && types.kind == target.kind)
         && object.metadata.name.as_deref() == Some(&target.name)
-        && object.metadata.namespace.as_deref() == Some(&target.namespace)
+        && super::in_scope(object.metadata.namespace.as_deref(), &target.namespace)
 }
 
 fn matches_list_target(object: &DynamicObject, target: &PreviewTarget) -> bool {
@@ -277,7 +283,7 @@ fn matches_list_target(object: &DynamicObject, target: &PreviewTarget) -> bool {
         .as_ref()
         .is_none_or(|types| types.api_version == target.api_version && types.kind == target.kind)
         && object.metadata.name.as_deref() == Some(&target.name)
-        && object.metadata.namespace.as_deref() == Some(&target.namespace)
+        && super::in_scope(object.metadata.namespace.as_deref(), &target.namespace)
 }
 
 fn validate_raw_list_items(value: &Value, target: &PreviewTarget) -> Result<()> {

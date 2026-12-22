@@ -54,6 +54,11 @@ struct Requests {
     creates: BTreeSet<CreationTarget>,
 }
 
+/// Access outside any namespace is reported as cluster access.
+fn scope(namespace: &str) -> Option<&str> {
+    (!namespace.is_empty()).then_some(namespace)
+}
+
 impl Requests {
     fn add(
         &mut self,
@@ -73,10 +78,11 @@ impl Requests {
     }
 
     fn stage(&mut self, namespace: &str, group: &str, resource: &str, name: &str) {
-        self.add(Some(namespace), group, resource, "get", Some(name));
+        let scope = scope(namespace);
+        self.add(scope, group, resource, "get", Some(name));
         // Top-level POST authorization cannot restrict names. Admission must
         // constrain the exact objects whose intended names are reported below.
-        self.add(Some(namespace), group, resource, "create", None);
+        self.add(scope, group, resource, "create", None);
         self.creates.insert(CreationTarget {
             namespace: namespace.into(),
             api_group: group.into(),
@@ -92,7 +98,7 @@ impl Requests {
         );
         if capability.names.is_empty() {
             self.add(
-                Some(&capability.namespace),
+                scope(&capability.namespace),
                 &capability.api_group,
                 &resource,
                 &capability.verb,
@@ -101,7 +107,7 @@ impl Requests {
         } else {
             for name in &capability.names {
                 self.add(
-                    Some(&capability.namespace),
+                    scope(&capability.namespace),
                     &capability.api_group,
                     &resource,
                     &capability.verb,
@@ -144,7 +150,7 @@ pub fn deployment_permissions(plan: &TransitionPlan) -> Result<DeploymentPermiss
         let id = &intent.approval.identity;
         for verb in ["get", "patch"] {
             requests.add(
-                Some(&id.namespace),
+                scope(&id.namespace),
                 &id.api_group,
                 &id.resource,
                 verb,
@@ -254,7 +260,12 @@ fn stage_generation(plan: &TransitionPlan, requests: &mut Requests) -> Vec<RoleD
             .push(capability.clone());
     }
     namespaces.into_iter().map(|(namespace, capabilities)| {
-        for resource in ["roles", "rolebindings"] {
+        let resources = if namespace.is_empty() {
+            ["clusterroles", "clusterrolebindings"]
+        } else {
+            ["roles", "rolebindings"]
+        };
+        for resource in resources {
             requests.stage(&namespace, "rbac.authorization.k8s.io", resource, name);
         }
         RoleDelegation { namespace, role_name: name.clone(), granted_capabilities: capabilities,
@@ -288,11 +299,16 @@ fn previous_generation(plan: &TransitionPlan, requests: &mut Requests) {
     // kube-core 4.2's WebSocket exec request uses HTTP GET, not POST.
     requests.add(Some(control), "", "pods/exec", "get", None);
     for namespace in &previous.retirement_role_binding_namespaces {
+        let resource = if namespace.is_empty() {
+            "clusterrolebindings"
+        } else {
+            "rolebindings"
+        };
         for verb in ["get", "delete"] {
             requests.add(
-                Some(namespace),
+                scope(namespace),
                 "rbac.authorization.k8s.io",
-                "rolebindings",
+                resource,
                 verb,
                 Some(name),
             );
@@ -300,7 +316,7 @@ fn previous_generation(plan: &TransitionPlan, requests: &mut Requests) {
     }
     for resource in &previous.inventory.resources {
         requests.add(
-            Some(&resource.identity.namespace),
+            scope(&resource.identity.namespace),
             &resource.identity.api_group,
             &resource.identity.resource,
             "get",

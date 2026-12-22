@@ -364,12 +364,12 @@ fn project_retirement(stored: &StoredTransition) -> Result<Vec<coordination::Aud
             [
                 "rbac.authorization.k8s.io",
                 "v1",
-                "RoleBinding",
+                kind @ ("ClusterRoleBinding" | "RoleBinding"),
                 namespace,
                 name,
             ] => deploy::ResourceIdentity {
                 api_group: "rbac.authorization.k8s.io".into(),
-                resource: "rolebindings".into(),
+                resource: format!("{}s", kind.to_ascii_lowercase()),
                 namespace: (*namespace).into(),
                 name: (*name).into(),
             },

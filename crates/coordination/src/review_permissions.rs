@@ -7,20 +7,16 @@ use crate::Result;
 use compiler_core::is_supported_min_version;
 use std::collections::BTreeSet;
 
+/// Resources and verbs are open vocabularies: a controller holds the rules of
+/// the roles it manages, and those may name any API, or all of them.
+fn term(value: &str, valid: impl Fn(&str) -> bool) -> bool {
+    value == "*" || valid(value)
+}
 fn verb(value: &str) -> bool {
-    matches!(
-        value,
-        "get"
-            | "list"
-            | "watch"
-            | "create"
-            | "update"
-            | "patch"
-            | "delete"
-            | "deletecollection"
-            | "bind"
-            | "escalate"
-    )
+    term(value, namespace)
+}
+fn scope(value: &str) -> bool {
+    value.is_empty() || namespace(value)
 }
 fn group(value: &str) -> bool {
     value.is_empty() || name(value)
@@ -31,25 +27,19 @@ fn resource(value: &str) -> bool {
         && parts.next().is_none_or(namespace)
         && parts.next().is_none()
 }
-#[derive(Clone, Copy)]
-enum CapabilityUse {
-    Requested,
-    Ceiling,
-}
-
-fn capabilities(values: &[ReviewCapability], usage: CapabilityUse) -> Result<()> {
+fn capabilities(values: &[ReviewCapability]) -> Result<()> {
     require(
         sorted(values)
             && values.iter().all(|c| {
-                namespace(&c.namespace)
-                    && group(&c.api_group)
-                    && namespace(&c.resource)
-                    && c.subresource.as_deref().is_none_or(namespace)
-                    && (matches!(usage, CapabilityUse::Ceiling)
-                        || c.names.is_empty() == (c.verb == "create"))
+                scope(&c.namespace)
+                    && term(&c.api_group, group)
+                    && term(&c.resource, namespace)
+                    && c.subresource
+                        .as_deref()
+                        .is_none_or(|sub| term(sub, namespace))
                     && verb(&c.verb)
                     && sorted(&c.names)
-                    && c.names.iter().all(|n| name(n))
+                    && c.names.iter().all(|n| text(n, 253))
             }),
         "review capability shape or order",
     )
@@ -73,8 +63,7 @@ fn covers(requested: &ReviewCapability, allowed: &ReviewCapability) -> bool {
 fn gap(value: &str) -> bool {
     matches!(
         value,
-        "rbac-create-not-name-restricted"
-            | "rbac-patch-not-field-restricted"
+        "rbac-patch-not-field-restricted"
             | "rbac-update-not-field-restricted"
             | "sensitive-revision-change-observable"
     )
@@ -94,17 +83,34 @@ fn risk(value: &str) -> bool {
     ) {
         return true;
     }
-    value.strip_prefix("force-apply:").is_some_and(|identity| {
-        let mut parts = identity.split('/');
-        parts.next().is_some_and(|kind| {
-            kind != "Secret"
-                && kind.len() <= 63
-                && kind.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
-                && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        }) && parts.next().is_some_and(namespace)
-            && parts.next().is_some_and(name)
-            && parts.next().is_none()
+    value.split_once(':').is_some_and(|(risk, object)| {
+        matches!(
+            risk,
+            "admission-control"
+                | "api-extension"
+                | "force-apply"
+                | "host-access"
+                | "managed-secret"
+                | "namespace-administration"
+                | "network-exposure"
+                | "privileged-workload"
+                | "role-administration"
+                | "role-escalation"
+        ) && risk_object(object)
     })
+}
+/// `Kind/namespace/name`, or `Kind/name` for a cluster-wide object.
+fn risk_object(value: &str) -> bool {
+    let parts: Vec<_> = value.split('/').collect();
+    let (kind, object) = match parts.as_slice() {
+        [kind, object] => (*kind, *object),
+        [kind, workload, object] if namespace(workload) => (*kind, *object),
+        _ => return false,
+    };
+    kind.len() <= 63
+        && kind.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+        && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        && text(object, 253)
 }
 fn ceiling(value: &ReviewCeiling, metadata: &ReviewMetadata) -> Result<()> {
     let scope = &metadata.scope;
@@ -116,7 +122,7 @@ fn ceiling(value: &ReviewCeiling, metadata: &ReviewMetadata) -> Result<()> {
             && value.workload_namespace == scope.claim_scope.workload_namespace,
         "review ceiling scope",
     )?;
-    capabilities(&value.capabilities, CapabilityUse::Ceiling)?;
+    capabilities(&value.capabilities)?;
     require(
         sorted(&value.accepted_enforcement_gaps)
             && value.accepted_enforcement_gaps.iter().all(|v| gap(v))
@@ -127,16 +133,18 @@ fn ceiling(value: &ReviewCeiling, metadata: &ReviewMetadata) -> Result<()> {
 }
 
 pub(super) fn validate(value: &ReviewMetadata) -> Result<()> {
-    capabilities(&value.runtime_permissions, CapabilityUse::Requested)?;
-    capabilities(&value.cleanup_permissions, CapabilityUse::Requested)?;
+    capabilities(&value.runtime_permissions)?;
+    capabilities(&value.cleanup_permissions)?;
     let scope = &value.scope.claim_scope;
     require(
         value.runtime_permissions.iter().all(|c| {
-            c.namespace == scope.workload_namespace || c.namespace == scope.control_namespace
+            c.namespace.is_empty()
+                || c.namespace == scope.workload_namespace
+                || c.namespace == scope.control_namespace
         }) && value
             .cleanup_permissions
             .iter()
-            .all(|c| c.namespace == scope.workload_namespace),
+            .all(|c| c.namespace.is_empty() || c.namespace == scope.workload_namespace),
         "review requested permission scope",
     )?;
     let e = &value.enforcement;
@@ -179,16 +187,16 @@ fn deployment(value: &ReviewMetadata) -> Result<()> {
                 && resource(&access.resource)
                 && verb(&access.verb)
                 && sorted(&access.resource_names)
-                && access.resource_names.iter().all(|n| name(n)),
+                && access.resource_names.iter().all(|n| text(n, 253)),
             "review deployment access",
         )?;
     }
     for target in &d.creation_targets {
         require(
-            namespace(&target.namespace)
+            scope(&target.namespace)
                 && group(&target.api_group)
                 && namespace(&target.resource)
-                && name(&target.name),
+                && compiler_core::valid_object_name(&target.api_group, &target.name),
             "review creation target",
         )?;
     }
@@ -196,12 +204,12 @@ fn deployment(value: &ReviewMetadata) -> Result<()> {
     for delegation in &d.role_delegation {
         let key = (&delegation.namespace, &delegation.role_name);
         require(
-            namespace(&delegation.namespace)
+            scope(&delegation.namespace)
                 && name(&delegation.role_name)
                 && previous.is_none_or(|old| old < key),
             "review role delegation identity or order",
         )?;
-        capabilities(&delegation.granted_capabilities, CapabilityUse::Requested)?;
+        capabilities(&delegation.granted_capabilities)?;
         require(
             delegation
                 .granted_capabilities
@@ -221,7 +229,7 @@ fn capability_apis(capabilities: &[ReviewCapability]) -> Vec<ReviewApiRequiremen
             resource: c.resource.clone(),
             subresource: c.subresource.clone(),
             verb: c.verb.clone(),
-            namespaced: true,
+            namespaced: !c.namespace.is_empty(),
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -254,11 +262,14 @@ fn deployment_apis(value: &ReviewMetadata) -> Vec<ReviewApiRequirement> {
 fn compatibility(value: &ReviewMetadata) -> Result<()> {
     let c = &value.compatibility;
     let b = &c.runtime_budgets;
+    // Rules held only for managed roles are permissions but need no served API.
+    let held = capability_apis(&value.runtime_permissions);
     require(
         c.runtime_replicas == 1
             && c.kubernetes_version.qualified_on == ReviewQualifiedServer::V1343
             && is_supported_min_version(&c.kubernetes_version.min_version)
-            && c.required_runtime_apis == capability_apis(&value.runtime_permissions)
+            && sorted(&c.required_runtime_apis)
+            && c.required_runtime_apis.iter().all(|api| held.contains(api))
             && c.required_cleanup_apis == capability_apis(&value.cleanup_permissions)
             && c.required_deployment_apis == deployment_apis(value),
         "review compatibility requirements",
@@ -267,7 +278,7 @@ fn compatibility(value: &ReviewMetadata) -> Result<()> {
         (1..=256).contains(&b.max_resources)
             && (1..=256).contains(&b.max_inputs)
             && (1..=256).contains(&b.max_reactions)
-            && (1024..=262_144).contains(&b.max_object_bytes)
+            && (1024..=compiler_core::MAX_OBJECT_BYTES).contains(&b.max_object_bytes)
             && (1..=1024).contains(&b.max_queue_depth)
             && (1..=32).contains(&b.max_concurrent_requests)
             && value.resources.len() <= b.max_resources

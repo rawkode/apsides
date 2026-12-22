@@ -1,3 +1,4 @@
+use crate::planner::valid_namespace;
 use crate::{
     DeploymentRequest, Error, GenerationPlan, ResourceIdentity, Result, valid_digest, valid_id,
 };
@@ -192,18 +193,9 @@ fn bounded_identity(identity: &ResourceIdentity) -> bool {
         && identity.api_group.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'.'
         })
-        && [&identity.resource, &identity.namespace, &identity.name]
-            .iter()
-            .all(|value| {
-                !value.is_empty()
-                    && value.len() <= 253
-                    && value.bytes().all(|byte| {
-                        byte.is_ascii_lowercase()
-                            || byte.is_ascii_digit()
-                            || byte == b'-'
-                            || byte == b'.'
-                    })
-            })
+        && (identity.namespace.is_empty() || valid_namespace(&identity.namespace))
+        && valid_namespace(&identity.resource)
+        && compiler_core::valid_object_name(&identity.api_group, &identity.name)
 }
 
 /// Validate the immutable target/field contract; this does not authenticate the

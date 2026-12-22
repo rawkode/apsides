@@ -339,7 +339,7 @@ impl PlatformClient {
                 _ => return Err(invalid("recorded identity key invalid")),
             };
             let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind));
-            let api: Api<DynamicObject> = Api::namespaced_with(self.client.clone(), namespace, &ar);
+            let api: Api<DynamicObject> = crate::scoped_api(&self.client, namespace, &ar);
             if let Some(object) = api.get_opt(name).await? {
                 if object.metadata.uid.as_ref() != Some(uid) {
                     return Err(invalid("obsolete credential identity was replaced"));

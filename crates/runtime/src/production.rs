@@ -1162,13 +1162,15 @@ impl ProductionController {
         } else {
             BTreeSet::new()
         };
-        for resource in self
+        let mut remaining: Vec<_> = self
             .plan
             .ir
             .resources
             .iter()
             .filter(|resource| resource.kind != "ConfigMap")
-        {
+            .collect();
+        remaining.sort_by_key(|resource| apply_order(resource));
+        for resource in remaining {
             let mut desired = resource.desired.clone();
             let mut reactions = self
                 .plan
@@ -1461,6 +1463,25 @@ async fn apply_preflight_result(
     Ok((object, false))
 }
 
+/// Write what other objects depend on first, and what intercepts their writes
+/// last. An object whose type or namespace is not ready yet is reported and
+/// retried in the next cycle, so this only avoids needless failures.
+fn apply_order(resource: &Resource) -> u8 {
+    match resource.kind.as_str() {
+        "Namespace" => 0,
+        "CustomResourceDefinition" => 1,
+        "ServiceAccount" => 2,
+        "ClusterRole" | "Role" => 3,
+        "ClusterRoleBinding" | "RoleBinding" => 4,
+        "APIService"
+        | "MutatingWebhookConfiguration"
+        | "ValidatingAdmissionPolicy"
+        | "ValidatingAdmissionPolicyBinding"
+        | "ValidatingWebhookConfiguration" => 6,
+        _ => 5,
+    }
+}
+
 async fn apply_absent_claimed(
     controller: &ProductionController,
     api: &kube::Api<DynamicObject>,
@@ -1545,7 +1566,7 @@ async fn apply_existing_claimed(
     field_manager: &str,
 ) -> Result<DynamicObject, RuntimeError> {
     if existing.metadata.name.as_deref() != Some(resource.name.as_str())
-        || existing.metadata.namespace.as_deref() != Some(resource.namespace.as_str())
+        || !platform::in_scope(existing.metadata.namespace.as_deref(), &resource.namespace)
         || existing.metadata.uid.as_deref() != Some(expected_uid)
     {
         return Err(RuntimeError::Kubernetes(format!(

@@ -87,6 +87,7 @@ pub(crate) fn checkpoint(
                 "v1/ServiceAccount/{control}/{}",
                 allocation.service_account_name
             ) || key.starts_with("rbac.authorization.k8s.io/v1/RoleBinding/")
+                || key.starts_with("rbac.authorization.k8s.io/v1/ClusterRoleBinding/")
         })
         .map(|key| (key, uid.clone()))
         .collect();

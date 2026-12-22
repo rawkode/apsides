@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The largest object a program can declare. The API server itself stops a little
+/// above this, and generated CRDs reach several hundred kilobytes.
+pub const MAX_OBJECT_BYTES: usize = 1024 * 1024;
 pub const IR_SCHEMA: &str = "apsides.dev/ir/v2";
 pub const REVISION_ANNOTATION: &str = "apsides.dev/revision";
 /// Revision of the observed inputs and handler code behind an output.
@@ -80,6 +83,19 @@ pub struct Lifecycle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ApiResourceScope {
     Namespaced,
+    Cluster,
+}
+
+impl ApiResourceScope {
+    /// The scope of an identity; an empty namespace means the whole cluster.
+    #[must_use]
+    pub const fn of_namespace(namespace: &str) -> Self {
+        if namespace.is_empty() {
+            Self::Cluster
+        } else {
+            Self::Namespaced
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +117,8 @@ pub struct Resource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_resource: Option<ApiResourceMapping>,
     pub name: String,
+    /// Empty exactly when the type is cluster-scoped.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub namespace: String,
     pub desired: Value,
     pub lifecycle: Lifecycle,
@@ -110,6 +128,14 @@ pub struct Resource {
     /// the reserved [`HANDLER_OUTPUT_LABEL`]; every other resource must not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handler_output: bool,
+}
+
+impl Resource {
+    /// Whether this object has exactly the given type.
+    #[must_use]
+    pub fn is(&self, api_version: &str, kind: &str) -> bool {
+        self.api_version == api_version && self.kind == kind
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,12 +261,14 @@ pub struct Ir {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Capability {
+    /// Empty for authority granted across the cluster: a cluster-scoped object,
+    /// or a rule of a `ClusterRole` the controller manages.
     pub namespace: String,
     pub api_group: String,
     pub resource: String,
     pub subresource: Option<String>,
     pub verb: String,
-    /// Empty only for the intentionally broader create permission.
+    /// Empty only for a rule without `resourceNames` in a managed role.
     pub names: Vec<String>,
 }
 
@@ -287,6 +315,25 @@ pub struct CompiledPlan {
     pub enforcement_gaps: Vec<String>,
     pub indirect_risks: Vec<String>,
     pub test_plan: Vec<TestCase>,
+}
+
+/// The purpose of authority that is held only so that Kubernetes lets the
+/// controller write a role containing it. No request ever uses it directly.
+pub const HELD_FOR_ROLES: &str = "held-for-managed-roles";
+
+impl CompiledPlan {
+    /// The authority the controller's own requests need, leaving out what it
+    /// holds only for the roles it manages.
+    #[must_use]
+    pub fn exercised_capabilities(&self) -> Vec<Capability> {
+        let used: std::collections::BTreeSet<_> = self
+            .request_plan
+            .iter()
+            .filter(|request| request.purpose != HELD_FOR_ROLES)
+            .map(|request| request.capability.clone())
+            .collect();
+        used.into_iter().collect()
+    }
 }
 
 /// Independently supplied platform policy; never taken from the source IR.

@@ -717,8 +717,8 @@ impl KubeRuntimeClient {
             &GroupVersionKind::gvk(&api.api_group, &api.version, &api.kind),
             &api.plural,
         );
-        Ok(Api::namespaced_with(
-            self.client.clone(),
+        Ok(platform::scoped_api(
+            &self.client,
             &resource.namespace,
             &resource_type,
         ))
@@ -1070,7 +1070,7 @@ fn validate_existing_owner(
     manager: &str,
 ) -> Result<(String, String), RuntimeError> {
     if existing.metadata.name.as_deref() != Some(resource.name.as_str())
-        || existing.metadata.namespace.as_deref() != Some(resource.namespace.as_str())
+        || !platform::in_scope(existing.metadata.namespace.as_deref(), &resource.namespace)
     {
         return Err(RuntimeError::Kubernetes(format!(
             "exact-name ownership preflight returned the wrong identity for {}/{}",
