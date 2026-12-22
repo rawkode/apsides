@@ -39,6 +39,7 @@ fn main() -> ExitCode {
 
 fn dispatch(command: Command) -> Result<()> {
     match command {
+        Command::Fleet { command } => commands::fleet::command(&command),
         Command::Init(arguments) => commands::init::command(&arguments),
         Command::Lock(arguments) => commands::lock::command(&arguments),
         Command::Crds {

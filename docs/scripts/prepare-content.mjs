@@ -1,5 +1,5 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, posix } from "node:path";
 
 const outputRoot = ".generated-content/docs";
 
@@ -11,6 +11,7 @@ const pages = [
   ["concepts/inventory-prune-upgrades.md", "concepts/inventory-prune-upgrades.md"],
   ["guides/typescript-authoring.md", "guides/typescript-authoring.md"],
   ["guides/build-and-deploy.md", "guides/build-and-deploy.md"],
+  ["guides/environment-delivery.md", "guides/environment-delivery.md"],
   ["guides/custom-resources.md", "guides/custom-resources.md"],
   ["guides/surface-diff.md", "guides/surface-diff.md"],
   ["guides/event-handlers.md", "guides/event-handlers.md"],
@@ -18,6 +19,7 @@ const pages = [
 ];
 
 const references = [
+  ["ROADMAP.md", "roadmap.md", "Environment-first GitOps roadmap"],
   ["reference/ACCEPTANCE.md", "reference/acceptance.md", "Acceptance suite"],
   ["reference/ARTIFACT-RESOLUTION.md", "reference/artifact-resolution.md", "Optional OCI release retrieval"],
   ["reference/AUDIT.md", "reference/audit.md", "Transition audit history"],
@@ -35,35 +37,37 @@ const references = [
   ["reference/TOOLCHAIN.md", "reference/toolchain.md", "Toolchain choices"],
 ];
 
+// Canonical Markdown must also be navigable directly in a checkout. Map
+// links between source files to site routes, and check repository links
+// before generating the GitHub URLs skipped by the HTML link checker.
+const routes = new Map([...pages, ...references].map(([source, target]) => [
+  source,
+  "/" + target.replace(/(^|\/)index\.md$/, "$1").replace(/\.md$/, "/"),
+]));
+
+const rewriteLinks = async (source, text) => {
+  const files = new Set();
+  const result = text.replace(/\]\((?!\/)([^\s:?#()]+)(#[^\s()]*)?\)/g, (link, href, fragment = "") => {
+    const path = posix.join(posix.dirname(source), href);
+    if (routes.has(path)) return "](" + routes.get(path) + fragment + ")";
+    if (!path.startsWith("../") || path.startsWith("../../")) return link;
+    files.add(path);
+    return "](https://github.com/rawkode/apsides/blob/main/" + path.slice(3) + fragment + ")";
+  });
+  for (const path of files) {
+    if (!(await stat(path)).isFile()) throw new Error(source + " must link to a repository file: " + path);
+  }
+  return result;
+};
+
 const withFrontmatter = (source, title) => {
-  const withoutHeading = source
-    .replace(/^# .+\n+/, "")
-    .replace(
-      /\]\(SPEC\.md(#[^)]+)?\)/g,
-      (_, fragment = "") => `](../spec/${fragment})`,
-    )
-    .replace(
-      /\]\(CLI-DISTRIBUTION\.md(#[^)]+)?\)/g,
-      (_, fragment = "") => `](../cli-distribution/${fragment})`,
-    )
-    .replace(
-      /\]\(STATUS\.md(#[^)]+)?\)/g,
-      (_, fragment = "") => `](../status/${fragment})`,
-    )
-    .replace(
-      /\]\(OCI-PACKAGING\.md(#[^)]+)?\)/g,
-      (_, fragment = "") => `](../oci-packaging/${fragment})`,
-    )
-    .replace(
-      /\]\(\.\.\/\.\.\/examples\/cnpg\/cleanup\/README\.md\)/g,
-      "](https://github.com/rawkode/apsides/blob/main/examples/cnpg/cleanup/README.md)",
-    );
+  const withoutHeading = source.replace(/^# .+\n+/, "");
   const escapedTitle = JSON.stringify(title);
   return `---\ntitle: ${escapedTitle}\n---\n\n${withoutHeading}`;
 };
 
 const copy = async (sourcePath, targetPath, title) => {
-  const source = await readFile(sourcePath, "utf8");
+  const source = await rewriteLinks(sourcePath, await readFile(sourcePath, "utf8"));
   const target = join(outputRoot, targetPath);
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, title ? withFrontmatter(source, title) : source);

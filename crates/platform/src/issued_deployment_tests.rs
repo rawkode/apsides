@@ -19,6 +19,9 @@ use std::{
 };
 use tower::service_fn;
 
+#[path = "issued_deployment_guard_tests.rs"]
+mod guarded;
+
 fn config(url: &str) -> Result<Config> {
     let uri = url
         .parse()

@@ -52,6 +52,48 @@ Resources accept Kubernetes-shaped `metadata` and `spec` props. Write reusable
 components to encapsulate repeated workload configuration. Fragments group
 resources without creating a Kubernetes object.
 
+## Configuring a serving container
+
+The [shop example](../../examples/reactive/program.tsx) uses three explicit
+`configMapKeyRef` entries and the Pod UID. A literal, a Secret key, a ConfigMap
+key or the downward API field `metadata.uid` can supply each variable. Kubelet
+resolves these at startup. A reference grants no controller permission to read
+the object. Reserve the environment profile and binding for platform checks.
+Declare `rolloutOn` separately to replace Pods when the effective data changes.
+
+For a read-only root filesystem you can request one memory-backed `emptyDir`
+with a positive whole MiB limit such as `4Mi`. Mount it once at `/tmp` and
+include the scratch budget in the container memory limit. Shared mounts and
+additional volume sources fail compilation.
+
+For HTTP `readinessProbe` and `livenessProbe`, use a local path such as `/`
+or `/health/ready`. A segment accepts letters, numbers, hyphens and underscores.
+Use a port number or name such as `http` that resolves to one declared TCP
+port in that container. A name may contain up to 15 lowercase ASCII letters,
+digits and interior hyphens. Include at least one letter and avoid consecutive
+hyphens. Quoted numbers, host overrides, custom headers and other probe actions
+fail compilation.
+A failing readiness probe removes the Pod from ready endpoints. A failing
+liveness probe can restart the container. Keep external dependencies out of
+liveness checks.
+
+An optional `spec.revisionHistoryLimit` on a Deployment controls how many
+old ReplicaSets Kubernetes may keep after a rollout completes. Zero removes
+rollback history after cleanup. Omission leaves the server default in effect.
+Keep [release archives](../../crates/fleet/RETENTION.md) independently.
+
+`command` and `args` are reviewed string arrays. Treat values and flags as
+data. Do not interpolate user input into code. The shop fixture validates the
+public values before writing its response and keeps the server configuration
+constant. Never serve credentials or sensitive configuration this way.
+
+For generic cluster tests the compiler seeds matching observed ConfigMap and
+Secret keys. It leaves handler-owned data to the handler. The test driver
+reports `FixtureRequired` before creating a cluster for unavailable keys,
+custom commands, arguments or health probes that the generic fixture
+image cannot satisfy. Exercise application behavior with the original image
+in a dedicated acceptance scenario.
+
 ## Hooks declare inputs
 
 `useConfigMap` and `useSecret` declare named observations in the controller's

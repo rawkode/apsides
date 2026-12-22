@@ -30,12 +30,14 @@ CRATES = (
     "coordination",
     "deploy",
     "engine",
+    "fleet",
     "inventory",
     "packaging",
     "platform",
     "release",
     "runtime",
     "test-cluster",
+    "test-sigstore",
 )
 STATIC_SOURCES = (
     "Cargo.lock",
@@ -49,6 +51,7 @@ STATIC_SOURCES = (
     "packages/compiler/deno.json",
     "packages/compiler/src/compiler.ts",
     "packages/compiler/src/crds.ts",
+    "packages/compiler/src/deno-child.ts",
     "packages/compiler/src/fixtures.ts",
     "packages/compiler/src/source-lock.ts",
     "packages/kubernetes/deno.json",
@@ -240,8 +243,39 @@ def _install_javascript(share: Path) -> None:
     _run(["deno", "install", "--frozen"], cwd=share, env=environment)
 
 
+def _freeze_javascript(share: Path) -> None:
+    """Keep the installed dependency tree immutable when the CLI is moved.
+
+    In auto mode Deno rewrites its setup cache on the first run in a new
+    prefix. That invalidates the embedded asset digest between compilation
+    and native build. Only the staged copy uses manual resolution.
+    """
+    config = share / "deno.json"
+    document = json.loads(config.read_bytes())
+    document["nodeModulesDir"] = "manual"
+    config.write_bytes((json.dumps(document, indent=2) + "\n").encode())
+    store = share / "node_modules/.deno"
+    if store.parent.is_symlink() or store.is_symlink() or not store.is_dir():
+        raise PackagingError("installed dependency store is missing or linked")
+    for name in (".setup-cache.bin", ".deno.lock"):
+        (store / name).unlink(missing_ok=True)
+
+
+def rust_environment(source: Path, environment: dict[str, str]) -> dict[str, str]:
+    """Remap staged sources without putting the checkout in Cargo's crate hashes."""
+    # Cargo includes the absolute RUSTC_WORKSPACE_WRAPPER path in its unit
+    # identity, even when the wrapper itself remaps source locations. The
+    # general wrapper keeps its own location out of the compiled artifact.
+    return {
+        **environment,
+        "RUSTC_WORKSPACE_WRAPPER": "",
+        "RUSTC_WRAPPER": str(ROOT / "scripts/release/rustc.sh"),
+        "APS_REMAP_ROOT": str(source.resolve(strict=True)),
+    }
+
+
 def _build_cli(share: Path, target_dir: Path, profile: str, digest: str) -> Path:
-    environment = os.environ.copy()
+    environment = rust_environment(share, os.environ.copy())
     environment["APS_ASSET_MANIFEST_SHA256"] = digest
     print("aps: building the distribution CLI", flush=True)
     _run(
@@ -289,6 +323,7 @@ def package(output: Path, target_dir: Path, profile: str) -> None:
         share.mkdir(parents=True)
         _copy_sources(share)
         _install_javascript(share)
+        _freeze_javascript(share)
         entries = asset_entries(share)
         raw_manifest = manifest_bytes(entries)
         digest = hashlib.sha256(raw_manifest).hexdigest()

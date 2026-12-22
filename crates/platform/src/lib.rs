@@ -14,6 +14,10 @@ mod envelope_writer;
 mod evidence_profile;
 mod executor_binding;
 pub use executor_binding::ExecutorBinding;
+#[cfg(feature = "deployer")]
+mod fleet_access;
+#[cfg(feature = "deployer")]
+pub use fleet_access::check_fleet_access;
 mod permissions;
 #[cfg(feature = "deployer")]
 mod preview_adapter;
@@ -51,7 +55,7 @@ pub use transition_inputs::{FrozenPredecessor, FrozenRegistrySnapshot, Transitio
 #[cfg(feature = "deployer")]
 mod transition_session;
 #[cfg(feature = "deployer")]
-pub use transition_session::{ResolvedTransition, TransitionSession};
+pub use transition_session::{RecoveryClaim, ResolvedTransition, TransitionSession};
 mod drain_evidence;
 pub(crate) use drain_evidence::{ProcessTerminationObservation, ProxyDrainObservation};
 #[cfg(all(test, feature = "deployer"))]

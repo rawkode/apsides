@@ -86,21 +86,30 @@ compile container sees, in five top-level directories:
 | Directory | Contents |
 | --- | --- |
 | `.cargo` | `config.toml`, which replaces crates.io with the vendored sources |
-| `controller` | the verified generated controller sources, with the artifact's exact `Cargo.lock` and a `Cargo.toml` whose single runtime path is relocated to `../workspace/crates/runtime` |
+| `controller` | the verified generated sources, the artifact's exact `Cargo.lock` and a fixed native `Cargo.toml` referring to `../workspace/crates/runtime` |
 | `workspace` | the workspace `Cargo.toml` and the `Cargo.toml` and `src/` of each trusted Apsides crate the controller depends on by path |
 | `vendor` | every locked crates.io crate, from `cargo vendor` |
 | `rusty-v8` | the pinned `rusty_v8` archive |
 
-Preparation first verifies the artifact with the existing artifact verifier.
-It requires the artifact's recorded `controller/Cargo.lock` and preserves its
-exact bytes, and it requires the generated `controller/Cargo.toml` to be
-exactly the supported runtime dependency contract. A locked offline `cargo
-metadata` of the artifact must name only path packages and crates.io: a path
-dependency outside the trusted crate set (`compiler-core`, `coordination`,
-`deploy`, `engine`, `inventory`, `platform`, `runtime`), a compiled target
-outside a crate's `src/` or a build script in a trusted crate fails
-preparation. No kubeconfig, credential store, JavaScript source evaluator,
-Cargo cache or unrelated workspace source is copied.
+Preparation checks the [portable workspace](CLI-DISTRIBUTION.md#moving-a-compiled-program)
+against installed sources and the recorded inventory before Cargo reads
+the package. It preserves the exact recorded `controller/Cargo.lock` and
+requires the generated `controller/Cargo.toml` to match the supported runtime
+dependency contract. Locked offline `cargo metadata` may name only crates.io
+and the controller with these local dependencies — `compiler-core`,
+`coordination`, `deploy`, `engine`, `fleet`, `inventory`, `platform` and
+`runtime`. A compiled target outside a crate's `src/` or a build script in
+a trusted crate fails preparation.
+
+The portable project keeps its dependencies in `controller/workspace/`.
+The container mounts `controller/` and `workspace/` separately at fixed
+paths under `/build`. Preparation checks the portable manifest first and
+writes the native manifest from a fixed template. It copies selected runtime
+sources from the installation or development checkout. After removing the
+`controller/` prefix, every selected path and digest must match the portable
+inventory in both directions. No kubeconfig, credential
+store, JavaScript source evaluator, Cargo cache or unrelated workspace
+source is copied.
 
 `cargo vendor --locked --offline --versioned-dirs` prepares the registry
 dependency closure from the existing local Cargo cache, and a second locked
@@ -122,8 +131,8 @@ SBOM generation and before writing `build-result.json`; any added, removed or
 changed file fails the build, naming the paths. These checks detect
 persistent accidental changes. They do not isolate the context from a
 malicious process running as the same user that changes files and restores
-them between checks. Runtime sources are the current checkout snapshot, so
-keep the trusted workspace stable during a build.
+them between checks. Keep both the artifact and the trusted installation
+or development checkout stable throughout the build.
 
 The context is kept after the build. Remove it with
 `chmod -R u+w dist/build.native-context && rm -rf dist/build.native-context`.
@@ -204,15 +213,20 @@ image is re-inspected afterwards and must be unchanged. The argv is fixed in
   `--unsetenv-all` removes what podman would otherwise add.
 - **User.** The process runs as the invoking user's effective uid and gid
   (`--userns=keep-id` under rootless podman), so the outputs belong to that
-  user. Under rootless Docker it runs as uid 0, which the daemon maps to the
-  invoking user.
+  user. With rootless Docker, the pinned builder first runs
+  `/usr/bin/stat -c %u:%g /build/target /opt/apsides-cargo`. The two directories
+  are mounted read-only for this step. It has no source mounts. If both appear
+  owned by container root, the build uses `0:0` in the rootless namespace.
+  If both appear owned by the invoking user, the build preserves those IDs.
+  An unknown or mixed mapping stops the build before Cargo starts. This change
+  uses native compile recipe v2 and leaves older cached artifacts untouched.
 - **Probe.** Before the compile, a container with the same configuration
   prints its environment and the mounted `.cargo/config.toml`. Any variable
   added, missing or changed, for example by an engine or `containers.conf`
   default, fails the build. A cargo config that differs from the staged one
   means the engine cannot see the context, which happens with a remote
   daemon, and also fails the build.
-- **Network.** `--network=none` and `--pull=never` apply to the probe and the
+- **Network.** `--network=none` and `--pull=never` apply to all probes and the
   compile. They do not by themselves establish whole-process egress isolation
   of the host, which needs separate evidence.
 

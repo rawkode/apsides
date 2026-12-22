@@ -8,7 +8,7 @@ use crate::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn require(condition: bool, message: impl Into<String>) -> Result<()> {
+pub(crate) fn require(condition: bool, message: impl Into<String>) -> Result<()> {
     if condition {
         Ok(())
     } else {
@@ -16,7 +16,7 @@ fn require(condition: bool, message: impl Into<String>) -> Result<()> {
     }
 }
 
-fn dns_label(value: &str, max: usize) -> bool {
+pub(crate) fn dns_label(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.len() <= max
         && value
@@ -135,6 +135,7 @@ pub fn validate(ir: &Ir) -> Result<CompiledPlan> {
     validate_output_wiring(ir, &inputs)?;
     validate_reactions(ir, &resources, &inputs)?;
     validate_handlers(ir, &inputs, &outputs)?;
+    crate::environment_binding(ir)?;
     derive_plan(ir, &inputs)
 }
 
@@ -272,6 +273,12 @@ fn validate_resources(ir: &Ir) -> Result<BTreeMap<String, &Resource>> {
             "resource identity is outside the fixed workload scope",
         )?;
         let api = resolve_resource_api(resource)?;
+        require(
+            !(api.api_group.is_empty()
+                && api.plural == "configmaps"
+                && resource.name == crate::PROFILE_NAME),
+            "apsides-environment is a platform-owned, read-only ConfigMap",
+        )?;
         require(
             identities.insert(identity(
                 &api.api_group,
@@ -853,6 +860,26 @@ fn validate_handlers(
             require(
                 claimed_outputs.insert(output_id.as_str()),
                 format!("output {output_id} already has a writer handler"),
+            )?;
+        }
+    }
+    // Wiring an output only declares an observation. A consumer also
+    // needs a unique writer, even when there are no other handlers.
+    let consumed = ir
+        .reactions
+        .iter()
+        .flat_map(|r| &r.inputs)
+        .chain(ir.handlers.iter().flat_map(|h| &h.inputs));
+    for id in consumed {
+        if let Some(input) = inputs.get(id)
+            && input.mode == InputMode::Output
+        {
+            require(
+                input
+                    .managed_resource_id
+                    .as_deref()
+                    .is_some_and(|output| claimed_outputs.contains(output)),
+                format!("consumed output {id} requires a writer handler"),
             )?;
         }
     }

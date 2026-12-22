@@ -1,10 +1,38 @@
-use crate::{CompiledPlan, Error, InputMode, Result, canonical_bytes, digest, validate};
+use crate::{CompiledPlan, Error, Handler, InputMode, Result, canonical_bytes, digest, validate};
 use base64::Engine;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{collections::BTreeMap, fmt::Write};
+
+/// Commitment written by the handler runtime on a successful output update.
+///
+/// The admission verifier derives the same value from independent named reads.
+/// This identifies inputs and code. It does not attest the output's contents.
+///
+/// # Errors
+/// Rejects incomplete, extra or unserializable snapshots.
+pub fn handler_input_revision(
+    handler: &Handler,
+    inputs: &BTreeMap<String, Value>,
+) -> Result<String> {
+    if inputs.len() != handler.inputs.len()
+        || !handler.inputs.iter().all(|id| inputs.contains_key(id))
+    {
+        return Err(Error::Invalid("incomplete handler snapshot".into()));
+    }
+    let mut outputs = handler.outputs.clone();
+    outputs.sort();
+    digest(&json!({
+        "handlerId": handler.id,
+        "bundleSha256": handler.bundle_sha256,
+        "export": handler.export,
+        "outputs": outputs,
+        "trigger": handler.trigger.input,
+        "inputs": inputs,
+    }))
+}
 
 /// Projections are runtime-only values. Do not serialize these into plans,
 /// inventory, logging fields, or failure diagnostics.

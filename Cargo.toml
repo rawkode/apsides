@@ -8,6 +8,7 @@ members = [
     "crates/coordination",
     "crates/deploy",
     "crates/engine",
+    "crates/fleet",
     "crates/inventory",
     "crates/packaging",
     "crates/platform",

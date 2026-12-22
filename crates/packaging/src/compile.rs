@@ -16,7 +16,7 @@ use crate::{
     redact::{TAIL_LINES, redact},
     rusty_v8::resolved,
 };
-use container::{Engine, Mount, RunSpec, User};
+use container::{Engine, Mount};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -28,9 +28,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+mod process;
+
 /// The compile recipe's version. Bump it whenever the argv, environment or
 /// mounts change, so cached targets from the old recipe are never reused.
-pub const RECIPE: &str = "apsides.dev/native-compile/v1";
+pub const RECIPE: &str = "apsides.dev/native-compile/v2";
 pub const HOSTNAME: &str = "apsides-build";
 pub const WORKDIR: &str = "/build";
 /// The cargo home inside the container: always a fresh, empty directory.
@@ -232,12 +234,6 @@ pub(crate) fn compile_in(
         )));
     }
     let security = security(engine, program)?;
-    let user = if engine == Engine::Docker && security.rootless {
-        User::Root
-    } else {
-        let (uid, gid) = host_ids()?;
-        User::HostIds { uid, gid }
-    };
     let target = match cache_root {
         None => Target::Fresh(temporary(
             inputs.scratch,
@@ -249,31 +245,17 @@ pub(crate) fn compile_in(
     let cargo_home = temporary(inputs.scratch, ".apsides-cargo-home-", "a cargo home")?;
     let environment = expected_environment(&inputs.builder.env, inputs.epoch)?;
     let mounts = mounts(inputs.context, target.path(), cargo_home.path())?;
-    let run = |name: &str, entrypoint: &str, args: &[&str]| -> Result<Vec<OsString>> {
-        check_mounts(engine, &mounts)?;
-        container::run_args(
-            engine,
-            &RunSpec {
-                name,
-                image: &inputs.builder.id,
-                platform: inputs.platform.as_str(),
-                hostname: HOSTNAME,
-                workdir: WORKDIR,
-                user,
-                rootless: security.rootless,
-                mounts: &mounts,
-                env: &environment,
-                entrypoint,
-                args,
-            },
-        )
-        .map_err(|container::RunError::MountPath(path)| unmountable(engine, &path))
+    let process = process::BuilderProcess {
+        inputs,
+        rootless: security.rootless,
+        environment: &environment,
     };
+    let user = process.user(&mounts)?;
 
     let probe_name = container_name();
     probe(
         inputs,
-        Run::new(program, run(&probe_name, PROBE_ENTRYPOINT, &PROBE_ARGS)?),
+        process.command(user, &mounts, &probe_name, PROBE_ENTRYPOINT, &PROBE_ARGS)?,
         &probe_name,
         &environment,
     )?;
@@ -282,7 +264,8 @@ pub(crate) fn compile_in(
         .verify_unchanged(Stage::Compile, "the compile preparation")?;
 
     let compile_name = container_name();
-    let compiled = Run::new(program, run(&compile_name, "cargo", &COMPILE_ARGS)?)
+    let compiled = process
+        .command(user, &mounts, &compile_name, "cargo", &COMPILE_ARGS)?
         .timeout(timeout)
         .on_timeout(container::remove_args(&compile_name))
         .stream();
@@ -857,10 +840,26 @@ mod tests {
         marker: &str,
         compile_extra: &str,
     ) -> std::io::Result<PathBuf> {
+        fake_engine(directory, name, marker, compile_extra, None)
+    }
+
+    fn fake_engine(
+        directory: &Path,
+        name: &str,
+        marker: &str,
+        compile_extra: &str,
+        docker_stat: Option<&str>,
+    ) -> std::io::Result<PathBuf> {
+        let info = if docker_stat.is_some() {
+            r#"["name=rootless"]"#
+        } else {
+            "true"
+        };
+        let owners = docker_stat.unwrap_or_default();
         let script = format!(
             r#"echo "$*" >> "$0.log"
 case "$1 $2" in
-  "info --format") echo true; exit 0;;
+  "info --format") echo '{info}'; exit 0;;
   "image inspect") echo '[{{"Id":"a3535ab4","Os":"linux","Architecture":"amd64","RepoDigests":["docker.io/library/{REFERENCE}"],"Config":{{"Env":["PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","RUSTUP_HOME=/usr/local/rustup","CARGO_HOME=/usr/local/cargo","RUST_VERSION=1.98.0"]}}}}]'; exit 0;;
   "rm --force") exit 0;;
 esac
@@ -877,6 +876,10 @@ for arg in "$@"; do
   esac
   prev=$arg
 done
+if [ "$entry" = /usr/bin/stat ]; then
+  printf '%s' '{owners}'
+  exit 0
+fi
 if [ "$entry" = /usr/bin/cat ]; then
   printf '%s' "$envs" | while IFS= read -r line; do printf '%s\0' "$line"; done
   printf 'HOSTNAME=apsides-build\0'
@@ -925,6 +928,80 @@ mkdir -p "$target/release"
                     .unwrap_or_else(|| Path::new("/")),
             }
         }
+    }
+
+    #[test]
+    fn rootless_docker_checks_only_read_only_output_mounts_and_reuses_the_owner() -> TestResult {
+        let (uid, gid) = host_ids()?;
+        for (index, owner) in ["0:0".to_owned(), format!("{uid}:{gid}")]
+            .iter()
+            .enumerate()
+        {
+            let setup = setup()?;
+            let program = fake_engine(
+                setup.fixture.directory.path(),
+                &format!("docker{index}"),
+                "one",
+                "",
+                Some(&format!("{owner}\n{owner}\n")),
+            )?;
+            let mut inputs = setup.inputs(&program, Cache::Disabled);
+            inputs.engine = Engine::Docker;
+            compile_in(&inputs, None, COMPILE_TIMEOUT)?;
+            let log = fs::read_to_string(program.with_extension("log"))?;
+            let runs: Vec<_> = log
+                .lines()
+                .filter(|line| line.starts_with("run "))
+                .collect();
+            let [stat, probe, compile] = runs.as_slice() else {
+                return Err("expected ownership, environment and compile runs".into());
+            };
+            assert!(stat.ends_with(
+                "--entrypoint /usr/bin/stat a3535ab4 -c %u:%g /build/target /opt/apsides-cargo"
+            ));
+            assert_eq!(stat.matches("--mount ").count(), 2);
+            assert!(stat.contains("target=/build/target,readonly"));
+            assert!(stat.contains("target=/opt/apsides-cargo,readonly"));
+            for invocation in &runs {
+                for flag in [
+                    "--network=none",
+                    "--pull=never",
+                    "--cap-drop=ALL",
+                    "no-new-privileges",
+                ] {
+                    assert!(invocation.contains(flag), "{flag}");
+                }
+            }
+            for invocation in [probe, compile] {
+                assert!(invocation.contains(&format!("--user {owner} ")));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unrecognized_bind_owners_stop_before_the_environment_probe_and_compile() -> TestResult {
+        let setup = setup()?;
+        let program = fake_engine(
+            setup.fixture.directory.path(),
+            "docker",
+            "one",
+            "",
+            Some("0:0\n123:456\n"),
+        )?;
+        let mut inputs = setup.inputs(&program, Cache::Disabled);
+        inputs.engine = Engine::Docker;
+        let error = compile_in(&inputs, None, COMPILE_TIMEOUT)
+            .err()
+            .ok_or("accepted mixed owners")?;
+        assert!(error.detail.contains("rootless Docker"));
+        let log = fs::read_to_string(program.with_extension("log"))?;
+        assert_eq!(
+            log.lines().filter(|line| line.starts_with("run ")).count(),
+            1
+        );
+        assert!(log.contains("--entrypoint /usr/bin/stat"));
+        Ok(())
     }
 
     #[test]

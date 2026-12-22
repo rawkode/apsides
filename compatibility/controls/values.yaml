@@ -1,0 +1,5 @@
+replicaCount: 1
+randomize: false
+image:
+  tag: v5
+delegated: false

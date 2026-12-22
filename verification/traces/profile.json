@@ -1,0 +1,24 @@
+{
+  "sharedFence": [
+    "activate 142", "write 143", "freeze 1", "!freeze 2",
+    "!enroll 144", "!activate 143", "!publish 1",
+    "finish 142", "!write 142", "!publish 1",
+    "finish 143", "!publish 2", "publish 1", "enroll 144",
+    "!approve 143", "!write 143", "project 142", "!activate 142",
+    "approve 142", "!write 142", "activate 142", "finish 142", "write 142",
+    "project 143", "approve 143", "activate 143", "finish 143", "write 143"
+  ],
+  "crashDuringPublication": [
+    "write 142", "freeze 2", "crash", "!publish 2", "recover",
+    "!publish 2", "finish 142", "refresh", "publish 2", "!activate 142"
+  ],
+  "projectionIdentity": [
+    "expire", "!write 142", "refresh", "refresh", "write 142", "finish 142",
+    "replace 142", "crash", "recover", "!activate 142", "!write 142", "write 143"
+  ],
+  "delayedCleanup": [
+    "freeze 1", "!retire 142 1", "publish 1", "retire 142 1", "enroll 142",
+    "!retire 142 1", "!activate 142", "project 142", "approve 142",
+    "activate 142", "finish 142", "write 142"
+  ]
+}

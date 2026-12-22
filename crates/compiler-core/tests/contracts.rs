@@ -233,6 +233,217 @@ fn deployment_secret_key_reference_is_validated_and_reported_as_risk() -> Result
 }
 
 #[test]
+fn public_workload_keys_and_pod_identity_are_narrow_kubelet_inputs() -> Result<()> {
+    let base = fixture();
+    let expected = parse_and_validate(&base.to_string())?;
+    let mut ir = base;
+    let container = &mut ir["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0];
+    container["env"] = json!([
+        {"name":"POD_UID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid","apiVersion":"v1"}}},
+        {"name":"FEATURE","valueFrom":{"configMapKeyRef":{"name":"catalogue.v1","key":"flags-1.2"}}}
+    ]);
+    let valid = parse_and_validate(&ir.to_string())?;
+    // The Pod consumes the ConfigMap. No additional read is granted to the controller.
+    assert_eq!(expected.capabilities, valid.capabilities);
+    assert_eq!(expected.indirect_risks, valid.indirect_risks);
+    assert_ne!(expected.ir_digest, valid.ir_digest);
+    for bad in [
+        json!({"fieldRef":{"fieldPath":"status.hostIP"}}),
+        json!({"fieldRef":{"fieldPath":"metadata.uid","apiVersion":"v2"}}),
+        json!({"fieldRef":{"fieldPath":"metadata.uid"},"configMapKeyRef":{"name":"a","key":"b"}}),
+        json!({"secretKeyRef":{"name":"s","key":"k"},"configMapKeyRef":{"name":"a","key":"b"}}),
+        json!({"configMapKeyRef":{"name":"apsides-environment","key":"data"}}),
+        json!({"configMapKeyRef":{"name":"apsides-environment-binding","key":"binding.json"}}),
+        json!({"configMapKeyRef":{"name":"catalogue","key":"x","optional":true}}),
+        json!({"configMapKeyRef":{"name":"invalid/name","key":"foo"}}),
+        json!({"configMapKeyRef":{"name":"valid","key":"..bad"}}),
+        json!({"configMapKeyRef":{"name":"valid","key":""}}),
+        json!({}),
+    ] {
+        let mut invalid = ir.clone();
+        invalid["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0]["env"][1]
+            ["valueFrom"] = bad.clone();
+        assert!(parse_and_validate(&invalid.to_string()).is_err(), "{bad}");
+    }
+    for bad in ["POD_UID", "A=B", "LINE\nBREAK", ""] {
+        ir["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0]["env"][1]["name"] =
+            json!(bad);
+        assert!(parse_and_validate(&ir.to_string()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn revision_history_preserves_zero_and_omission() -> TestResult {
+    let mut ir = fixture();
+    let initial = parse_and_validate(&ir.to_string())?;
+    assert!(
+        initial.ir.resources[0].desired["spec"]
+            .get("revisionHistoryLimit")
+            .is_none()
+    );
+    for limit in [0, 3, i32::MAX] {
+        ir["resources"][0]["desired"]["spec"]["revisionHistoryLimit"] = json!(limit);
+        let current = parse_and_validate(&ir.to_string())?;
+        assert_eq!(
+            current.ir.resources[0].desired["spec"]["revisionHistoryLimit"],
+            limit
+        );
+        assert_ne!(current.ir_digest, initial.ir_digest);
+    }
+    for limit in [
+        json!(-1),
+        json!(2_147_483_648_u64),
+        json!(0.5),
+        json!("3"),
+        Value::Null,
+    ] {
+        ir["resources"][0]["desired"]["spec"]["revisionHistoryLimit"] = limit;
+        assert!(parse_and_validate(&ir.to_string()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn http_probes_resolve_one_local_tcp_port_without_changing_its_type() -> TestResult {
+    let mut ir = fixture();
+    let container = &mut ir["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0];
+    container["ports"] = json!([{"name":"http","containerPort":80, "protocol":"TCP"}]);
+    container["readinessProbe"] = json!({"httpGet":{"path":"/","port":"http"}});
+    container["livenessProbe"] = json!({"httpGet":{"path":"/live","port":80}});
+    let current = parse_and_validate(&ir.to_string())?;
+    assert_eq!(
+        current.ir.resources[0].desired,
+        ir["resources"][0]["desired"]
+    );
+    for field in ["readinessProbe", "livenessProbe"] {
+        let check = |probe: Value, ports: Value| {
+            // Each refusal must be attributable to this probe alone.
+            let mut mutated = fixture();
+            let app = &mut mutated["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"]
+                [0];
+            app["ports"] = ports;
+            app[field] = probe;
+            let result = parse_and_validate(&mutated.to_string());
+            assert!(result.is_err(), "{field}: {mutated}");
+        };
+        let named = json!({"httpGet":{"path":"/","port":"http"}});
+        for name in [
+            "123",
+            "HTTP",
+            "-bad",
+            "bad-",
+            "bad--port",
+            "bad_port",
+            "abcdefghijklmnop",
+        ] {
+            check(
+                json!({"httpGet":{"path":"/","port":name}}),
+                json!([{"name":name,"containerPort":80}]),
+            );
+        }
+        for ports in [
+            json!([{"name":"other","containerPort":80}]),
+            json!([{"name":"http","containerPort":80,"protocol":"UDP"}]),
+            json!([{"name":"http","containerPort":80},{"name":"http","containerPort":8080}]),
+            json!([{"name":"http","containerPort":65536}]),
+        ] {
+            check(named.clone(), ports);
+        }
+        check(
+            json!({"httpGet":{"path":"/","port":80}}),
+            json!([{"containerPort":80},{"containerPort":80}]),
+        );
+        for probe in [
+            json!({"httpGet":{"path":"//external","port":"http"}}),
+            json!({"httpGet":{"path":"/","port":"http","host":"external"}}),
+            json!({"httpGet":{"path":"/","port":"http","httpHeaders":[]}}),
+            json!({"httpGet":{"path":"/","port":"http"},"periodSeconds":0}),
+            json!({"exec":{"command":["probe"]}}),
+        ] {
+            check(probe, json!([{"name":"http","containerPort":80}]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn scratch_space_and_readiness_are_private_workload_effects() -> Result<()> {
+    let mut ir = fixture();
+    let pod = &mut ir["resources"][0]["desired"]["spec"]["template"]["spec"];
+    pod["volumes"] = json!([{"name":"cache","emptyDir":{"medium":"Memory","sizeLimit":"4Mi"}}]);
+    let app = &mut pod["containers"][0];
+    app["command"] = json!(["/bin/serve"]);
+    app["args"] = json!(["--port=8080"]);
+    app["volumeMounts"] = json!([{"name":"cache","mountPath":"/tmp"}]);
+    app["ports"] = json!([{"containerPort":8080}]);
+    app["readinessProbe"] = json!({"httpGet":{"path":"/v1/ready","port":8080},"periodSeconds":3});
+    app["securityContext"] = json!({"readOnlyRootFilesystem":true});
+    parse_and_validate(&ir.to_string())?;
+
+    for (field, rejected) in [
+        (
+            "/volumes/0",
+            json!({"name":"cache","hostPath":{"path":"/tmp"}}),
+        ),
+        (
+            "/volumes/0",
+            json!({"name":"cache","secret":{"secretName":"private"}}),
+        ),
+        ("/volumes/0/emptyDir/medium", json!("")),
+        ("/volumes/0/emptyDir/sizeLimit", json!("0Mi")),
+        ("/volumes/0/emptyDir", json!({"medium":"Memory"})),
+        ("/volumes", json!([])),
+        ("/containers/0/volumeMounts/0/name", json!("different")),
+        ("/containers/0/volumeMounts/0/mountPath", json!("/etc")),
+        (
+            "/containers/0/volumeMounts/0",
+            json!({"name":"cache","mountPath":"/tmp","subPath":"foo"}),
+        ),
+        (
+            "/containers/0/ports",
+            json!([{"protocol":"UDP","containerPort":8080}]),
+        ),
+        ("/containers/0/readinessProbe/httpGet/port", json!(9000)),
+        (
+            "/containers/0/readinessProbe/httpGet/path",
+            json!("//example.com/"),
+        ),
+        (
+            "/containers/0/readinessProbe/httpGet",
+            json!({"path":"/","port":8080,"host":"other"}),
+        ),
+        (
+            "/containers/0/readinessProbe",
+            json!({"exec":{"command":["probe"]}}),
+        ),
+        ("/containers/0/readinessProbe/periodSeconds", json!(0)),
+        ("/containers/0/command", json!([""])),
+        ("/containers/0/args", json!(["bad\0word"])),
+        (
+            "/containers/0/securityContext/readOnlyRootFilesystem",
+            json!(false),
+        ),
+    ] {
+        let mut invalid = ir.clone();
+        let spec = &mut invalid["resources"][0]["desired"]["spec"]["template"]["spec"];
+        *spec
+            .pointer_mut(field)
+            .ok_or_else(|| Error::Invalid(field.into()))? = rejected;
+        assert!(parse_and_validate(&invalid.to_string()).is_err(), "{field}");
+    }
+    let pod = &mut ir["resources"][0]["desired"]["spec"]["template"]["spec"];
+    let mut sidecar = pod["containers"][0].clone();
+    sidecar["name"] = json!("sidecar");
+    pod["containers"]
+        .as_array_mut()
+        .ok_or_else(|| Error::Invalid("containers".into()))?
+        .push(sidecar);
+    assert!(parse_and_validate(&ir.to_string()).is_err());
+    Ok(())
+}
+
+#[test]
 fn custom_resource_mapping_drives_exact_capabilities_and_base_validation() -> Result<()> {
     let mut value = fixture();
     value["resources"] = json!([{

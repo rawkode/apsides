@@ -16,7 +16,7 @@ pub use compiler::{
     validate_compiler_closure,
 };
 pub use manifest::{
-    IntegrityVerifiedCandidate, ReleaseManifest, ReleaseMode, read_release,
+    IntegrityVerifiedCandidate, ReleaseManifest, ReleaseMode, payload_limit, read_release,
     validate_controller_binary,
 };
 pub use oci::{ControllerImage, controller_runtime_config, verify_controller_image};

@@ -1,10 +1,7 @@
 //! Last-type cleanup: the upgrade from `examples/cnpg/cleanup` to
 //! `examples/cnpg` deletes the one `Backup` only the predecessor declares.
 
-use crate::{
-    support::{committed_report, stored_phase},
-    upgrade::create_api_settings,
-};
+use crate::{support::committed_report, upgrade::create_api_settings};
 use acceptance::{
     Error, Result, aps,
     bootstrap::Platform,
@@ -19,9 +16,10 @@ use acceptance::{
     scenario::{self, Scenario, ending, note},
     wait,
 };
-use deploy::ClaimState;
+use deploy::{ClaimState, Phase, ProtectedClaim};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
+use test_cluster::process::{Ending, Running};
 
 /// The finalizer the scenario puts on the pinned `Backup`.
 const FINALIZER: &str = "acceptance.apsides.dev/cleanup-hold";
@@ -47,9 +45,9 @@ async fn cleanup_waits_for_a_finalizer_then_commits() -> Result {
             &scenario.inputs.cleanup_release,
             &scenario.inputs.successor_release,
         )?;
-        let (platform, original) = predecessor_committed(scenario, &pair).await?;
+        let (platform, original, control_uid) = predecessor_committed(scenario, &pair).await?;
         finalizer_held(scenario, &pair, &platform, &original).await?;
-        unrelated_preserved(scenario, &platform).await
+        unrelated_preserved(scenario, &platform, &control_uid).await
     })
     .await
 }
@@ -69,19 +67,19 @@ async fn cleanup_refuses_a_replacement_uid() -> Result {
             &scenario.inputs.cleanup_release,
             &scenario.inputs.successor_release,
         )?;
-        let (platform, original) = predecessor_committed(scenario, &pair).await?;
+        let (platform, original, control_uid) = predecessor_committed(scenario, &pair).await?;
         replacement_refused(scenario, &pair, &platform, &original).await?;
-        unrelated_preserved(scenario, &platform).await
+        unrelated_preserved(scenario, &platform, &control_uid).await
     })
     .await
 }
 
 /// Bootstrap under the cleanup policy, commit the predecessor, and create
-/// the unclaimed `Backup`; returns the claimed `Backup`.
+/// the unclaimed `Backup`; returns the claimed `Backup` and the control UID.
 async fn predecessor_committed(
     scenario: &mut Scenario<'_>,
     pair: &CleanupPair,
-) -> Result<(Platform, Value)> {
+) -> Result<(Platform, Value, String)> {
     let policies = BTreeMap::from([(DOMAIN.to_owned(), pair.policy.clone())]);
     let platform = scenario
         .prepare(&[&pair.predecessor, &pair.successor], &policies)
@@ -108,6 +106,11 @@ async fn predecessor_committed(
             "spec": {"cluster": {"name": "cleanup-unconfigured-database"}},
         }))
         .await?;
+    let control_uid = text(&unclaimed, "/metadata/uid").to_owned();
+    ensure(
+        !text(&original, "/metadata/uid").is_empty() && !control_uid.is_empty(),
+        "a cleanup fixture has no UID",
+    )?;
     scenario.recorder.check(
         "predecessor-committed-with-claimed-backup",
         &json!({
@@ -116,7 +119,52 @@ async fn predecessor_committed(
             "unclaimedUid": unclaimed["metadata"]["uid"],
         }),
     );
-    Ok((platform, original))
+    Ok((platform, original, control_uid))
+}
+
+async fn next_transition(platform: &Platform) -> Result<String> {
+    let registry = platform.registry().await?.value;
+    Ok(deploy::allocation_names(&registry.registry_uid, registry.next_sequence)?.transition_id)
+}
+
+/// An exit is terminal, even if it happens before the first poll. Only
+/// transient API errors should be retried by `wait::until`.
+async fn wait_for_pending_or_exit(
+    running: &mut Running,
+    uid: &str,
+    mut read: impl AsyncFnMut() -> Result<Option<Value>>,
+) -> Result {
+    wait::until(
+        "cleanup to report the held Backup pending",
+        Duration::from_secs(280),
+        async || {
+            if running.exited()?.is_some() {
+                return Ok(Some(()));
+            }
+            if !running.stderr().contains(PENDING) {
+                return Ok(None);
+            }
+            Ok(read()
+                .await?
+                .is_some_and(|object| deleting(&object) && text(&object, "/metadata/uid") == uid)
+                .then_some(()))
+        },
+    )
+    .await
+}
+
+/// Only remove the test's own finalizer on the same Backup. The replace
+/// request also carries this read's UID and resourceVersion.
+fn release_hold(backup: &mut Value, uid: &str) -> Result {
+    ensure(
+        !uid.is_empty()
+            && text(backup, "/metadata/uid") == uid
+            && deleting(backup)
+            && backup["metadata"]["finalizers"] == json!([FINALIZER]),
+        "the Backup UID, deletion state or finalizers changed",
+    )?;
+    backup["metadata"]["finalizers"] = json!([]);
+    Ok(())
 }
 
 async fn finalizer_held(
@@ -126,49 +174,47 @@ async fn finalizer_held(
     original: &Value,
 ) -> Result {
     let objects = scenario.objects.clone();
-    let uid = text(original, "/metadata/uid").to_owned();
+    let uid = text(original, "/metadata/uid");
     let mut held = original.clone();
+    ensure(
+        held["metadata"]["finalizers"].is_null() || held["metadata"]["finalizers"] == json!([]),
+        "the claimed Backup already has a finalizer",
+    )?;
     held["metadata"]["finalizers"] = json!([FINALIZER]);
     objects.replace(&held).await?;
-    let sequence = platform.registry().await?.value.next_sequence;
-    let transition =
-        deploy::allocation_names(&platform.registry().await?.value.registry_uid, sequence)?
-            .transition_id;
+    let transition = next_transition(platform).await?;
 
     note("deploying the successor until cleanup is pending");
     let mut running = scenario.spawn(platform, &pair.successor.root).await?;
-    let pending = wait::until(
-        "cleanup to report the held Backup pending",
-        Duration::from_secs(280),
-        async || {
-            if running.exited()?.is_some() {
-                return Err(Error::Check(
-                    "aps deploy ended before cleanup was pending".into(),
-                ));
-            }
-            let current = backup(&objects, CLEANUP_NAME).await?;
-            Ok((running.stderr().contains(PENDING)
-                && current.as_ref().is_some_and(|backup| {
-                    deleting(backup) && text(backup, "/metadata/uid") == uid
-                }))
-            .then_some(current))
-        },
-    )
-    .await?
-    .ok_or_else(|| Error::Check("the held Backup disappeared".into()))?;
+    let pending = wait_for_pending_or_exit(&mut running, uid, async || {
+        backup(&objects, CLEANUP_NAME).await
+    })
+    .await;
+    // Always reap and save both streams, including on timeout or early exit.
     let (stop, output) = running.kill().await?;
     scenario.document("deploy-successor-pending", &output);
+    let registry = platform.registry().await?.value;
+    let phase = registry
+        .transitions
+        .get(&transition)
+        .map(|stored| stored.record.phase);
     ensure(
-        stored_phase(&objects, &transition).await?.1.as_deref() == Some("Cleaning")
-            && pending["metadata"]["finalizers"] == json!([FINALIZER]),
-        "pending cleanup left another phase or dropped the finalizer",
+        stop == Ending::Killed,
+        format!(
+            "aps deploy exited during the finalizer hold ({stop:?}, phase {phase:?}). See aps-deploy-successor-pending.stderr.log"
+        ),
+    )?;
+    pending?;
+    ensure(
+        phase == Some(Phase::Cleaning) && releasing(&registry.claims, &transition, uid),
+        "pending cleanup did not pin the original UID in Cleaning",
     )?;
 
     note("removing the finalizer and resuming");
     let mut released = backup(&objects, CLEANUP_NAME)
         .await?
         .ok_or_else(|| Error::Check("the held Backup disappeared".into()))?;
-    released["metadata"]["finalizers"] = json!([]);
+    release_hold(&mut released, uid)?;
     objects.replace(&released).await?;
     let run = scenario
         .deploy(platform, &pair.successor.root, "deploy-successor-resumed")
@@ -210,7 +256,7 @@ async fn replacement_refused(
     original: &Value,
 ) -> Result {
     let objects = scenario.objects.clone();
-    let uid = text(original, "/metadata/uid").to_owned();
+    let uid = text(original, "/metadata/uid");
     let hold = Hold::deletion(
         &objects,
         CONTROL_NAMESPACE,
@@ -222,28 +268,29 @@ async fn replacement_refused(
         },
     );
     let installed = hold.activate().await?;
-    let sequence = platform.registry().await?.value.next_sequence;
-    let transition =
-        deploy::allocation_names(&platform.registry().await?.value.registry_uid, sequence)?
-            .transition_id;
+    let transition = next_transition(platform).await?;
 
     note("deploying the successor until its cleanup delete is denied");
     let run = scenario
         .deploy(platform, &pair.successor.root, "deploy-successor-held")
         .await?;
+    let registry = platform.registry().await?.value;
+    let phase = registry
+        .transitions
+        .get(&transition)
+        .map(|stored| stored.record.phase);
+    let denied = hold.denied(&run.stderr);
+    let pinned = releasing(&registry.claims, &transition, uid);
     ensure(
-        !run.success && hold.denied(&run.stderr),
-        "the successor's cleanup was not stopped by the deletion hold",
-    )?;
-    let registry = platform.registry().await?;
-    ensure(
-        stored_phase(&objects, &transition).await?.1.as_deref() == Some("Cleaning")
-            && releasing(&registry.value.claims, &uid),
-        "the held cleanup did not pin the original UID in Cleaning",
+        !run.success && denied && phase == Some(Phase::Cleaning) && pinned,
+        format!(
+            "unexpected deletion hold result for {transition} (success {}, hold denial {denied}, phase {phase:?}, original UID pinned {pinned}). See aps-deploy-successor-held.stderr.log",
+            run.success
+        ),
     )?;
 
     note("replacing the claimed Backup");
-    let replacement_uid = replace_backup(&objects, pair, &uid).await?;
+    let replacement_uid = replace_backup(&objects, pair, uid).await?;
     hold.release().await?;
 
     note("resuming the successor against the replacement");
@@ -268,8 +315,8 @@ async fn replacement_refused(
     )?;
     ensure(
         registry_metadata(&objects).await? == registry_before
-            && stored_phase(&objects, &transition).await?.1.as_deref() == Some("Cleaning")
-            && releasing(&registry.value.claims, &uid),
+            && registry.value.transition(&transition)?.record.phase == Phase::Cleaning
+            && releasing(&registry.value.claims, &transition, uid),
         "the refusal changed the registry or released the original claim",
     )?;
     scenario.recorder.check(
@@ -320,24 +367,34 @@ async fn replace_backup(objects: &Objects, pair: &CleanupPair, uid: &str) -> Res
     Ok(replacement_uid)
 }
 
-/// Whether the Backup's claim is Releasing for exactly `uid`.
-fn releasing(claims: &[deploy::ProtectedClaim], uid: &str) -> bool {
-    matches!(claims
-        .iter()
-        .filter(|claim| claim.identity.name == CLEANUP_NAME)
-        .collect::<Vec<_>>()
-        .as_slice(), [claim] if claim.state == ClaimState::Releasing && claim.uid.as_deref() == Some(uid))
+/// Whether exactly one claim pins the original Backup for this transition.
+fn releasing(claims: &[ProtectedClaim], transition: &str, uid: &str) -> bool {
+    let mut matching = claims.iter().filter(|claim| {
+        claim.identity.name == CLEANUP_NAME
+            && claim.identity.api_group == CLEANUP_GROUP
+            && claim.identity.resource == CLEANUP_RESOURCE
+            && claim.identity.namespace == WORKLOAD_NAMESPACE
+    });
+    matches!((matching.next(), matching.next()), (Some(claim), None)
+        if claim.domain_id == DOMAIN
+            && claim.transition_id == transition
+            && claim.state == ClaimState::Releasing && claim.uid.as_deref() == Some(uid))
 }
 
 /// The unclaimed `Backup` is untouched and the successor's workload Role
 /// grants nothing on `Backup`s.
-async fn unrelated_preserved(scenario: &mut Scenario<'_>, platform: &Platform) -> Result {
+async fn unrelated_preserved(
+    scenario: &mut Scenario<'_>,
+    platform: &Platform,
+    control_uid: &str,
+) -> Result {
     let objects = scenario.objects.clone();
     let unclaimed = backup(&objects, UNCLAIMED)
         .await?
         .ok_or_else(|| Error::Check("cleanup deleted the unclaimed Backup".into()))?;
     ensure(
         !deleting(&unclaimed)
+            && text(&unclaimed, "/metadata/uid") == control_uid
             && unclaimed["spec"]["cluster"]["name"] == "cleanup-unconfigured-database",
         "cleanup affected the unclaimed Backup",
     )?;
@@ -443,3 +500,5 @@ async fn backup(objects: &Objects, name: &str) -> Result<Option<Value>> {
         )
         .await
 }
+
+mod tests;

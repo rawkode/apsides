@@ -17,7 +17,7 @@
     "yaml": "npm:yaml@2.9.0"
   },
   "tasks": {
-    "typecheck": "deno check src/compiler.ts src/crds.ts src/fixtures.ts src/source-lock.ts src/compiler.test.ts src/compiler-tsx.test.ts src/compiler-cli.test.ts src/crds.test.ts",
-    "test": "deno run -A src/compiler.test.ts && deno run -A src/compiler-tsx.test.ts && deno run -A src/compiler-cli.test.ts && deno run -A src/crds.test.ts"
+    "typecheck": "deno check src/compiler.ts src/crds.ts src/fixtures.ts src/source-lock.ts src/compiler.test.ts src/compiler-tsx.test.ts src/compiler-cli.test.ts src/deno-child.test.ts src/crds.test.ts",
+    "test": "deno run -A src/compiler.test.ts && deno run -A src/compiler-tsx.test.ts && deno run -A src/compiler-cli.test.ts && deno run -A src/deno-child.test.ts && deno run -A src/crds.test.ts"
   }
 }

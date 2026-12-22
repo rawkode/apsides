@@ -37,10 +37,8 @@ pub fn build(arguments: &cli::Build) -> Result<()> {
     report::emit(&summary)
 }
 
-fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
-    artifact::emit(plan, output, stage)?;
-    artifact::prepare_lock(output)?;
-    artifact::record_source(output, stage)
+pub(super) fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
+    artifact::emit(plan, output, stage)
 }
 
 fn summary(plan: &CompiledPlan, output: &Path, stage: &str) -> serde_json::Value {
@@ -53,7 +51,7 @@ fn summary(plan: &CompiledPlan, output: &Path, stage: &str) -> serde_json::Value
 }
 
 /// Run the Oxc/Deno source compiler into a staging directory beside the output.
-fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
+pub(super) fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
     let stage = output.with_extension("source");
     for path in [output, stage.as_path()] {
         if fs::symlink_metadata(path).is_ok() {

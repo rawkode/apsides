@@ -10,6 +10,20 @@ changes. Everything it can read, reach and write is fixed at build time, is
 visible in `surface.json` and `aps diff`, and is bound to the deployment
 review.
 
+## Try the examples
+
+The [shop example](../../examples/reactive/README.md) compiles twelve handlers. Start with
+[feature flags](../../examples/reactive/handlers/config.ts) for an output that triggers a
+native rollout. Compare the [SLO decision](../../examples/reactive/handlers/slo.ts)
+and [promotion proposal](../../examples/reactive/handlers/promotion.ts) for outputs
+that an independent owner must verify. The [local exercise](../../examples/reactive/adapters/README.md)
+checks decisions in Deno and the production V8 engine and injects stale evidence,
+lost acknowledgements and failed traffic switches.
+
+Use a ConfigMap snapshot when the current value supersedes earlier observations.
+If every accepted occurrence matters, put a [durable inbox](../../crates/fleet/INBOX.md)
+in front of the handler. A watch can omit intermediate updates during recovery.
+
 ## When to use a handler
 
 Use a rollout reaction (`rolloutOn`) when a workload only needs to restart

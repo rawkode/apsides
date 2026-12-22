@@ -1,0 +1,73 @@
+# This installation uses apsides-system as the trusted publisher namespace.
+# Apply and verify policy enforcement before enrolling any application.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: apsides-reserved-profile
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE", "DELETE"]
+      resources: ["configmaps"]
+      scope: Namespaced
+    namespaceSelector:
+      matchExpressions:
+      - key: apsides.dev/profile-role
+        operator: In
+        values: [source, projection]
+  matchConditions:
+  - name: reserved-name-or-collection
+    expression: >-
+      request.name == 'apsides-environment' ||
+      (object != null && object.metadata.name == 'apsides-environment') ||
+      (oldObject != null && oldObject.metadata.name == 'apsides-environment') ||
+      (request.operation == 'DELETE' && request.name == '')
+  variables:
+  - name: enroller
+    expression: request.userInfo.username == 'system:serviceaccount:apsides-system:profile-enroller'
+  - name: projection
+    expression: namespaceObject.metadata.labels['apsides.dev/profile-role'] == 'projection'
+  validations:
+  - expression: >-
+      request.operation != 'UPDATE' ||
+      (has(object.metadata.labels) == has(oldObject.metadata.labels) &&
+       (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) &&
+       has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
+       (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations))
+    message: "Profile refresh may not modify labels or annotations"
+  - expression: >-
+      (variables.enroller && request.operation == 'CREATE') ||
+      (request.operation == 'UPDATE' && variables.projection &&
+        request.userInfo.username == 'system:serviceaccount:apsides-system:profile-publisher') ||
+      (request.operation == 'UPDATE' && !variables.projection &&
+        request.userInfo.username == 'system:serviceaccount:apsides-system:profile-telemetry' &&
+        object.data['profile.json'] == oldObject.data['profile.json']) ||
+      (request.operation == 'UPDATE' && !variables.projection &&
+        request.namespace == 'apsides-system' &&
+        request.userInfo.username == 'system:serviceaccount:apsides-system:profile-cutover' &&
+        'apsides.dev/epoch-enforced' in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels['apsides.dev/epoch-enforced'] == 'true')
+    message: "Apsides reserves this object for enrollment, telemetry or signed projection refresh"
+  - expression: >-
+      object != null &&
+      !has(object.binaryData) &&
+      !has(object.metadata.ownerReferences) &&
+      !has(object.metadata.finalizers) &&
+      (!has(object.immutable) || !object.immutable) &&
+      (variables.projection ?
+        ((request.operation == 'CREATE' && !has(object.data)) ||
+          (has(object.data) && size(object.data) == 1 && 'projection.json' in object.data)) :
+        (has(object.data) && size(object.data) == 2 &&
+          'profile.json' in object.data && 'observations.json' in object.data))
+    message: "Reserved objects need exact fields, no external owner and an explicit retirement procedure"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: apsides-reserved-profile
+spec:
+  policyName: apsides-reserved-profile
+  validationActions: [Deny]

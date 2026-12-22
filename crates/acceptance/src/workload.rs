@@ -264,7 +264,11 @@ impl Workload<'_> {
 
     async fn get_messages(&self, pod: &str, count: usize) -> std::result::Result<Value, Http> {
         let pods: Api<Pod> = Api::namespaced(self.objects.client().clone(), self.namespace);
-        let (status, body) = tokio::time::timeout(HTTP_TIMEOUT, request(&pods, pod))
+        let get = request(
+            &pods, pod, PORT,
+            b"GET /messages?select=id,message&order=id.asc HTTP/1.0\r\nHost: database-api\r\nAccept: application/json\r\n\r\n",
+        );
+        let (status, body) = tokio::time::timeout(HTTP_TIMEOUT, get)
             .await
             .map_err(|_| Http::Transport)??;
         if status != 200 {
@@ -469,20 +473,36 @@ impl Workload<'_> {
     }
 }
 
-/// `GET /messages` on the Pod's port 3000 through a port-forward. HTTP/1.0
+/// The reactive example serves only its public startup flags on port 8080. HTTP/1.0
 /// keeps the response unchunked.
-async fn request(pods: &Api<Pod>, pod: &str) -> std::result::Result<(u16, Vec<u8>), Http> {
+pub(crate) async fn flags(objects: &Objects, namespace: &str, pod: &str) -> Result<Vec<u8>> {
+    let pods: Api<Pod> = Api::namespaced(objects.client().clone(), namespace);
+    let get = request(
+        &pods,
+        pod,
+        8080,
+        b"GET /flags HTTP/1.0\r\nHost: shop-reactive\r\n\r\n",
+    );
+    match tokio::time::timeout(HTTP_TIMEOUT, get).await {
+        Ok(Ok((200, body))) => Ok(body),
+        _ => Err(Error::Check(
+            "could not read the Pod's startup flag snapshot".into(),
+        )),
+    }
+}
+
+async fn request(
+    pods: &Api<Pod>,
+    pod: &str,
+    port: u16,
+    bytes: &[u8],
+) -> std::result::Result<(u16, Vec<u8>), Http> {
     let mut forwarder = pods
-        .portforward(pod, &[PORT])
+        .portforward(pod, &[port])
         .await
         .map_err(|_| Http::Transport)?;
-    let mut stream = forwarder.take_stream(PORT).ok_or(Http::Transport)?;
-    stream
-        .write_all(
-            b"GET /messages?select=id,message&order=id.asc HTTP/1.0\r\nHost: database-api\r\nAccept: application/json\r\n\r\n",
-        )
-        .await
-        .map_err(|_| Http::Transport)?;
+    let mut stream = forwarder.take_stream(port).ok_or(Http::Transport)?;
+    stream.write_all(bytes).await.map_err(|_| Http::Transport)?;
     let mut buffer = Vec::new();
     let header_end = loop {
         if let Some(end) = find(&buffer, b"\r\n\r\n") {

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub const ENVIRONMENT: &str = "APSIDES_ACCEPTANCE_INPUTS";
 
 /// The inputs file's schema.
-pub const SCHEMA: &str = "apsides.dev/acceptance-inputs/v1";
+pub const SCHEMA: &str = "apsides.dev/acceptance-inputs/v2";
 
 const MAX_BYTES: u64 = 64 * 1024;
 
@@ -38,6 +38,8 @@ pub struct Inputs {
     /// domain, one observed `ConfigMap` input, one handler with no egress
     /// that copies the input's keys into its declared output.
     pub handler_output_release: PathBuf,
+    /// Signed shop with twelve handlers and two application replicas.
+    pub reactive_release: PathBuf,
     /// The trust policy the releases verify against: the run's Sigstore
     /// stand-in, the signing workload and the approved compiler digests.
     pub trust_policy: PathBuf,
@@ -96,6 +98,7 @@ impl Inputs {
             &self.cleanup_release,
             &self.owner_release,
             &self.handler_output_release,
+            &self.reactive_release,
             &self.trust_policy,
             &self.operator_manifest,
         ] {
@@ -135,6 +138,7 @@ mod tests {
             cleanup_release: file.clone(),
             owner_release: file.clone(),
             handler_output_release: file.clone(),
+            reactive_release: file.clone(),
             trust_policy: file.clone(),
             operator_manifest: file,
             results: directory.join("results"),
@@ -161,7 +165,7 @@ mod tests {
         relative.aps = PathBuf::from("target/debug/aps");
         assert!(Inputs::read(&written(directory.path(), &relative)?).is_err());
         let mut schema = sample(directory.path());
-        schema.schema_version = "apsides.dev/acceptance-inputs/v0".into();
+        schema.schema_version = "apsides.dev/acceptance-inputs/v1".into();
         assert!(Inputs::read(&written(directory.path(), &schema)?).is_err());
         let path = directory.path().join("extra.json");
         let mut value = serde_json::to_value(sample(directory.path()))?;

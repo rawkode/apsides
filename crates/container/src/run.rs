@@ -21,7 +21,7 @@ pub enum User {
     /// The given host ids. Rootless podman maps them to the same ids inside
     /// the container (`--userns=keep-id`).
     HostIds { uid: u32, gid: u32 },
-    /// uid and gid 0, which a rootless Docker daemon maps to the host user.
+    /// UID and GID zero inside the namespace of a rootless Docker daemon.
     Root,
 }
 
@@ -330,10 +330,21 @@ mod tests {
     }
 
     #[test]
-    fn docker_rootless_runs_as_root_inside_the_daemon_namespace() -> Result<(), RunError> {
+    fn docker_supports_both_rootless_bind_mount_mappings() -> Result<(), RunError> {
         assert_eq!(
             compile(Engine::Docker, User::Root, true)?,
             golden(&["--user", "0:0"])
+        );
+        assert_eq!(
+            compile(
+                Engine::Docker,
+                User::HostIds {
+                    uid: 1000,
+                    gid: 100
+                },
+                true
+            )?,
+            golden(&["--user", "1000:100"])
         );
         Ok(())
     }

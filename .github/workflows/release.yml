@@ -1,0 +1,274 @@
+name: Qualify and sign Linux CLI
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-release-main
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  stage:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'rawkode/apsides' && github.event.repository.fork == false &&
+      github.ref == 'refs/heads/main' && github.ref_protected == true &&
+      github.workflow_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      stage: ${{ steps.build.outputs.stage }}
+      controller: ${{ steps.build.outputs.controller }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
+        with:
+          deno-version: v2.9.5
+      - run: |
+          python3 tests/test_package_cli.py
+          python3 tests/test_release_workflow.py
+      - id: build
+        run: bash scripts/release/build.sh
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 2
+
+  reproduce:
+    needs: stage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      stage: ${{ steps.build.outputs.stage }}
+      controller: ${{ steps.build.outputs.controller }}
+    steps:
+      # Exercise a different absolute checkout path on the independent builder.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          path: rebuild
+          persist-credentials: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
+        with:
+          deno-version: v2.9.5
+      - id: build
+        working-directory: rebuild
+        run: bash scripts/release/build.sh
+      - name: Compare the distribution, SBOM and standalone controller
+        env:
+          EXPECTED_STAGE: ${{ needs.stage.outputs.stage }}
+          REBUILT: ${{ steps.build.outputs.stage }}
+          EXPECTED_CONTROLLER: ${{ needs.stage.outputs.controller }}
+          REBUILT_CONTROLLER: ${{ steps.build.outputs.controller }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_STAGE" =~ ^[a-f0-9]{64}$ ]]
+          test "$REBUILT" = "$EXPECTED_STAGE"
+          [[ "$EXPECTED_CONTROLLER" =~ ^[a-f0-9]{64}$ ]]
+          test "$REBUILT_CONTROLLER" = "$EXPECTED_CONTROLLER"
+
+  acceptance:
+    needs: stage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    outputs:
+      receipt: ${{ steps.accept.outputs.receipt }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
+        with:
+          deno-version: v2.9.5
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.stage.outputs.artifact }}
+          path: dist/
+          merge-multiple: true
+          digest-mismatch: error
+      - id: accept
+        name: Deploy with the exact relocated CLI on disposable kind clusters
+        env:
+          EXPECTED_STAGE: ${{ needs.stage.outputs.stage }}
+        run: bash scripts/release/accept.sh
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: accepted-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/acceptance.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Retain redacted native acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: work/acceptance/results/*/report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  sign:
+    needs: [stage, reproduce, acceptance]
+    if: >-
+      success() && github.event_name == 'workflow_dispatch' &&
+      github.repository == 'rawkode/apsides' && github.event.repository.fork == false &&
+      github.ref == 'refs/heads/main' && github.ref_protected == true &&
+      github.workflow_sha == github.sha &&
+      needs.stage.outputs.stage != '' && needs.stage.outputs.stage == needs.reproduce.outputs.stage &&
+      needs.stage.outputs.controller != '' && needs.stage.outputs.controller == needs.reproduce.outputs.controller &&
+      needs.acceptance.outputs.receipt != ''
+    environment: cli-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # No checkout, restoration of build caches, extraction of the CLI or
+      # execution of repository scripts in the job that can request OIDC.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.stage.outputs.artifact }},${{ needs.acceptance.outputs.artifact }}
+          path: dist/
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify the approved run, source, receipt and subjects after review
+        env:
+          STAGE: ${{ needs.stage.outputs.stage }}
+          RECEIPT: ${{ needs.acceptance.outputs.receipt }}
+          APPROVAL: ${{ vars.APSIDES_CLI_APPROVAL }}
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          python3 -I - <<'PY'
+          import base64, hashlib, json, os, pathlib, re, subprocess, tempfile, time
+          def require(ok):
+              if not ok:
+                  raise SystemExit("CLI signing gate rejected candidate")
+          def digest(name):
+              path = pathlib.Path(name)
+              require(path.is_file() and not path.is_symlink())
+              with path.open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+          env = os.environ
+          subjects = {"aps-linux-amd64.tar.gz", "aps.cdx.json"}
+          require(set(os.listdir(".")) == subjects | {"manifest.json", "acceptance.json"})
+          require(digest("manifest.json") == env["STAGE"])
+          require(digest("acceptance.json") == env["RECEIPT"])
+          stage = json.loads(pathlib.Path("manifest.json").read_bytes())
+          receipt = json.loads(pathlib.Path("acceptance.json").read_bytes())
+          require(stage["schemaVersion"] == "apsides.dev/cli-stage/v1")
+          require(receipt["schemaVersion"] == "apsides.dev/cli-acceptance/v1")
+          require(stage["sha256"] == {s: digest(s) for s in subjects})
+          require(receipt["stage"] == env["STAGE"])
+          scenarios = {"cnpg-upgrade", "ownership-collision", "uncertain-writer", "phase-interruption",
+                       "cleanup-finalizer", "cleanup-replacement", "handler-output", "runtime-credentials", "reactive-shop"}
+          require(isinstance(receipt["reports"], dict) and set(receipt["reports"]) == scenarios)
+          require(all(re.fullmatch("[0-9a-f]{64}", value)
+                      for value in [receipt["binary"], *receipt["reports"].values()]))
+          bom = json.loads(pathlib.Path("aps.cdx.json").read_bytes())
+          component = bom["metadata"]["component"]
+          require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.6")
+          require(component["name"] == "aps" and component["version"] == stage["commit"])
+          require(component["hashes"] == [{"alg": "SHA-256", "content": receipt["binary"]}])
+          for key, var in [("run","GITHUB_RUN_ID"), ("attempt","GITHUB_RUN_ATTEMPT"),
+                           ("workflow","GITHUB_WORKFLOW_REF"), ("commit","GITHUB_SHA")]:
+              require(stage[key] == receipt[key] == env[var])
+
+          # The signed approval is public. Its trust root is provisioned
+          # separately and the reviewer keeps the signing key outside Actions.
+          def encoded(value):
+              return (json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+          match = re.fullmatch(r"([1-9][0-9]{0,11})\.([a-zA-Z0-9+/]{86}==)", env["APPROVAL"])
+          require(match is not None)
+          issued = int(match[1])
+          payload = {key: stage[key] for key in ("run", "attempt", "workflow", "commit")}
+          payload.update(schemaVersion="apsides.dev/cli-approval/v1", issuedAt=issued, expiresAt=issued+900,
+                         stage=env["STAGE"], receipt=env["RECEIPT"])
+          # Provision this public key only through a reviewed workflow change.
+          # The empty pin disables attestation even for an approved environment.
+          trusted_approver_der = ""
+          key = base64.b64decode(trusted_approver_der, validate=True)
+          signature = base64.b64decode(match[2], validate=True)
+          require(len(key) == 44 and key.startswith(bytes.fromhex("302a300506032b6570032100")))
+          require(len(signature) == 64 and base64.b64encode(signature).decode() == match[2])
+          with tempfile.TemporaryDirectory() as folder:
+              path = pathlib.Path(folder)
+              (path / "public").write_bytes(key)
+              (path / "signature").write_bytes(signature)
+              (path / "request").write_bytes(encoded(payload))
+              subprocess.run(["/usr/bin/openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+                              "-inkey", "public", "-sigfile", "signature", "-in", "request"],
+                             cwd=path, env={"PATH":os.defpath}, check=True)
+          accepted = int(time.time())
+          require(issued <= accepted < payload["expiresAt"])
+          with pathlib.Path("approval.json").open("xb") as proof:
+              proof.write(encoded({"payload":payload, "acceptedAt":accepted, "signature":match[2]}))
+          PY
+      - name: Sign the distribution, inventory, manifest, acceptance receipt and independent approval
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            dist/aps-linux-amd64.tar.gz
+            dist/aps.cdx.json
+            dist/manifest.json
+            dist/acceptance.json
+            dist/approval.json
+          create-storage-record: false
+      - name: Attest the CycloneDX predicate against the distribution
+        id: sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: dist/aps-linux-amd64.tar.gz
+          sbom-path: dist/aps.cdx.json
+          create-storage-record: false
+      - name: Verify keyless bundles against the protected signer and commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM: ${{ steps.sbom.outputs.bundle-path }}
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$PROVENANCE" provenance.sigstore.jsonl
+          cp "$SBOM" sbom.sigstore.jsonl
+          trust=(--repo rawkode/apsides --deny-self-hosted-runners
+                 --cert-identity https://github.com/rawkode/apsides/.github/workflows/release.yml@refs/heads/main
+                 --cert-oidc-issuer https://token.actions.githubusercontent.com
+                 --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --signer-digest "$GITHUB_SHA")
+          for file in aps-linux-amd64.tar.gz aps.cdx.json manifest.json acceptance.json approval.json; do
+            gh attestation verify "$file" --bundle provenance.sigstore.jsonl \
+              --predicate-type https://slsa.dev/provenance/v1 "${trust[@]}"
+          done
+          gh attestation verify aps-linux-amd64.tar.gz --bundle sbom.sigstore.jsonl \
+            --predicate-type https://cyclonedx.org/bom "${trust[@]}"
+      - name: Retain verified distribution and attestations
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: signed-cli-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30

@@ -10,6 +10,8 @@ use k8s_openapi::api::{
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+mod workload;
+
 fn invalid(path: &str, message: &str) -> Error {
     Error::Invalid(format!("{path}: {message}"))
 }
@@ -67,17 +69,22 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
         "/metadata" => Some(&["name", "namespace", "labels", "annotations"]),
         "/spec" if kind == "Service" => Some(&["selector", "ports", "type"]),
         "/spec/ports/*" => Some(&["name", "port", "targetPort", "protocol"]),
-        "/spec" => Some(&["replicas", "selector", "template"]),
+        "/spec" => Some(&["replicas", "revisionHistoryLimit", "selector", "template"]),
         "/spec/selector" if kind == "Deployment" => Some(&["matchLabels"]),
         "/spec/template" => Some(&["metadata", "spec"]),
         "/spec/template/metadata" => Some(&["labels", "annotations"]),
         "/spec/template/spec" => Some(&[
             "serviceAccountName",
             "automountServiceAccountToken",
+            "volumes",
             "containers",
             "securityContext",
         ]),
-        "/spec/template/spec/securityContext" => Some(&["runAsNonRoot"]),
+        "/spec/template/spec/volumes/*" => Some(&["name", "emptyDir"]),
+        "/spec/template/spec/volumes/*/emptyDir" => Some(&["medium", "sizeLimit"]),
+        "/spec/template/spec/securityContext" => {
+            Some(&["runAsNonRoot", "runAsUser", "runAsGroup", "seccompProfile"])
+        }
         "/spec/template/spec/containers/*" => Some(&[
             "name",
             "image",
@@ -88,8 +95,16 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
             "resources",
             "command",
             "args",
+            "volumeMounts",
+            "readinessProbe",
+            "livenessProbe",
             "securityContext",
         ]),
+        "/spec/template/spec/containers/*/volumeMounts/*" => Some(&["name", "mountPath"]),
+        "/spec/template/spec/containers/*/readinessProbe"
+        | "/spec/template/spec/containers/*/livenessProbe" => Some(&["httpGet", "periodSeconds"]),
+        "/spec/template/spec/containers/*/readinessProbe/httpGet"
+        | "/spec/template/spec/containers/*/livenessProbe/httpGet" => Some(&["path", "port"]),
         "/spec/template/spec/containers/*/ports/*" => Some(&["name", "containerPort", "protocol"]),
         "/spec/template/spec/containers/*/envFrom/*" => {
             Some(&["configMapRef", "secretRef", "prefix"])
@@ -97,8 +112,16 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
         "/spec/template/spec/containers/*/envFrom/*/configMapRef"
         | "/spec/template/spec/containers/*/envFrom/*/secretRef" => Some(&["name"]),
         "/spec/template/spec/containers/*/env/*" => Some(&["name", "value", "valueFrom"]),
-        "/spec/template/spec/containers/*/env/*/valueFrom" => Some(&["secretKeyRef"]),
-        "/spec/template/spec/containers/*/env/*/valueFrom/secretKeyRef" => Some(&["name", "key"]),
+        "/spec/template/spec/containers/*/env/*/valueFrom" => {
+            Some(&["secretKeyRef", "configMapKeyRef", "fieldRef"])
+        }
+        "/spec/template/spec/containers/*/env/*/valueFrom/secretKeyRef"
+        | "/spec/template/spec/containers/*/env/*/valueFrom/configMapKeyRef" => {
+            Some(&["name", "key"])
+        }
+        "/spec/template/spec/containers/*/env/*/valueFrom/fieldRef" => {
+            Some(&["apiVersion", "fieldPath"])
+        }
         "/spec/template/spec/containers/*/resources" => Some(&["requests", "limits"]),
         "/spec/template/spec/containers/*/resources/requests"
         | "/spec/template/spec/containers/*/resources/limits" => Some(&["cpu", "memory"]),
@@ -106,9 +129,34 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
             "runAsNonRoot",
             "allowPrivilegeEscalation",
             "readOnlyRootFilesystem",
+            "capabilities",
         ]),
         _ => None,
     }
+}
+
+fn reserved_annotations(
+    map: &serde_json::Map<String, Value>,
+    path: &str,
+    source: &str,
+) -> Result<()> {
+    if path.ends_with("/annotations") {
+        for (key, description) in [
+            (
+                crate::HANDLER_INPUT_REVISION_ANNOTATION,
+                "handler checkpoint",
+            ),
+            (REVISION_ANNOTATION, "rollout annotation"),
+        ] {
+            if map.contains_key(key) {
+                return Err(invalid(
+                    source,
+                    &format!("reserved {description} has a compiled writer"),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn effect_vocabulary(value: &Value, path: &str, kind: &str, source: &str) -> Result<()> {
@@ -122,12 +170,7 @@ fn effect_vocabulary(value: &Value, path: &str, kind: &str, source: &str) -> Res
                     &format!("unsupported effect field at {path}"),
                 ));
             }
-            if path.ends_with("/annotations") && map.contains_key(REVISION_ANNOTATION) {
-                return Err(invalid(
-                    source,
-                    "reserved rollout annotation has a compiled writer",
-                ));
-            }
+            reserved_annotations(map, path, source)?;
             for (key, value) in map {
                 effect_vocabulary(value, &format!("{path}/{key}"), kind, source)?;
             }
@@ -159,12 +202,7 @@ fn custom_effect_vocabulary(value: &Value, path: &str, source: &str) -> Result<(
                     &format!("unsupported custom resource field at {path}"),
                 ));
             }
-            if path.ends_with("/annotations") && map.contains_key(REVISION_ANNOTATION) {
-                return Err(invalid(
-                    source,
-                    "reserved rollout annotation has a compiled writer",
-                ));
-            }
+            reserved_annotations(map, path, source)?;
             if map.len() > 1024 || map.keys().any(|key| key.is_empty() || key.len() > 253) {
                 return Err(invalid(source, "custom resource object is oversized"));
             }
@@ -275,6 +313,12 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
     {
         return Err(invalid(source, "replicas exceeds supported range"));
     }
+    if value
+        .pointer("/spec/revisionHistoryLimit")
+        .is_some_and(|limit| limit.as_u64().is_none_or(|n| n > i32::MAX as u64))
+    {
+        return Err(invalid(source, "invalid Deployment revisionHistoryLimit"));
+    }
     deployment_env_contract(value, source)?;
     let containers = value
         .pointer("/spec/template/spec/containers")
@@ -283,6 +327,7 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
     if containers.is_empty() {
         return Err(invalid(source, "at least one container is required"));
     }
+    workload::validate(&value["spec"]["template"]["spec"], containers, source)?;
     let mut names = std::collections::BTreeSet::new();
     for container in containers {
         if container["name"].as_str().is_none_or(str::is_empty)
@@ -296,6 +341,9 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
         }
         if let Some(security) = container.get("securityContext").and_then(Value::as_object) {
             for (key, value) in security {
+                if key == "capabilities" && *value == serde_json::json!({"drop":["ALL"]}) {
+                    continue;
+                }
                 if value != &Value::Bool(key != "allowPrivilegeEscalation") {
                     return Err(invalid(
                         source,
@@ -303,6 +351,25 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
                     ));
                 }
             }
+        }
+    }
+    if let Some(policy) = value.pointer("/spec/template/spec/securityContext") {
+        for key in ["runAsUser", "runAsGroup"] {
+            if policy.get(key).is_some_and(|v| {
+                v.as_i64()
+                    .is_none_or(|id| !(1..=2_147_483_647).contains(&id))
+            }) {
+                return Err(invalid(
+                    source,
+                    "only positive non-root user and group IDs are supported",
+                ));
+            }
+        }
+        if policy
+            .get("seccompProfile")
+            .is_some_and(|profile| *profile != serde_json::json!({"type":"RuntimeDefault"}))
+        {
+            return Err(invalid(source, "only RuntimeDefault seccomp is supported"));
         }
     }
     if value
@@ -314,6 +381,35 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
     Ok(())
 }
 
+fn valid_env_source(source: &Value) -> bool {
+    let Some(fields) = source.as_object().filter(|fields| fields.len() == 1) else {
+        return false;
+    };
+    if let Some(field) = fields.get("fieldRef") {
+        return field["fieldPath"] == "metadata.uid"
+            && field.get("apiVersion").is_none_or(|v| v == "v1");
+    }
+    let Some(reference) = fields
+        .get("configMapKeyRef")
+        .or_else(|| fields.get("secretKeyRef"))
+    else {
+        return false;
+    };
+    reference["name"].as_str().is_some_and(|name| {
+        name.len() <= 253
+            && name
+                .split('.')
+                .all(|part| crate::validate::dns_label(part, 63))
+    }) && reference["key"].as_str().is_some_and(|key| {
+        (1..=253).contains(&key.len())
+            && key != "."
+            && !key.starts_with("..")
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+    })
+}
+
 fn deployment_env_contract(value: &Value, source: &str) -> Result<()> {
     let containers = value
         .pointer("/spec/template/spec/containers")
@@ -323,27 +419,67 @@ fn deployment_env_contract(value: &Value, source: &str) -> Result<()> {
         let Some(env) = container.get("env").and_then(Value::as_array) else {
             continue;
         };
+        let mut names = std::collections::BTreeSet::new();
         for variable in env {
-            let direct = variable.get("value").and_then(Value::as_str);
-            let secret = variable.pointer("/valueFrom/secretKeyRef");
-            if direct.is_some() == secret.is_some() {
+            let valid = match (variable.get("value"), variable.get("valueFrom")) {
+                (Some(value), None) => value.is_string(),
+                (None, Some(from)) => valid_env_source(from),
+                _ => false,
+            };
+            if !valid
+                || variable["name"].as_str().is_none_or(|n| {
+                    n.is_empty()
+                        || !n.bytes().all(|b| (b' '..=b'~').contains(&b) && b != b'=')
+                        || !names.insert(n)
+                })
+            {
                 return Err(invalid(
                     source,
-                    "Deployment env requires exactly one value or secretKeyRef",
+                    "Deployment env requires unique names and exactly one supported value or reference",
                 ));
-            }
-            if let Some(secret) = secret {
-                let name = secret.get("name").and_then(Value::as_str);
-                let key = secret.get("key").and_then(Value::as_str);
-                if name.is_none_or(str::is_empty)
-                    || key.is_none_or(str::is_empty)
-                    || name.is_some_and(|value| value.len() > 253)
-                    || key.is_some_and(|value| value.len() > 253)
-                {
-                    return Err(invalid(source, "Deployment secretKeyRef is invalid"));
-                }
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deployment_contract;
+    use serde_json::json;
+
+    #[test]
+    fn restrictive_security_fields_do_not_enable_other_security_values() -> crate::Result<()> {
+        let mut d = json!({"spec":{"selector":{"matchLabels":{"app":"x"}},"template":{
+            "metadata":{"labels":{"app":"x"}},"spec":{
+            "securityContext":{"runAsUser":101,"runAsGroup":101,"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}},
+            "containers":[{"name":"app","image":"repo/image","securityContext":{"capabilities":{"drop":["ALL"]},"allowPrivilegeEscalation":false}}]
+        }}}});
+        deployment_contract(&d, "test")?;
+        for (path, bad) in [
+            ("/spec/template/spec/securityContext/runAsUser", json!(0)),
+            ("/spec/template/spec/securityContext/runAsGroup", json!(-1)),
+            (
+                "/spec/template/spec/securityContext/seccompProfile",
+                json!({"type":"Unconfined"}),
+            ),
+            (
+                "/spec/template/spec/containers/0/securityContext/capabilities",
+                json!({"drop":["ALL"],"add":["SYS_ADMIN"]}),
+            ),
+            (
+                "/spec/template/spec/containers/0/securityContext/allowPrivilegeEscalation",
+                json!(true),
+            ),
+        ] {
+            let field = d
+                .pointer_mut(path)
+                .ok_or_else(|| crate::Error::Invalid("missing test field".into()))?;
+            let previous = std::mem::replace(field, bad);
+            assert!(deployment_contract(&d, "test").is_err(), "{path}");
+            *d.pointer_mut(path)
+                .ok_or_else(|| crate::Error::Invalid("missing test field".into()))? = previous;
+        }
+        Ok(())
+    }
 }

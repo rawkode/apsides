@@ -10,6 +10,43 @@ schema.#Project & {name: "apsides"}
 tasks: [_]: hermetic: false
 
 tasks: {
+	// Separate the pinned public downloads from the offline and loopback labs.
+	fleetFixtures: {command: "python3", args: ["compatibility/fetch.py", "--cache", "work/compatibility/cache", "--live"]}
+	fleetCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "fleet", "--all-targets", "--", "-D", "warnings"]}
+	fleetTest: {
+		dependsOn: [build, install]
+		command: "python3"
+		args: ["scripts/fleet_check.py", "contracts"]
+	}
+	fleetApiTest: {
+		dependsOn: [build, install, fleetFixtures]
+		command: "python3"
+		args: ["scripts/fleet_check.py", "api"]
+	}
+	fleetTrafficTest: {
+		dependsOn: [build, install, fleetFixtures]
+		command: "python3"
+		args: ["scripts/fleet_check.py", "traffic"]
+	}
+	fleetArgoTest: {
+		dependsOn: [build, install, fleetFixtures]
+		command: "python3"
+		args: ["scripts/fleet_check.py", "argo"]
+	}
+	fleetFluxTest: {
+		dependsOn: [build, install, fleetFixtures]
+		command: "python3"
+		args: ["scripts/fleet_check.py", "flux"]
+	}
+	fleetCompatibility: {
+		dependsOn: [build, install, fleetFixtures]
+		command: "python3"
+		args: ["scripts/fleet_check.py", "partners"]
+	}
+	quint: {
+		command: "sh"
+		args: ["-c", "npm ci --prefix verification --ignore-scripts --no-audit --no-fund && node verification/check.mjs"]
+	}
 	authoringEditorCheck: {
 		dependsOn: [build, install]
 		command: "python3"
@@ -17,6 +54,11 @@ tasks: {
 	}
 	packageCli: {command: "python3", args: ["scripts/package_cli.py", "--output", "work/aps-distribution", "--target-dir", "work/cli-package-target"]}
 	packageCliTest: {command: "python3", args: ["tests/test_package_cli.py"]}
+	packageCliRelocationTest: {
+		dependsOn: [packageCli]
+		command: "sh"
+		args: ["-c", "cargo fetch --locked && python3 scripts/release/relocate.py --prefix work/aps-distribution --target-dir work/cli-relocation-target"]
+	}
 	cnpgCleanupTypes: {
 		dependsOn: [install]
 		command: "sh"
@@ -77,8 +119,8 @@ tasks: {
 		args: ["-c", "sh scripts/reactor_fixture.sh examples/web-application/program.tsx work/reactor && rm -rf work/reactor/results && target/debug/aps test --cluster --release work/reactor/release --fixture-image work/reactor/fixture-image.tar --output work/reactor/results"]
 	}
 	// Builds and signs the releases the acceptance suite deploys (the CNPG
-	// initial, successor and cleanup examples, the cnpg-owner program and the
-	// handler-output program), fetches the pinned CNPG operator manifest and
+	// initial, successor and cleanup examples, cnpg-owner, handler-output
+	// and the twelve-handler shop), fetches the pinned CNPG operator manifest and
 	// writes
 	// work/acceptance/inputs.json. Generates the CNPG types itself rather than
 	// depending on the types tasks: a dependency chain two tasks deep makes
@@ -92,11 +134,22 @@ tasks: {
 	}
 	// Runs every acceptance scenario, each on its own kind cluster, against
 	// what acceptancePrepare wrote. Needs kind on podman or Docker and the
-	// pinned kind node image in that engine's store. CI runs the same scenarios split across the four
-	// tasks after it.
+	// pinned kind node image in that engine's store. Partner scenarios also
+	// need the Python dependencies in scripts/fleet-requirements.txt.
 	acceptanceTest: {
+		dependsOn: [fleetFixtures]
 		command: "sh"
 		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture"]
+	}
+	acceptanceArgoTest: {
+		dependsOn: [fleetFixtures]
+		command: "sh"
+		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture partners::argo"]
+	}
+	acceptanceFluxTest: {
+		dependsOn: [fleetFixtures]
+		command: "sh"
+		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture partners::flux"]
 	}
 	acceptanceUpgradeTest: {
 		command: "sh"
@@ -109,6 +162,10 @@ tasks: {
 	acceptanceCleanupTest: {
 		command: "sh"
 		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture cleanup::"]
+	}
+	acceptanceReactiveTest: {
+		command: "sh"
+		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture reactive::"]
 	}
 	acceptanceCredentialsTest: {
 		command: "sh"
@@ -134,6 +191,7 @@ tasks: {
 		command: "cargo"
 		args: ["run", "--locked", "-p", "acceptance", "--bin", "acceptance-reproduce", "--", "--output", "work/engine-parity", "--engines", "docker,podman"]
 	}
+	acceptanceUnitTest: {command: "cargo", args: ["test", "--locked", "-p", "acceptance"]}
 	acceptanceCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "acceptance", "--all-targets", "--", "-D", "warnings"]}
 	runtimeTest: {command: "cargo", args: ["test", "--locked", "-p", "runtime"]}
 	runtimeCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "runtime", "--all-targets", "--", "-D", "warnings"]}

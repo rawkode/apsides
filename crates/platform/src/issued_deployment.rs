@@ -1,7 +1,9 @@
 //! Opaque provenance for the stock client carrying the issued deployment token.
 use crate::{DeploymentIdentity, PlatformClient, Result, Versioned, invalid};
+use k8s_openapi::jiff::Timestamp;
 use kube::{Client, Config, config::AuthInfo};
 use std::{sync::Arc, time::Duration};
+use tower::service_fn;
 
 /// An issued client and its exact platform-owned identity approval.
 ///
@@ -12,7 +14,7 @@ pub struct IssuedDeployment {
     platform: PlatformClient,
     identity: Versioned<DeploymentIdentity>,
     expires_at: String,
-    expires: k8s_openapi::jiff::Timestamp,
+    expires: Timestamp,
 }
 
 impl IssuedDeployment {
@@ -21,16 +23,47 @@ impl IssuedDeployment {
     /// # Errors
     /// Rejects insecure TLS, invalid scope, changed approval or credential failure.
     pub async fn connect(
-        mut config: Config,
+        config: Config,
         control_namespace: &str,
         workload_namespace: &str,
         cluster_binding: &str,
         domain: &str,
     ) -> Result<Self> {
+        Self::connect_guarded(
+            config,
+            control_namespace,
+            workload_namespace,
+            cluster_binding,
+            domain,
+            || std::future::ready(true),
+        )
+        .await
+    }
+
+    /// Recheck a live external authorization before each bootstrap and issued
+    /// Kubernetes request, including the credential POST. The predicate must
+    /// use independent evidence rather than either guarded client. Revocation
+    /// blocks subsequent sends. A request already dispatched may still commit.
+    ///
+    /// # Errors
+    /// Fails closed on a denied request, invalid TLS configuration, scope,
+    /// changed identity or credential failure. A denied guard exposes no
+    /// request details.
+    pub async fn connect_guarded<F, Fut>(
+        mut config: Config,
+        control_namespace: &str,
+        workload_namespace: &str,
+        cluster_binding: &str,
+        domain: &str,
+        guard: F,
+    ) -> Result<Self>
+    where
+        F: Fn() -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
         configure_transport(&mut config)?;
         let bootstrap = PlatformClient::new(
-            Client::try_from(config.clone())
-                .map_err(|_| invalid("deployment bootstrap client construction failed"))?,
+            guarded_client(config.clone(), guard.clone(), None)?,
             control_namespace,
             workload_namespace,
             cluster_binding,
@@ -47,12 +80,11 @@ impl IssuedDeployment {
         }
         let expires = credential
             .expires_at
-            .parse::<k8s_openapi::jiff::Timestamp>()
+            .parse::<Timestamp>()
             .map_err(|_| invalid("deployment credential expiration is invalid"))?;
         let config = issued_config(config, credential.token);
         let platform = PlatformClient::new(
-            Client::try_from(config)
-                .map_err(|_| invalid("issued deployment client construction failed"))?,
+            guarded_client(config, guard, Some(expires))?,
             control_namespace,
             workload_namespace,
             cluster_binding,
@@ -128,6 +160,36 @@ impl IssuedDeployment {
         }
         Ok(())
     }
+}
+
+// Retain kube's stock TLS and authentication layers. The outer service invokes
+// a fresh predicate for every request, including requests made by client clones.
+fn guarded_client<F, Fut>(config: Config, guard: F, expires: Option<Timestamp>) -> Result<Client>
+where
+    F: Fn() -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = bool> + Send + 'static,
+{
+    let client =
+        Client::try_from(config).map_err(|_| invalid("deployment client construction failed"))?;
+    let namespace = client.default_namespace().to_owned();
+    let valid_until = expires.into_iter().chain(*client.valid_until()).min();
+    let service = service_fn(move |request| {
+        let client = client.clone();
+        let guard = guard.clone();
+        async move {
+            if !guard().await || valid_until.is_some_and(|end| end <= Timestamp::now()) {
+                return Err(kube::Error::Service(
+                    "deployment request no longer authorized".into(),
+                ));
+            }
+            let reply = client.send(request).await?;
+            if reply.status().is_redirection() {
+                return Err(kube::Error::Service("deployment redirect denied".into()));
+            }
+            Ok(reply)
+        }
+    });
+    Ok(Client::new(service, namespace).with_valid_until(valid_until))
 }
 
 fn issued_config(mut config: Config, token: secrecy::SecretString) -> Config {

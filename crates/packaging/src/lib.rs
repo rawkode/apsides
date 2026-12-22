@@ -32,9 +32,9 @@ pub mod sbom;
 pub mod sources;
 pub mod tools;
 pub mod ustar;
+pub mod workspace;
 
 pub use cargo::HostCargo;
-pub use context::controller_manifest;
 pub use error::{Error, Stage};
 pub use platform::Platform;
 

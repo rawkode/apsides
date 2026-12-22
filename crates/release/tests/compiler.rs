@@ -372,6 +372,8 @@ fn every_required_packaging_source_must_be_present() -> TestResult {
         "crates/compiler-core/Cargo.toml",
         "crates/container/Cargo.toml",
         "crates/container/src/lib.rs",
+        "crates/fleet/Cargo.toml",
+        "crates/fleet/src/lib.rs",
         "crates/packaging/Cargo.toml",
         "crates/packaging/src/lib.rs",
         "crates/release/Cargo.toml",

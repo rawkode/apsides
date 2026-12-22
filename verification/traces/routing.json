@@ -1,0 +1,16 @@
+{
+  "progressive": [
+    "!advance", "analyze 1", "advance", "!advance", "!analyze 2",
+    "!probe 2 5", "!acknowledge 1", "acknowledge 2", "!probe 2 25",
+    "probe 2 5", "analyze 2", "expire", "!advance", "analyze 2", "advance",
+    "acknowledge 3", "probe 3 25", "analyze 3", "advance",
+    "acknowledge 4", "probe 4 50", "analyze 4", "advance",
+    "acknowledge 5", "probe 5 100", "analyze 5", "!advance",
+    "unhealthy", "abort", "acknowledge 6", "probe 6 0"
+  ],
+  "blueGreen": [
+    "analyze 1", "unhealthy", "!switch", "healthy", "analyze 1", "switch",
+    "acknowledge 2", "probe 2 100", "unhealthy", "loseStable", "!abort",
+    "restoreStable", "abort", "!acknowledge 2", "acknowledge 3", "probe 3 0"
+  ]
+}

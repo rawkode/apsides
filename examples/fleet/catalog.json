@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "application": "shop",
+  "image": "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83",
+  "sources": {
+    "application": {
+      "repository": "example/shop",
+      "path": "shop",
+      "lockDigest": "sha256:7aaa91e6e00176243cb93065099d23a396415a2c9bb4ed855bb81aa0849bdc31",
+      "revision": "1111111111111111111111111111111111111111"
+    }
+  },
+  "defaults": {},
+  "environments": {
+    "production": { "replicas": 6 },
+    "preview": { "replicas": 1 }
+  },
+  "targets": {
+    "qa": {},
+    "stg-eu": {},
+    "stg-us": {},
+    "preprod": {},
+    "prod": {},
+    "pr-142": {},
+    "pr-143": {}
+  }
+}

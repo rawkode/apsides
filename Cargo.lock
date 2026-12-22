@@ -489,23 +489,35 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 name = "cli"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "compiler-core",
  "coordination",
  "deploy",
  "engine",
+ "fleet",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "inventory 0.1.0",
  "k8s-openapi",
  "kube",
  "packaging",
+ "pem 3.0.6",
  "platform",
+ "rcgen",
  "release",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tempfile",
  "test-cluster",
+ "test-sigstore",
  "tokio",
+ "tokio-rustls",
+ "url",
 ]
 
 [[package]]
@@ -1245,6 +1257,22 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "fleet"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "compiler-core",
+ "deploy",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "url",
 ]
 
 [[package]]
@@ -2654,6 +2682,8 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "inventory 0.1.0",
  "k8s-openapi",
  "kube",
@@ -2667,6 +2697,7 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tokio-rustls",
  "tower",
 ]
 
@@ -2934,6 +2965,7 @@ dependencies = [
  "compiler-core",
  "deploy",
  "engine",
+ "fleet",
  "futures-util",
  "hickory-proto",
  "hickory-resolver",

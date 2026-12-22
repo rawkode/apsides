@@ -57,6 +57,8 @@ pub enum RuntimeError {
     Output(#[from] std::io::Error),
     #[error("runtime is terminating")]
     Terminating,
+    #[error("environment-projection-invalid")]
+    EnvironmentProjectionInvalid,
     #[error("runtime configuration error: {0}")]
     Configuration(String),
     #[error("runtime plan error: {0}")]
@@ -65,6 +67,17 @@ pub enum RuntimeError {
     Kubernetes(String),
     #[error(transparent)]
     Platform(#[from] platform::Error),
+}
+
+impl RuntimeError {
+    /// A failed authority check or shutdown invalidates the entire cycle,
+    /// including any later handler commits.
+    const fn aborts_cycle(&self) -> bool {
+        matches!(
+            self,
+            Self::Terminating | Self::Platform(_) | Self::EnvironmentProjectionInvalid
+        )
+    }
 }
 
 /// The controller's effective filesystem-lockdown state.
@@ -1033,7 +1046,7 @@ async fn apply_existing_owned(
                 resource.kind, resource.name
             ))
         })?;
-    if normalized_object(&existing)? == normalized_object(&projected)? {
+    if apply_is_unchanged(&existing, &projected, resource, manager)? {
         return Ok(existing);
     }
     // Retain the same UID/RV across dry-run and dispatch. A racing
@@ -1129,10 +1142,44 @@ pub(crate) fn manager_main_resource_entries<'a>(
         .collect()
 }
 
-pub(crate) fn normalized_object(object: &DynamicObject) -> Result<Value, RuntimeError> {
+/// An apply may acquire or release shared fields even when all their values
+/// stay the same. Compare the main-resource ownership of this specific manager.
+/// A timestamp or an unrelated manager's status entry is immaterial.
+pub(crate) fn apply_is_unchanged(
+    existing: &DynamicObject,
+    projected: &DynamicObject,
+    resource: &Resource,
+    manager: &str,
+) -> Result<bool, RuntimeError> {
+    if normalized_object(existing, resource)? != normalized_object(projected, resource)? {
+        return Ok(false);
+    }
+    let before = manager_main_resource_entries(existing, manager, "Apply");
+    let after = manager_main_resource_entries(projected, manager, "Apply");
+    Ok(matches!((before.as_slice(), after.as_slice()), ([a], [b])
+        if a.api_version == b.api_version
+        && a.fields_type == b.fields_type
+        && a.fields_v1 == b.fields_v1
+        && manager_main_resource_entries(projected, manager, "Update").is_empty()))
+}
+
+fn normalized_object(object: &DynamicObject, resource: &Resource) -> Result<Value, RuntimeError> {
     let mut value = serde_json::to_value(object)
         .map_err(|error| RuntimeError::Kubernetes(error.to_string()))?;
     if let Some(map) = value.as_object_mut() {
+        // A typed Kubernetes list can omit kind and apiVersion on every
+        // item, while the very same object returned by PATCH carries both.
+        // Only normalize the top-level type for the API we actually queried.
+        let api = map.remove("apiVersion");
+        let kind = map.remove("kind");
+        if (api.is_some() || kind.is_some())
+            && (api.as_ref().and_then(Value::as_str) != Some(&resource.api_version)
+                || kind.as_ref().and_then(Value::as_str) != Some(&resource.kind))
+        {
+            return Err(RuntimeError::Kubernetes(
+                "unexpected object type in apply comparison".into(),
+            ));
+        }
         map.remove("status");
     }
     if let Some(metadata) = value.get_mut("metadata").and_then(Value::as_object_mut) {
@@ -1559,6 +1606,78 @@ mod tests {
                 .and_then(Value::as_str),
             Some(expected_version)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_item_without_type_and_identical_typed_dry_run_skip_the_write() -> TestResult {
+        let mut bare = object("new", "7", "apsides-example");
+        let item = bare.as_object_mut().ok_or("expected object")?;
+        item.remove("kind");
+        item.remove("apiVersion");
+        let desired = json!({"apiVersion":"v1","kind":"ConfigMap",
+            "metadata":{"name":"config","namespace":"workload"},"data":{"message":"new"}});
+        let typed = object("new", "7", "apsides-example");
+        let (client, calls) = wire_client(vec![object_list(&[bare], "7"), typed]);
+        client
+            .apply_ssa(&resource(desired.clone()), &desired)
+            .await?;
+        let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
+        assert_eq!(calls.len(), 2);
+        assert_conditional_apply(&calls[1], true, Some("uid-1"), "7")?;
+        Ok(())
+    }
+
+    #[test]
+    fn normalization_rejects_other_types_and_retains_nested_changes() -> TestResult {
+        let obj = object("new", "7", "apsides-example");
+        let compiled = resource(obj.clone());
+        for (field, value) in [("kind", "Service"), ("apiVersion", "v2")] {
+            let mut wrong = obj.clone();
+            wrong[field] = json!(value);
+            let wrong = serde_json::from_value(wrong)?;
+            assert!(normalized_object(&wrong, &compiled).is_err());
+        }
+        let before = normalized_object(&serde_json::from_value(obj.clone())?, &compiled)?;
+        let mut changed = obj;
+        changed["data"]["kind"] = json!("nested");
+        assert_ne!(
+            before,
+            normalized_object(&serde_json::from_value(changed)?, &compiled)?
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn relinquishing_a_shared_key_requires_a_write_despite_identical_data() -> TestResult {
+        let mut existing = object("same", "7", "apsides-example");
+        existing["data"]["shared"] = json!("kept");
+        existing["metadata"]["managedFields"][0]["fieldsV1"]["f:data"]["f:shared"] = json!({});
+        existing["metadata"]["managedFields"]
+            .as_array_mut()
+            .ok_or("fields")?
+            .push(json!({
+                "manager":"peer","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1",
+                "fieldsV1":{"f:data":{"f:shared":{}}}
+            }));
+        let mut projected = existing.clone();
+        projected["metadata"]["managedFields"][0]["fieldsV1"]["f:data"]
+            .as_object_mut()
+            .ok_or("data fields")?
+            .remove("f:shared");
+        let desired = json!({"apiVersion":"v1","kind":"ConfigMap",
+            "metadata":{"name":"config","namespace":"workload"},"data":{"message":"same"}});
+        let (client, calls) = wire_client(vec![
+            object_list(&[existing], "7"),
+            projected.clone(),
+            projected,
+        ]);
+        client
+            .apply_ssa(&resource(desired.clone()), &desired)
+            .await?;
+        let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
+        assert_eq!(calls.len(), 3);
+        assert_conditional_apply(&calls[2], false, Some("uid-1"), "7")?;
         Ok(())
     }
 

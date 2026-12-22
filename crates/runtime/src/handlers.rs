@@ -41,7 +41,7 @@ use crate::{Observation, RuntimeError};
 /// this one is written by the runtime itself, after a handler invocation
 /// succeeds, onto the handler's own *output* object, recording which input
 /// revision that output now reflects.
-pub(crate) const HANDLER_INPUT_REVISION_ANNOTATION: &str = "apsides.dev/handler-input-revision";
+pub(crate) use compiler_core::HANDLER_INPUT_REVISION_ANNOTATION;
 
 /// Converts one of `compiler_core::handler_budgets`' `u64` constants to
 /// `usize`.
@@ -123,17 +123,8 @@ fn compute_input_revision(
     handler: &Handler,
     inputs: &BTreeMap<String, Value>,
 ) -> Result<String, RuntimeError> {
-    let mut outputs = handler.outputs.clone();
-    outputs.sort();
-    compiler_core::digest(&json!({
-        "handlerId": handler.id,
-        "bundleSha256": handler.bundle_sha256,
-        "export": handler.export,
-        "outputs": outputs,
-        "trigger": handler.trigger.input,
-        "inputs": inputs,
-    }))
-    .map_err(|error| RuntimeError::Plan(error.to_string()))
+    compiler_core::handler_input_revision(handler, inputs)
+        .map_err(|error| RuntimeError::Plan(error.to_string()))
 }
 
 /// `event = { id, trigger, inputs: {<inputId>: {data}} }`; `id` is a hash
@@ -497,6 +488,12 @@ fn upstream_handlers<'plan>(plan: &'plan CompiledPlan, handler: &Handler) -> BTr
 }
 
 impl HandlerState {
+    fn can_drive_rollout(&self) -> bool {
+        // Handler dispatch may read a fully confirmed last commit. A rollout
+        // additionally needs a current observation throughout the chain.
+        self.current_revision.is_some() && self.is_settled()
+    }
+
     /// Settled: nothing queued or failed, and every declared output agrees
     /// on the revision this cycle's observations compute. `known_revision`
     /// only ever holds a revision all outputs carried -- set after a fully
@@ -524,6 +521,13 @@ impl HandlerState {
                     self.known_revision.as_ref() == Some(current)
                 })
     }
+}
+
+pub(crate) struct HandlerCycle {
+    pub(crate) conditions: Vec<RuntimeCondition>,
+    /// Observations collected before dispatch cannot reflect this cycle's
+    /// commits. These output inputs must wait for a fresh settled observation.
+    pub(crate) pending_inputs: BTreeSet<String>,
 }
 
 pub(crate) struct HandlerRuntime {
@@ -728,8 +732,7 @@ impl HandlerRuntime {
     /// "Delivery", and review item E: reconciles and inventory publishing
     /// must never be starved by a busy handler queue). Returns the
     /// conditions to fold into the cycle's existing conditions list, or
-    /// `Err` only for a fatal error (`RuntimeError::Terminating` /
-    /// `RuntimeError::Platform`) that must abort the whole reconcile cycle
+    /// `Err` only for a fatal error that must abort the whole reconcile cycle
     /// the same way a reconciler resource apply does -- every other
     /// failure is already folded into a `RuntimeCondition` plus backoff
     /// before this returns.
@@ -741,13 +744,25 @@ impl HandlerRuntime {
         output_uids: &BTreeMap<String, String>,
         client: &Client,
         controller: &crate::production::ProductionController,
-    ) -> Result<Vec<RuntimeCondition>, RuntimeError> {
+    ) -> Result<HandlerCycle, RuntimeError> {
         let mut conditions = Vec::new();
         self.detect_triggers(plan, observations, client, &mut conditions)
             .await;
-        self.dispatch_ready(plan, applied, output_uids, controller, &mut conditions)
-            .await?;
-        Ok(conditions)
+        let settled = self.confirmed_handlers(plan, applied, HandlerState::is_settled);
+        let pending_inputs = self.pending_inputs(plan, applied);
+        self.dispatch_ready(
+            plan,
+            applied,
+            output_uids,
+            controller,
+            &settled,
+            &mut conditions,
+        )
+        .await?;
+        Ok(HandlerCycle {
+            conditions,
+            pending_inputs,
+        })
     }
 
     async fn detect_triggers(
@@ -839,12 +854,54 @@ impl HandlerRuntime {
         EnqueueOutcome::New
     }
 
-    /// The ids of every handler currently [`HandlerState::is_settled`].
-    fn settled_handlers(&self) -> BTreeSet<String> {
-        self.states
+    // A downstream checkpoint can agree with the previous outputs
+    // while their writer is queued. Include every dependency, irrespective
+    // of declaration order. The compiler bounds the acyclic graph to 16 handlers.
+    fn confirmed_handlers(
+        &self,
+        plan: &CompiledPlan,
+        applied: &BTreeSet<String>,
+        ready: fn(&HandlerState) -> bool,
+    ) -> BTreeSet<String> {
+        let mut settled = BTreeSet::new();
+        loop {
+            let count = settled.len();
+            for handler in &plan.ir.handlers {
+                if !settled.contains(&handler.id)
+                    && self.states.get(&handler.id).is_some_and(ready)
+                    && handler.outputs.iter().all(|id| applied.contains(id))
+                    && upstream_handlers(plan, handler)
+                        .iter()
+                        .all(|id| settled.contains(*id))
+                {
+                    settled.insert(handler.id.clone());
+                }
+            }
+            if settled.len() == count {
+                return settled;
+            }
+        }
+    }
+
+    fn pending_inputs(&self, plan: &CompiledPlan, applied: &BTreeSet<String>) -> BTreeSet<String> {
+        let settled = self.confirmed_handlers(plan, applied, HandlerState::can_drive_rollout);
+        let confirmed: BTreeSet<_> = plan
+            .ir
+            .handlers
             .iter()
-            .filter(|(_, state)| state.is_settled())
-            .map(|(id, _)| id.clone())
+            .filter(|h| settled.contains(&h.id))
+            .flat_map(|h| h.outputs.iter())
+            .collect();
+        plan.ir
+            .inputs
+            .iter()
+            .filter(|i| {
+                i.mode == InputMode::Output
+                    && i.managed_resource_id
+                        .as_ref()
+                        .is_none_or(|id| !confirmed.contains(id))
+            })
+            .map(|i| i.id.clone())
             .collect()
     }
 
@@ -868,13 +925,9 @@ impl HandlerRuntime {
         None
     }
 
-    /// Whether queued `handler` may run as far as its upstreams go: always
-    /// for a handler reading no other handler's output; otherwise only when
-    /// every upstream was settled at the start of this cycle (`settled`)
-    /// *and* the queued event was rebuilt or confirmed from this cycle's
-    /// observations -- an event left over from an earlier cycle (say, one
-    /// whose own inputs are not `Available` now) may hold a snapshot taken
-    /// while an upstream was only partially committed.
+    /// Require confirmation of the queued event against this cycle's inputs
+    /// for every handler, including roots queued during backoff. Also require
+    /// every upstream writer to have settled before this cycle's dispatch.
     fn upstream_gate_open(
         &self,
         plan: &CompiledPlan,
@@ -882,9 +935,6 @@ impl HandlerRuntime {
         settled: &BTreeSet<String>,
     ) -> bool {
         let upstreams = upstream_handlers(plan, handler);
-        if upstreams.is_empty() {
-            return true;
-        }
         let Some(state) = self.states.get(&handler.id) else {
             return false;
         };
@@ -911,13 +961,10 @@ impl HandlerRuntime {
         applied: &BTreeSet<String>,
         output_uids: &BTreeMap<String, String>,
         controller: &crate::production::ProductionController,
+        settled: &BTreeSet<String>,
         conditions: &mut Vec<RuntimeCondition>,
     ) -> Result<(), RuntimeError> {
         let ids: Vec<String> = self.queue_order.iter().cloned().collect();
-        // Taken before any dispatch: a handler dispatched in this same cycle
-        // stays unsettled for the rest of it, since this cycle's
-        // observations of its outputs predate its commit.
-        let settled = self.settled_handlers();
         let mut dispatched_one = false;
         for handler_id in ids {
             let Some(handler) = plan
@@ -937,7 +984,7 @@ impl HandlerRuntime {
             if blocked_by_backoff {
                 continue;
             }
-            if let Some(reason_code) = self.dispatch_blocker(plan, handler, applied, &settled) {
+            if let Some(reason_code) = self.dispatch_blocker(plan, handler, applied, settled) {
                 conditions.push(RuntimeCondition {
                     reason_code: reason_code.into(),
                     resource_name: Some(handler_id.clone()),
@@ -1087,9 +1134,7 @@ impl HandlerRuntime {
                     &outcome,
                 );
                 outcome.map_err(|error| match error {
-                    RuntimeError::Terminating | RuntimeError::Platform(_) => {
-                        InvokeCommitError::Fatal(error)
-                    }
+                    error if error.aborts_cycle() => InvokeCommitError::Fatal(error),
                     other => InvokeCommitError::Code(format!("HANDLER_COMMIT_FAILED:{other}")),
                 })
             }
@@ -1190,6 +1235,19 @@ mod tests {
                 .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
                 .collect(),
             resource_version: "1".into(),
+        }
+    }
+
+    #[test]
+    fn revision_requires_the_exact_declared_input_set() {
+        let handler = handler("sync", &["settings"], &["flags"]);
+        assert!(compute_input_revision(&handler, &BTreeMap::new()).is_err());
+        for ids in [vec!["wrong"], vec!["settings", "extra"]] {
+            let snapshots = ids
+                .into_iter()
+                .map(|id| (id.to_owned(), json!({})))
+                .collect();
+            assert!(compute_input_revision(&handler, &snapshots).is_err());
         }
     }
 
@@ -1824,8 +1882,98 @@ mod tests {
                 plan,
                 find(plan, "derive")?,
                 &applied,
-                &runtime.settled_handlers(),
+                &runtime.confirmed_handlers(plan, &applied, HandlerState::is_settled),
             ))
+        }
+
+        #[tokio::test]
+        async fn root_retry_needs_current_available_inputs_and_claims() -> TestResult {
+            let plan = plan()?;
+            for missing in [
+                Observation::Missing,
+                Observation::Unauthorized,
+                Observation::Unavailable("test timeout".into()),
+            ] {
+                let mut runtime = runtime_for(&plan)?;
+                let (client, _) = wire(vec![]);
+                let mut inputs = observations("new");
+                let root = find(&plan, "fetch-raw")?;
+                let applied = BTreeSet::from(["raw-a".to_owned(), "raw-b".to_owned()]);
+                let check = |rt: &HandlerRuntime, seen: &BTreeSet<String>| {
+                    rt.dispatch_blocker(&plan, root, seen, &BTreeSet::new())
+                };
+                runtime
+                    .detect_triggers(&plan, &inputs, &client, &mut Vec::new())
+                    .await;
+                assert_eq!(
+                    check(&runtime, &BTreeSet::new()),
+                    Some("handler-output-not-ready")
+                );
+                inputs.insert("settings".into(), missing);
+                runtime
+                    .detect_triggers(&plan, &inputs, &client, &mut Vec::new())
+                    .await;
+                assert!(check(&runtime, &applied).is_some());
+                runtime
+                    .detect_triggers(&plan, &observations("new"), &client, &mut Vec::new())
+                    .await;
+                assert_eq!(check(&runtime, &applied), None);
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn last_commit_without_current_inputs_cannot_drive_a_mixed_rollout() -> TestResult {
+            let plan = plan()?;
+            let mut runtime = runtime_for(&plan)?;
+            let applied: BTreeSet<_> = plan.ir.outputs.iter().map(|o| o.id.clone()).collect();
+            let raw = runtime.states.entry("fetch-raw".into()).or_default();
+            raw.known_revision = Some("new".into());
+            raw.current_revision = Some("new".into());
+            // A transient read failure on raw-b leaves derive with only
+            // a confirmed old checkpoint and no current input revision.
+            let derive = runtime.states.entry("derive".into()).or_default();
+            derive.known_revision = Some("old".into());
+            derive.outputs_confirmed_without_inputs = true;
+            assert!(derive.is_settled());
+            assert_eq!(
+                runtime.pending_inputs(&plan, &applied),
+                BTreeSet::from(["derived".into()])
+            );
+            let upstream = runtime.states.get_mut("fetch-raw").ok_or("upstream")?;
+            upstream.current_revision = None;
+            upstream.outputs_confirmed_without_inputs = true;
+            assert_eq!(runtime.pending_inputs(&plan, &applied), applied);
+            Ok(())
+        }
+
+        #[test]
+        fn rollouts_wait_for_the_entire_output_chain_and_live_claims() -> TestResult {
+            let plan = plan()?;
+            let mut runtime = runtime_for(&plan)?;
+            let mut applied: BTreeSet<_> = plan.ir.outputs.iter().map(|o| o.id.clone()).collect();
+            for id in ["fetch-raw", "derive"] {
+                let state = runtime.states.entry(id.into()).or_default();
+                state.known_revision = Some("previous".into());
+                state.current_revision = Some("previous".into());
+            }
+            let pending =
+                |rt: &HandlerRuntime, seen: &BTreeSet<String>| rt.pending_inputs(&plan, seen);
+            assert!(pending(&runtime, &applied).is_empty());
+            let upstream = runtime.states.get_mut("fetch-raw").ok_or("missing state")?;
+            upstream.current_revision = Some("next".into());
+            assert_eq!(pending(&runtime, &applied), applied);
+            runtime
+                .states
+                .get_mut("fetch-raw")
+                .ok_or("missing state")?
+                .known_revision = Some("next".into());
+            assert!(pending(&runtime, &applied).is_empty());
+            applied.remove("raw-b");
+            let held = pending(&runtime, &applied);
+            assert!(held.contains("derived") && held.contains("raw-a") && held.contains("raw-b"));
+            assert!(!held.contains("settings"));
+            Ok(())
         }
 
         #[test]
@@ -1869,7 +2017,7 @@ mod tests {
                     &plan,
                     find(&plan, "fetch-raw")?,
                     &applied,
-                    &runtime.settled_handlers()
+                    &runtime.confirmed_handlers(&plan, &applied, HandlerState::is_settled)
                 ),
                 None,
                 "the upstream itself is never held by the gate"

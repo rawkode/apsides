@@ -12,7 +12,7 @@ mod request;
 mod surface;
 mod transition;
 
-use crate::{Result, cli, report};
+use crate::{Result, cli, commands::fleet::activation::Authority, report};
 use cluster::{DeploymentContext, connect};
 use outcome::{already_committed_report, deployment_report, review_transition};
 use protocol::{complete_transition, selected_session};
@@ -26,11 +26,14 @@ use transition::{ExistingTransition, check_existing, default_transition, verify_
 /// stage of the protected transition protocol is blocked.
 pub fn command(arguments: &cli::Deploy) -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
-    let outcome = runtime.block_on(deploy(arguments))?;
+    let outcome = runtime.block_on(deploy(arguments, None))?;
     report::emit(&outcome)
 }
 
-async fn deploy(arguments: &cli::Deploy) -> Result<Value> {
+pub(crate) async fn deploy(
+    arguments: &cli::Deploy,
+    authority: Option<&Authority>,
+) -> Result<Value> {
     let resize_capacity = arguments.capacity == Some(cli::Capacity::Resize);
     platform::install_rustls_ring_provider()?;
     let inventory = crate::connection::connect().await?;
@@ -39,12 +42,16 @@ async fn deploy(arguments: &cli::Deploy) -> Result<Value> {
         issued,
         verified,
         compatibility,
-    } = connect(artifact.path(), artifact.expected_digest()).await?;
+    } = connect(artifact.path(), artifact.expected_digest(), authority).await?;
     let platform = issued.platform().clone();
     let domain = &verified.compiled().ir.domain;
     let executor = executor_id(arguments)?;
     let registry = platform.load_registry().await?;
     let policy_digest = compiler_core::digest(&platform.load_policy(&domain.id).await?.value)?;
+    if let Some(auth) = authority {
+        auth.check_entry(&registry, &policy_digest)?;
+        auth.check_deployment_access(&platform).await?;
+    }
     let transition_id = match &arguments.transition {
         Some(transition) => transition.clone(),
         None => default_transition(
@@ -54,10 +61,8 @@ async fn deploy(arguments: &cli::Deploy) -> Result<Value> {
             &policy_digest,
         )?,
     };
-    verify_resumed_intents(
-        &arguments.ownership_intents,
-        registry.value.transitions.get(&transition_id),
-    )?;
+    let stored = registry.value.transitions.get(&transition_id);
+    verify_resumed_intents(&arguments.ownership_intents, stored)?;
     let existing = check_existing(
         &registry.value,
         &transition_id,
@@ -66,7 +71,7 @@ async fn deploy(arguments: &cli::Deploy) -> Result<Value> {
         &policy_digest,
     )?;
     if resize_capacity {
-        capacity::require_target(&existing, registry.value.transitions.get(&transition_id))?;
+        capacity::require_target(&existing, stored)?;
     }
     let resumed = matches!(&existing, ExistingTransition::Resume);
     let reserved = match existing {
@@ -86,9 +91,9 @@ async fn deploy(arguments: &cli::Deploy) -> Result<Value> {
                 inventory.as_ref(),
                 registry,
                 &verified,
-                &transition_id,
-                &executor,
+                (&transition_id, &executor),
                 &arguments.ownership_intents,
+                authority,
             )
             .await?
         }
@@ -102,6 +107,7 @@ async fn deploy(arguments: &cli::Deploy) -> Result<Value> {
         &transition_id,
         &executor,
         resize_capacity,
+        authority,
     )
     .await?;
     let (live, session) = if resumed && issued.identity().preview.is_some() {
@@ -116,6 +122,7 @@ async fn deploy(arguments: &cli::Deploy) -> Result<Value> {
         inventory.as_ref(),
         &transition_id,
         &executor,
+        authority,
     )
     .await?;
     Ok(deployment_report(

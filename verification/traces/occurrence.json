@@ -1,0 +1,21 @@
+{
+  "uncertainEffect": [
+    "!accept 2", "accept 1", "!accept 1", "!accept 2", "send 1",
+    "effect 1", "crash", "recover", "!send 1", "!confirm 2",
+    "confirm 1", "!accept 1", "accept 2"
+  ],
+  "lateEffect": [
+    "accept 1", "send 1", "crash", "recover", "!confirm 1", "!send 1",
+    "effect 1", "!absent 1", "confirm 1"
+  ],
+  "replayAfterEviction": [
+    "accept 1", "send 1", "effect 1", "confirm 1",
+    "accept 2", "send 2", "effect 2", "confirm 2",
+    "accept 3", "send 3", "effect 3", "confirm 3",
+    "crash", "recover", "!accept 1", "!accept 2", "!accept 3"
+  ],
+  "retryBudget": [
+    "accept 1", "send 1", "absent 1", "send 1", "absent 1",
+    "crash", "recover", "!send 1", "!accept 2"
+  ]
+}

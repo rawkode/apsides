@@ -182,6 +182,8 @@ secretConsumers.manage(new Deployment({
       { name: "sidecar", image: "example.test/sidecar", env: [
         { name: "USER", valueFrom: { secretKeyRef: { name: "database-app", key: "username" } } },
         { name: "REPEATED", valueFrom: { secretKeyRef: { name: "database-app", key: "uri" } } },
+        { name: "UID", valueFrom: { fieldRef: { fieldPath: "metadata.uid" } } },
+        { name: "PUBLIC", valueFrom: { configMapKeyRef: { name: "database-app", key: "public" } } },
       ] },
     ] },
   } },
@@ -192,6 +194,15 @@ equal(Object.keys(secretSeed).sort().join(","), "uri,username,value", "all requi
 equal(secretSeed.uri, secretSeed.value, "required keys contain deterministic synthetic data");
 const otherNamespace = fixtureInputData(secretIr.inputs[0]!, secretIr.resources.map((resource) => ({ ...resource, namespace: "other" })));
 equal(Object.keys(otherNamespace).join(","), "value", "Secret refs in another namespace do not add keys");
+
+const configInput = { ...secretIr.inputs[0]!, kind: "ConfigMap" };
+const publicSeed = fixtureInputData(configInput, secretIr.resources);
+equal(Object.keys(publicSeed).sort().join(","), "public,value", "only the matching public key is seeded");
+equal(publicSeed.public, publicSeed.value, "deterministic selected key");
+for (const other of [{ ...configInput, namespace: "other" }, { ...configInput, name: "other" }]) {
+  equal(Object.keys(fixtureInputData(other, secretIr.resources)).join(","), "value", "ignore unrelated consumers");
+}
+throws(() => deploymentWithEnv([{ name: "NOT=NAME", value: "flag" }]), "invalid Deployment environment");
 
 const originalData: Record<string, string> = { key: "before" };
 const snapDomain = domain("snapshot");
@@ -246,13 +257,31 @@ environment.manage(deploymentWithEnv([
   { name: "PGRST_DB_SCHEMAS", value: "public" },
   { name: "EMPTY_ALLOWED", value: "" },
   { name: "PGRST_DB_URI", valueFrom: { secretKeyRef: { name: "database-app", key: "uri" } } },
+  { name: "POD_UID", valueFrom: { fieldRef: { fieldPath: "metadata.uid" } } },
+  { name: "FEATURE", valueFrom: { configMapKeyRef: { name: "catalogue.v1", key: "flags-1.2" } } },
 ]), { source });
 const normalizedEnv = (environment.toIR().resources[0]?.desired as unknown as {
   spec: { template: { spec: { containers: readonly ContainerDefinition[] } } };
 }).spec.template.spec.containers[0]?.env;
 equal(normalizedEnv?.[0]?.name, "PGRST_DB_SCHEMAS", "literal environment name is preserved");
 equal("value" in normalizedEnv![1]! ? normalizedEnv![1]!.value : undefined, "", "empty literal environment values are supported");
-equal("valueFrom" in normalizedEnv![2]! ? normalizedEnv![2]!.valueFrom.secretKeyRef.key : undefined, "uri", "Secret key reference is normalized");
+equal(normalizedEnv?.[2]?.valueFrom?.secretKeyRef?.key, "uri", "Secret key reference is normalized");
+equal(normalizedEnv?.[3]?.valueFrom?.fieldRef?.fieldPath, "metadata.uid", "Pod identity survives");
+equal(normalizedEnv?.[4]?.valueFrom?.configMapKeyRef?.key, "flags-1.2", "public key survives");
+throws(() => deploymentWithEnv([
+  // @ts-expect-error Arbitrary downward API references are outside the contract.
+  { name: "HOST", valueFrom: { fieldRef: { fieldPath: "status.hostIP" } } },
+]), "v1 Pod UID");
+throws(() => deploymentWithEnv([
+  // @ts-expect-error Exactly one source may supply a variable.
+  { name: "MIX", valueFrom: { fieldRef: { fieldPath: "metadata.uid" }, secretKeyRef: { name: "s", key: "b" } } },
+]), "exactly one reference");
+throws(() => deploymentWithEnv([
+  { name: "RESERVED", valueFrom: { configMapKeyRef: { name: "apsides-environment", key: "profile" } } },
+]), "reserved configuration");
+throws(() => deploymentWithEnv([
+  { name: "BAD", valueFrom: { configMapKeyRef: { name: "catalogue", key: "../other" } } },
+]), "valid key");
 assert(Object.isFrozen(normalizedEnv) && Object.isFrozen(normalizedEnv?.[2]), "environment snapshot is immutable");
 throws(() => deploymentWithEnv([
   { name: "DUPLICATE", value: "one" },
@@ -619,3 +648,114 @@ throws(() => constrained.manage(new ConfigMap({ metadata: { name: "two", namespa
   handler("summarize", derived.id, [derived.id], []);
   equal(value.toIR().handlers.length, 3, "a rejected handler leaves no trace; the acyclic chain is kept");
 }
+
+const hardenedPod = (pod: unknown, container: unknown) => new Deployment({
+  metadata: { name: "api", namespace: "workload" },
+  spec: {
+    selector: { matchLabels: { app: "api" } },
+    template: {
+      metadata: { labels: { app: "api" } },
+      spec: {
+        securityContext: pod,
+        automountServiceAccountToken: false,
+        containers: [{ name: "api", image: "example.test/api", securityContext: container }],
+      },
+    },
+  },
+} as never);
+const nonRoot = { runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, seccompProfile: { type: "RuntimeDefault" } };
+const noEscalation = { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } };
+hardenedPod(nonRoot, noEscalation);
+throws(() => hardenedPod({ ...nonRoot, runAsUser: 0 }, noEscalation), "runAsUser");
+throws(() => hardenedPod({ ...nonRoot, runAsNonRoot: false }, noEscalation), "non-root");
+throws(() => hardenedPod({ ...nonRoot, seccompProfile: { type: "Unconfined" } }, noEscalation), "RuntimeDefault");
+throws(() => hardenedPod(nonRoot, { ...noEscalation, allowPrivilegeEscalation: true }), "no escalation");
+throws(() => hardenedPod(nonRoot, { ...noEscalation, capabilities: { drop: ["ALL"], add: ["SYS_ADMIN"] } }), "add");
+
+const scratch = { name: "scratch", emptyDir: { medium: "Memory", sizeLimit: "4Mi" } };
+const tmp = { name: "scratch", mountPath: "/tmp" };
+const probe = { path: "/flags", port: 8080 };
+const worker = {
+  name: "worker",
+  image: "example.test/worker",
+  command: ["/bin/serve"],
+  args: ["--port=8080"],
+  ports: [{ containerPort: 8080 }],
+  securityContext: { ...noEscalation, readOnlyRootFilesystem: true },
+  volumeMounts: [tmp],
+  readinessProbe: { httpGet: probe, periodSeconds: 3 },
+};
+const servingPod = (container = {}, volume: unknown = scratch) => new Deployment({
+  metadata: { name: "api", namespace: "workload" },
+  spec: {
+    selector: { matchLabels: { app: "api" } },
+    template: {
+      metadata: { labels: { app: "api" } },
+      spec: { volumes: [volume], containers: [{ ...worker, ...container }] },
+    },
+  },
+} as never);
+servingPod();
+
+const namedHealth = { httpGet: { path: "/", port: "http" } };
+const exposed = { containerPort: 8080, name: "http", protocol: "TCP" };
+const probed = (container: object, options = {}) => new Deployment({
+  metadata: { name: "api", namespace: "workload" },
+  spec: {
+    ...options,
+    selector: { matchLabels: { app: "api" } },
+    template: {
+      metadata: { labels: { app: "api" } },
+      spec: { containers: [{ name: "api", image: "example.test/api", ports: [exposed], ...container }] },
+    },
+  },
+} as never);
+for (const revisionHistoryLimit of [undefined, 0, 3, 2_147_483_647]) {
+  const chart = domain("guestbook");
+  chart.manage(probed({
+    readinessProbe: namedHealth, livenessProbe: { httpGet: probe },
+  }, revisionHistoryLimit === undefined ? {} : { revisionHistoryLimit }), { source });
+  const desired = chart.toIR().resources[0]!.desired as unknown as {
+    spec: { revisionHistoryLimit?: number; template: { spec: { containers: {
+      readinessProbe: typeof namedHealth; livenessProbe: { httpGet: typeof probe };
+    }[] } } };
+  };
+  const app = desired.spec.template.spec.containers[0]!;
+  equal(Object.hasOwn(desired.spec, "revisionHistoryLimit"), revisionHistoryLimit !== undefined, "preserve omission");
+  equal(desired.spec.revisionHistoryLimit, revisionHistoryLimit, "preserve rollback history");
+  equal(app.readinessProbe.httpGet.port, "http", "preserve port name");
+  equal(app.livenessProbe.httpGet.port, 8080, "preserve port number");
+  equal(Object.hasOwn(app.livenessProbe, "periodSeconds"), false, "leave probe defaults to Kubernetes");
+}
+for (const revisionHistoryLimit of [-1, 2_147_483_648, 0.5, "3", null]) {
+  throws(() => probed({}, { revisionHistoryLimit }), "revisionHistoryLimit");
+}
+for (const field of ["readinessProbe", "livenessProbe"]) {
+  for (const name of ["123", "HTTP", "-bad", "bad-", "bad--port", "bad_port", "a".repeat(16)]) {
+    throws(() => probed({
+      ports: [{ ...exposed, name }], [field]: { httpGet: { path: "/", port: name } },
+    }), "TCP port");
+  }
+  for (const ports of [
+    [{ ...exposed, name: "other" }],
+    [{ ...exposed, protocol: "UDP" }],
+    [exposed, { ...exposed, containerPort: 80 }],
+  ]) throws(() => probed({ ports, [field]: namedHealth }), "TCP port");
+  throws(() => probed({ ports: [exposed, exposed], [field]: { httpGet: probe } }), "TCP port");
+  throws(() => probed({ [field]: { httpGet: { ...probe, host: "other" } } }), "host");
+  throws(() => probed({ [field]: { httpGet: { ...probe, httpHeaders: [] } } }), "httpHeaders");
+  throws(() => probed({ [field]: { exec: { command: ["probe"] } } }), "exec");
+  throws(() => probed({ [field]: { httpGet: probe, periodSeconds: 2_147_483_648 } }), "periodSeconds");
+  throws(() => probed({ [field]: { httpGet: { ...probe, path: "//other" } } }), "local path");
+}
+throws(() => servingPod({}, { name: "scratch", hostPath: { path: "/tmp" } }), "hostPath");
+throws(() => servingPod({}, { ...scratch, emptyDir: { medium: "Memory", sizeLimit: "0Mi" } }), "Mi limit");
+throws(() => servingPod({ volumeMounts: [{ ...tmp, subPath: "config" }] }), "subPath");
+throws(() => servingPod({ volumeMounts: [{ ...tmp, mountPath: "/etc" }] }), "at /tmp");
+throws(() => servingPod({ volumeMounts: [{ ...tmp, name: "wrong" }] }), "must match");
+throws(() => servingPod({ securityContext: { ...noEscalation, readOnlyRootFilesystem: false } }), "must be true");
+throws(() => servingPod({ command: [""] }), "invalid command");
+throws(() => servingPod({ args: ["bad\0word"] }), "invalid command");
+throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, host: "other" } } }), "host");
+throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, port: 80 } } }), "TCP port");
+throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, path: "//other" } } }), "local path");

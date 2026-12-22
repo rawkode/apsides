@@ -30,15 +30,16 @@ share it, and every controller applies a Landlock lockdown at startup. Each
 scenario checks this before creating its cluster.
 
 ```sh
-cuenv task acceptancePrepare   # build, release and sign the five releases
+cuenv task acceptancePrepare   # build, release and sign the six releases
 cuenv task acceptanceTest      # run every scenario, one kind cluster each
 cuenv task acceptanceCheck     # Clippy for the suite
 ```
 
 `acceptancePrepare` generates the CloudNativePG types, builds releases of
 `examples/cnpg/initial`, `examples/cnpg`, `examples/cnpg/cleanup`,
-`crates/acceptance/programs/cnpg-owner` and
-`crates/acceptance/programs/handler-output` with `aps build` and `aps release`,
+`crates/acceptance/programs/cnpg-owner`,
+`crates/acceptance/programs/handler-output` and
+[`examples/reactive`](../../examples/reactive/README.md) with `aps build` and `aps release`,
 attests each release's `release.json` through an in-process Sigstore stand-in
 created for that run (`crates/test-sigstore`: a throwaway certificate
 authority and transparency log, no network and no external program), as a
@@ -49,14 +50,36 @@ It verifies every release with `aps verify-release`, fetches the CloudNativePG
 1.30.0 operator manifest and accepts it only with its pinned SHA-256. It writes
 `work/acceptance/inputs.json`, which `acceptanceTest` passes to the scenarios as
 `APSIDES_ACCEPTANCE_INPUTS`. A scenario fails, and never skips, when that file is
-missing.
+missing. Regenerate earlier v1 inputs with `cuenv task acceptancePrepare`. The v2 file includes the signed shop release.
 
-CI prepares once in the `acceptance-prepare` job and hands the releases, with
-the `aps` that built them, to four `acceptance` matrix jobs, each running one
-cuenv task with `--test-threads=1`: `acceptanceUpgradeTest` (P0, uncertain
-writer, ownership collision with live preview), `acceptancePhasesTest`,
-`acceptanceCleanupTest` and `acceptanceCredentialsTest` (which also runs the
-handler scenario).
+The [checks workflow](../../.github/workflows/check.yml) prepares once in
+`acceptance-prepare` and hands the releases and their `aps` executable to seven
+`acceptance` matrix jobs. Each runs one task with `--test-threads=1`.
+
+| Task | Scenarios |
+|---|---|
+| `acceptanceUpgradeTest` | P0, uncertain writer and ownership collision with live preview |
+| `acceptancePhasesTest` | Interrupted upgrades |
+| `acceptanceCleanupTest` | Finalizers, cleanup and UID replacement |
+| `acceptanceCredentialsTest` | Runtime credentials and handler output |
+| `acceptanceReactiveTest` | Twelve live shop decisions, Pod HTTP checks, rollout and controller restart |
+| `acceptanceArgoTest` | Argo CD with EU and US staging profiles |
+| `acceptanceFluxTest` | Flux with EU and US staging profiles |
+
+The [partner scenarios](../../compatibility/partners.rs) also need the pinned
+[Python dependency](../../scripts/fleet-requirements.txt), the public fixture
+cache prepared by `fleetFixtures` and access to the documented registry images.
+They deploy the signed handler example, observe a proposal and exercise a private
+Git change, drift, restart and rollback on a fresh cluster for each partner
+and profile. Inspect `partner.json` alongside the enclosing scenario report.
+The [standalone controller labs](../../compatibility/README.md) and
+[operator profile tests](../../compatibility/operators/README.md) have separate
+evidence. They cannot substitute for these four kind results.
+
+The [manual CLI signing procedure](../../scripts/release/README.md) requires
+the nine native scenario reports. It does not attest partner qualification.
+The [fleet checks](../ROADMAP.md#how-to-verify-a-change) exercise additional
+controls, including the external deployment protocol and model replay.
 
 Each scenario creates its own cluster named `aps-acc-…` with a kubeconfig in a
 private temporary directory, and deletes it when it ends, including on failure.
@@ -71,6 +94,24 @@ Services, `ServiceAccount`s, volume claims, `ConfigMap` names, Roles,
 RoleBindings, CNPG Clusters and Events; never Secrets or kubeconfigs). Every
 Secret value, rollout key and token the scenario knows is redacted from these
 files before they are written. CI uploads only this directory.
+
+### Diagnosing a cleanup stop
+
+Both cleanup scenarios require the successor's transition to reach Cleaning
+with a single Releasing claim for the original Backup UID. The unclaimed
+control must keep its own UID. If either stop fails, inspect the scenario's
+`report.json` and the corresponding redacted log.
+
+- In `cleanup-finalizer`, an early exit ends polling immediately. Check
+  `aps-deploy-successor-pending.stderr.log` for the last CLI diagnostic.
+  The test only releases its own finalizer on the original deleting Backup.
+- In `cleanup-replacement`, check `aps-deploy-successor-held.stderr.log`.
+  The report distinguishes the CLI exit result, the expected admission
+  message, the stored phase and the UID pin. A failure before the DELETE
+  hold leaves the replacement check untested.
+
+The Rust checks run `cuenv task acceptanceUnitTest` for these observer
+regressions and the other acceptance tests that need no cluster.
 
 ## Scenarios and §28 rows
 
@@ -100,6 +141,7 @@ files before they are written. CI uploads only this directory.
 | | (e) The disclosed `sensitive-revision-change-observable` gap holds: adding a key to the observed Secret rolls the API out to a new revision and removing it restores the original one | Exercise the runtime credential outside scope (the disclosed profile) |
 | | (f), (g) The proxy Pod and `ServiceAccount` are unchanged throughout, and the token, the pull secret and every other Secret value or rollout key appear nowhere in `aps` output, controller logs or the inventory database | Inspect artifacts, logs, metrics, and inventory |
 | `handlers::a_handler_commits_exactly_its_owned_keys_and_seeds_across_a_restart` | Deploys `crates/acceptance/programs/handler-output`, whose first handler (no egress) copies every key of the observed `handler-source` `ConfigMap` into its output `handler-derived`, and whose second handler, chained on `handler-derived`, writes that output's whole `data` as one `entries` key of `handler-summary`. (1) The first invocation writes exactly the input's keys, with the `apsides.dev/handler-input-revision` annotation; the handler field manager owns those keys and the annotation, and the reconciler's manager owns the labels. (2) Changing the input drops the key the handler no longer writes and changes the revision. (3) A key another field manager adds survives the next commit and is never co-owned by the handler manager. After each of (1)-(3), `handler-summary` records exactly the `handler-derived` data that step settled on, owned by the handler manager. (4) Deleting the controller Pod leaves both outputs' `resourceVersion` unchanged: the restarted controller seeds both revisions from the annotations and rewrites nothing | Change a handler's trigger input and restart the controller |
+| [`reactive::shop_decisions_reach_every_replica_and_survive_restart`](../../crates/acceptance/tests/kind/reactive.rs) | Deploy the signed shop in `shop-staging`. Check all twelve input checkpoints and outputs. Read `/flags` by port-forward to both Pods and compare the UID and public values with the reviewed fixture. Replaying equivalent spellings must keep the same two Pods. Turning checkout off must advance one Deployment generation and replace both Pods. Restart the writer and recheck all twelve decisions and both responses. Require the replacement to process a new spelling of the disabled setting without another rollout. | Run the twelve-handler example on its original image and prove the effective value on every replica. |
 
 ### Which interruption points are proven
 
@@ -110,7 +152,10 @@ because its old object is still at the previous phase. Every later registry
 write of that run is denied, so the run cannot persist anything past P. The
 scenario polls the registry every 200 ms and sends SIGKILL to `aps` as soon as P
 is stored. If the next registry write comes first, the denial makes `aps` exit
-with the hold's message, and the scenario records which of the two happened.
+with the hold's message. The transition may reach P and the CLI may exit
+between polls. In that case the scenario requires a failed exit with the
+specific denial and confirms P by reading the registry after exit. A
+timeout kill before the scenario observes P fails the check.
 Either way, the stop falls somewhere between the write into P and `aps`'s next
 registry write. It covers Kubernetes objects `aps` may have created or changed
 in between, and any claim rows it published before its denied write. It is not

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -107,6 +110,32 @@ class PackageCliTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["cwd"], root)
             self.assertEqual(run.call_args.kwargs["env"]["CI"], "1")
 
+    def test_packaged_deno_uses_installed_modules_without_rewriting_verified_assets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = root / "deno.json"
+            config.write_text('{"workspace":["pkg"],"nodeModulesDir":"auto"}')
+            store = root / "node_modules/.deno"
+            store.mkdir(parents=True)
+            for name in (".setup-cache.bin", ".deno.lock", "dependency.js"):
+                (store / name).write_bytes(b"test")
+            package_cli._freeze_javascript(root)
+            self.assertEqual(json.loads(config.read_bytes()), {"workspace": ["pkg"], "nodeModulesDir": "manual"})
+            self.assertEqual(list(store.iterdir()), [store / "dependency.js"])
+            self.assertIn("node_modules/.deno/dependency.js", package_cli.asset_entries(root))
+
+    def test_freeze_rejects_symlinked_store(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "deno.json").write_text("{}")
+            (root / "node_modules").mkdir()
+            (root / "node_modules/.deno").symlink_to(root)
+            marker = root / ".setup-cache.bin"
+            marker.write_text("untouched")
+            with self.assertRaises(package_cli.PackagingError):
+                package_cli._freeze_javascript(root)
+            self.assertEqual(marker.read_text(), "untouched")
+
     def test_install_rejects_an_unpinned_deno_host(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -137,6 +166,33 @@ class PackageCliTests(unittest.TestCase):
             self.assertTrue(output.parent.is_dir())
             self.assertFalse(output.exists())
 
+    def test_build_wrapper_preserves_arguments_and_remaps_only_known_roots(self):
+        with tempfile.TemporaryDirectory(prefix="rustc test ") as tmp:
+            source = Path(tmp).resolve()
+            cache = source.parent / "cargo cache"
+            original = dict(os.environ, RUSTC_WRAPPER="other", RUSTC_WORKSPACE_WRAPPER="other",
+                            CARGO_HOME=str(cache))
+            env = package_cli.rust_environment(source, original)
+            self.assertEqual(env["RUSTC_WORKSPACE_WRAPPER"], "")
+            self.assertEqual(original["RUSTC_WORKSPACE_WRAPPER"], "other")
+            self.assertEqual(original["RUSTC_WRAPPER"], "other")
+            wrapper = env["RUSTC_WRAPPER"]
+            self.assertEqual(Path(wrapper), ROOT / "scripts/release/rustc.sh")
+            # Substitute a local argument recorder for rustc, including -vV
+            # probes made before Cargo has selected a crate.
+            def arguments(directory):
+                command = [wrapper, sys.executable, "-c", "import json,sys; print(json.dumps(sys.argv[1:]))",
+                           "--crate-name", "small", "a path/file.rs"]
+                return json.loads(subprocess.check_output(
+                    command, env=dict(env, CARGO_MANIFEST_DIR=str(directory))))
+
+            flags = ["--crate-name", "small", "a path/file.rs"]
+            registry = f"--remap-path-prefix={cache}/registry/src=/cargo/registry/src"
+            self.assertEqual(arguments(""), flags)
+            self.assertEqual(arguments(str(source) + "-other/crates/runtime"), [*flags, registry])
+            self.assertEqual(arguments(source / "crates/runtime"),
+                             [*flags, f"--remap-path-prefix={source}=/apsides", registry])
+
     def test_dev_profile_reads_the_cargo_debug_output(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -147,6 +203,10 @@ class PackageCliTests(unittest.TestCase):
                 selected = package_cli._build_cli(root, root / "target", "dev", "a" * 64)
             self.assertEqual(selected, executable)
             self.assertIn("dev", run.call_args.args[0])
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["RUSTC_WORKSPACE_WRAPPER"], "")
+            self.assertEqual(env["APS_REMAP_ROOT"], str(root.resolve()))
+            self.assertEqual(Path(env["RUSTC_WRAPPER"]), ROOT / "scripts/release/rustc.sh")
 
 
 if __name__ == "__main__":

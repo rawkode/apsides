@@ -296,6 +296,18 @@ fn handler_output_label_is_rejected_on_any_other_resource() -> TestResult {
 }
 
 #[test]
+fn output_bootstrap_cannot_claim_even_a_matching_checkpoint() -> TestResult {
+    let mut value = fixture();
+    let compiled = plan(&value)?;
+    let handler = compiled.ir.handlers.first().ok_or("missing handler")?;
+    let inputs = std::collections::BTreeMap::from([("settings".to_string(), json!({"mode":"on"}))]);
+    let checkpoint = handler_input_revision(handler, &inputs)?;
+    value["resources"][1]["desired"]["metadata"]["annotations"] =
+        json!({(HANDLER_INPUT_REVISION_ANNOTATION): checkpoint});
+    expect_err(&value, "reserved handler checkpoint")
+}
+
+#[test]
 fn handler_output_resource_must_carry_no_data() -> TestResult {
     let mut value = fixture();
     value["resources"][1]["desired"]["data"] = json!({"leaked": "value"});
@@ -518,6 +530,37 @@ fn two_handlers_cannot_write_the_same_output() -> TestResult {
         "timeoutMillis": 30000, "maxHeapBytes": 67_108_864, "bundleSha256": "1".repeat(64), "source": source(),
     }));
     expect_err(&value, "already has a writer handler")
+}
+
+#[test]
+fn consumed_outputs_need_a_writer_with_or_without_unrelated_handlers() -> TestResult {
+    for has_unrelated_handler in [false, true] {
+        let mut value = fixture();
+        value["reactions"] = json!([{
+            "id": "rollout-flags", "op": "rollout", "inputs": ["output-flags"],
+            "target": "api", "source": source()
+        }]);
+        if has_unrelated_handler {
+            value["handlers"][0]["outputs"] = json!([]);
+        } else {
+            value["handlers"] = json!([]);
+        }
+        expect_err(
+            &value,
+            "consumed output output-flags requires a writer handler",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn handlers_cannot_consume_an_output_without_a_declared_writer() -> TestResult {
+    let mut value = chained_fixture()?;
+    value["handlers"][0]["outputs"] = json!([]);
+    expect_err(
+        &value,
+        "consumed output output-flags requires a writer handler",
+    )
 }
 
 // --- B3: an output's rolloutOn test plan carries only the scenarios that

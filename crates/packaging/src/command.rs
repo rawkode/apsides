@@ -478,8 +478,11 @@ mod tests {
 
     #[test]
     fn streamed_lines_are_redacted_but_the_tail_stays_raw() -> TestResult {
-        let script = "i=0; while [ $i -lt 250 ]; do echo line $i; i=$((i+1)); done; \
-                      echo 'Authorization: Bearer sekret-value-1' >&2; printf 'no newline'; exit 3";
+        // Separate OS pipes have no ordering guarantee. Put the secret and
+        // the unterminated final line on the same stream as the prefix so
+        // the test has a deterministic tail even when the reader is delayed.
+        let script = "exec >&2; i=0; while [ $i -lt 250 ]; do echo line $i; i=$((i+1)); done; \
+                      echo 'Authorization: Bearer sekret-value-1'; printf 'no newline'; exit 3";
         let mut sink = Vec::new();
         let failure = sh(script)
             .stream_to(&mut sink)

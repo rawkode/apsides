@@ -28,6 +28,7 @@ export default defineConfig({
             { label: "Overview", slug: "index" },
             { label: "Getting started", slug: "getting-started" },
             { label: "Implementation status", slug: "reference/status" },
+            { label: "Environment-first roadmap", slug: "roadmap" },
           ],
         },
         {
@@ -45,6 +46,7 @@ export default defineConfig({
           items: [
             { label: "TypeScript authoring", slug: "guides/typescript-authoring" },
             { label: "Build and deploy", slug: "guides/build-and-deploy" },
+            { label: "Multi-cluster delivery", slug: "guides/environment-delivery" },
             { label: "Custom resources", slug: "guides/custom-resources" },
             { label: "Event handlers", slug: "guides/event-handlers" },
             { label: "Surface diff in CI", slug: "guides/surface-diff" },

@@ -12,8 +12,12 @@ pub(super) async fn complete_transition(
     inventory: &dyn inventory::InventoryStore,
     transition: &str,
     executor: &str,
+    authority: Option<&crate::commands::fleet::activation::Authority>,
 ) -> Result<inventory::VersionedInventory> {
-    let committed = Box::pin(drive_transition(session, verified, transition, executor)).await?;
+    let committed = Box::pin(drive_transition(
+        session, verified, transition, executor, authority,
+    ))
+    .await?;
     crate::connection::publish(session, inventory, &committed.value, transition).await
 }
 
@@ -24,10 +28,14 @@ pub(super) async fn selected_session(
     transition: &str,
     executor: &str,
     resize_capacity: bool,
+    authority: Option<&crate::commands::fleet::activation::Authority>,
 ) -> Result<platform::TransitionSession> {
     let session = platform
         .transition_session(verified, inventory, transition)
         .await?;
+    if let Some(auth) = authority {
+        auth.claim_recovery(&session).await?;
+    }
     if resize_capacity {
         Box::pin(capacity::resize_and_rebind(
             platform, session, verified, inventory, transition, executor,
@@ -43,10 +51,18 @@ async fn drive_transition(
     verified: &release::IntegrityVerifiedCandidate,
     transition: &str,
     executor: &str,
+    authority: Option<&crate::commands::fleet::activation::Authority>,
 ) -> Result<platform::Versioned<platform::NamespaceRegistry>> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
     loop {
         let registry = platform.load_registry().await?;
+        if let Some(auth) = authority {
+            let policy = platform
+                .load_policy(&verified.compiled().ir.domain.id)
+                .await?;
+            auth.registry(&registry, &compiler_core::digest(&policy.value)?)?;
+            auth.recheck().await?;
+        }
         let stored = registry
             .value
             .transitions
@@ -85,6 +101,9 @@ async fn drive_transition(
         match result {
             Ok(_) => {}
             Err(platform::Error::CapacityResizeRequired) => {
+                if authority.is_some() {
+                    return Err("writer topology exceeds admitted capacity. Stop and drain the run, then obtain a reviewed pre-quiescence resize for this allocation".into());
+                }
                 return Err(capacity::required_error(transition));
             }
             Err(platform::Error::Pending(reason)) if tokio::time::Instant::now() < deadline => {

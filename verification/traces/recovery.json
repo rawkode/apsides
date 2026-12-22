@@ -1,0 +1,13 @@
+{
+  "stopBeforeResume": [
+    "authorize 1", "!stop 0 1 0", "!stop 1 0 0", "!stop 1 1 1", "authorize 1",
+    "stop 1 1 0", "!authorize 1", "!resume 2", "crash", "restart", "review",
+    "!wrongSigner 2", "!wrongRevision 2", "!expired 2", "!resume 1", "resume 2",
+    "!authorize 1", "authorize 2", "crash", "restart", "authorize 2"
+  ],
+  "twoInterruptions": [
+    "stop 1 1 0", "review", "resume 2", "stop 1 1 0", "crash", "restart",
+    "!authorize 2", "!resume 3", "review", "!resume 1", "!resume 2", "resume 3",
+    "authorize 3", "!authorize 1", "!authorize 2"
+  ]
+}
