@@ -72,6 +72,7 @@ fn v2_opt_out_or_known_profile_are_valid_and_other_schemas_are_not() -> Result<(
     );
     let all_managed_targets = preview(vec![
         review_target("configmaps", "workload", "settings"),
+        review_target("persistentvolumeclaims", "workload", "data"),
         review_target("services", "workload", "service"),
         deployment_target("workload", "controller"),
     ]);

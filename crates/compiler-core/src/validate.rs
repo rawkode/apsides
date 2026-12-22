@@ -1,9 +1,9 @@
 use crate::{
-    Capability, CompiledPlan, Effect, Error, HANDLER_OUTPUT_LABEL, HANDLER_TRIGGER_INPUT_CHANGED,
-    Handler, IR_SCHEMA, Input, InputMode, Ir, MAX_EGRESS_HOSTS, MAX_EGRESS_ROWS,
-    MAX_HANDLER_HEAP_BYTES, MAX_HANDLER_TIMEOUT_MILLIS, MAX_HANDLERS, Output, PermissionCeiling,
-    Provenance, Request, Resource, Result, SourceLocation, TestCase, canonical_bytes, digest,
-    parse_strict, resolve_resource_api,
+    Capability, CompiledPlan, DeletionPolicy, Effect, Error, HANDLER_OUTPUT_LABEL,
+    HANDLER_TRIGGER_INPUT_CHANGED, Handler, IR_SCHEMA, Input, InputMode, Ir, MAX_EGRESS_HOSTS,
+    MAX_EGRESS_ROWS, MAX_HANDLER_HEAP_BYTES, MAX_HANDLER_TIMEOUT_MILLIS, MAX_HANDLERS, Output,
+    PermissionCeiling, Provenance, Request, Resource, Result, SourceLocation, TestCase,
+    canonical_bytes, digest, parse_strict, resolve_resource_api,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,7 +32,7 @@ pub(crate) fn dns_label(value: &str, max: usize) -> bool {
             .all(|v| v.is_ascii_lowercase() || v.is_ascii_digit() || v == b'-')
 }
 
-fn object_name(value: &str) -> bool {
+pub(crate) fn object_name(value: &str) -> bool {
     value.len() <= 253 && value.split('.').all(|part| dns_label(part, 63))
 }
 
@@ -973,23 +973,29 @@ fn derive_resources(
         if resource.kind == "Deployment" {
             risks.insert("workload-template-modification".to_owned());
             risks.insert("workload-service-account-authority".to_owned());
-            if let Some(containers) = resource
-                .desired
-                .pointer("/spec/template/spec/containers")
-                .and_then(Value::as_array)
-            {
-                for container in containers {
-                    if container["image"]
-                        .as_str()
-                        .is_some_and(|image| !immutable_image(image))
-                    {
-                        risks.insert("mutable-workload-image".to_owned());
-                    }
-                    if container_uses_secret(container) {
-                        risks.insert("workload-secret-reference".to_owned());
-                    }
+            let pod = &resource.desired["spec"]["template"]["spec"];
+            for container in crate::schema::pod_containers(pod) {
+                if container["image"]
+                    .as_str()
+                    .is_some_and(|image| !immutable_image(image))
+                {
+                    risks.insert("mutable-workload-image".to_owned());
+                }
+                if container_uses_secret(container) {
+                    risks.insert("workload-secret-reference".to_owned());
                 }
             }
+            if pod["volumes"]
+                .as_array()
+                .is_some_and(|volumes| volumes.iter().any(|v| v.get("secret").is_some()))
+            {
+                risks.insert("workload-secret-reference".to_owned());
+            }
+        }
+        if resource.kind == "PersistentVolumeClaim"
+            && resource.lifecycle.deletion_policy == DeletionPolicy::Delete
+        {
+            risks.insert("persistent-data-deletion".to_owned());
         }
     }
     Ok(())

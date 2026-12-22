@@ -77,12 +77,7 @@ fn resource_api(resource: &ReviewResource) -> Result<compiler_core::ResolvedApiR
     if resource.kind == "Secret" {
         return Err(Error::Invalid("review resource API"));
     }
-    let builtin = match resource.kind.as_str() {
-        "ConfigMap" => Some(("v1", "", "configmaps")),
-        "Service" => Some(("v1", "", "services")),
-        "Deployment" => Some(("apps/v1", "apps", "deployments")),
-        _ => None,
-    };
+    let builtin = compiler_core::builtin_api(&resource.kind);
     let (api_group, plural) = match (builtin, &resource.api_resource) {
         (Some((api_version, api_group, plural)), None) if resource.api_version == api_version => {
             (api_group, plural)

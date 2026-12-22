@@ -15,7 +15,7 @@ const Api = () => {
 export default <Controller {...domainOptions}><Api /></Controller>;
 ```
 
-Import components and hooks from `@apsides/kubernetes`. `Controller` accepts explicit domain options: identity, workload/control namespaces, cluster binding, policy, enforcement, budgets, and optional force/prune defaults. Provenance is supplied by the compiler. `ConfigMap`, `Service`, and `Deployment` use the conservative Kubernetes-shaped definitions documented in the IR contract, plus optional `force` and `deletionPolicy` props. Deployment alone accepts `rolloutOn`.
+Import components and hooks from `@apsides/kubernetes`. `Controller` accepts explicit domain options: identity, workload/control namespaces, cluster binding, policy, enforcement, budgets, and optional force/prune defaults. Provenance is supplied by the compiler. `ConfigMap`, `Service`, `PersistentVolumeClaim` and `Deployment` use the conservative Kubernetes-shaped definitions documented in the IR contract, plus optional `force` and `deletionPolicy` props. The prune default never applies to a `PersistentVolumeClaim`. Deployment alone accepts `rolloutOn`.
 
 `useConfigMap({name, namespace?, id?})` and `useSecret(...)` declare named observed inputs. Their `.data` properties are opaque projection tokens, not values. `useResourceRef("ConfigMap")` creates a managed reference whose `.data` can participate in `rolloutOn`; bind it exactly once with `<ConfigMap ref={reference} ... />`. Deployment and Service refs are also supported for binding but have no data projection. Unbound, reused, wrong-kind, and foreign-render references fail compilation. Managed ConfigMap drift remains authoritative desired state, not a new accepted external revision.
 

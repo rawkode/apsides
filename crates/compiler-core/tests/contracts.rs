@@ -388,7 +388,7 @@ fn scratch_space_and_readiness_are_private_workload_effects() -> Result<()> {
         ),
         (
             "/volumes/0",
-            json!({"name":"cache","secret":{"secretName":"private"}}),
+            json!({"name":"cache","projected":{"sources":[{"serviceAccountToken":{"path":"token"}}]}}),
         ),
         ("/volumes/0/emptyDir/medium", json!("")),
         ("/volumes/0/emptyDir/sizeLimit", json!("0Mi")),
@@ -921,4 +921,222 @@ fn forced_resource_requires_exact_policy_acceptance_and_force_aware_evidence() -
     value["resources"][0]["force"] = json!(false);
     assert_eq!(plan(&value)?, baseline);
     Ok(())
+}
+
+fn stateful() -> Value {
+    let mut ir = fixture();
+    ir["reactions"] = json!([]);
+    let spec = &mut ir["resources"][0]["desired"]["spec"];
+    spec["strategy"] = json!({"type":"Recreate"});
+    let pod = &mut spec["template"]["spec"];
+    let image = pod["containers"][0]["image"].clone();
+    pod["terminationGracePeriodSeconds"] = json!(60);
+    pod["securityContext"] = json!({
+        "runAsNonRoot":true,"runAsUser":10001,"runAsGroup":10001,"fsGroup":10001,
+        "fsGroupChangePolicy":"OnRootMismatch","seccompProfile":{"type":"RuntimeDefault"}});
+    pod["volumes"] = json!([
+        {"name":"data","persistentVolumeClaim":{"claimName":"api-data"}},
+        {"name":"config","configMap":{"name":"api-config"}},
+        {"name":"keys","secret":{"secretName":"api","items":[{"key":"keys.json","path":"keys.json"}]}}
+    ]);
+    pod["initContainers"] = json!([{
+        "name":"keys","image":image,"command":["install","/etc/api/keys/keys.json","/var/lib/api/"],
+        "volumeMounts":[
+            {"name":"data","mountPath":"/var/lib/api"},
+            {"name":"keys","mountPath":"/etc/api/keys","readOnly":true}]
+    }]);
+    let app = &mut pod["containers"][0];
+    app["ports"] = json!([{"name":"http","containerPort":8080}]);
+    app["startupProbe"] =
+        json!({"httpGet":{"path":"/health","port":"http"},"periodSeconds":5,"failureThreshold":60});
+    app["volumeMounts"] = json!([
+        {"name":"data","mountPath":"/var/lib/api"},
+        {"name":"config","mountPath":"/etc/api/config","readOnly":true}]);
+    let source = ir["resources"][0]["source"].clone();
+    if let Some(resources) = ir["resources"].as_array_mut() {
+        resources.push(json!({
+            "id":"data","apiVersion":"v1","kind":"PersistentVolumeClaim","name":"api-data",
+            "namespace":"workload","desired":{"apiVersion":"v1","kind":"PersistentVolumeClaim",
+                "metadata":{"name":"api-data","namespace":"workload"},
+                "spec":{"accessModes":["ReadWriteOnce"],"storageClassName":"replicated",
+                    "resources":{"requests":{"storage":"20Gi"}}}},
+            "lifecycle":{"deletionPolicy":"orphan"},"source":source}));
+    }
+    ir
+}
+
+#[test]
+fn stateful_workloads_declare_storage_and_report_its_risks() -> TestResult {
+    let mut ir = stateful();
+    let compiled = plan(&ir)?;
+    for (verb, names) in [("patch", vec!["api-data"]), ("create", vec![])] {
+        assert!(compiled.capabilities.iter().any(|c| {
+            c.api_group.is_empty()
+                && c.resource == "persistentvolumeclaims"
+                && c.verb == verb
+                && c.names == names
+        }));
+    }
+    let risks = &compiled.indirect_risks;
+    assert!(risks.contains(&"workload-secret-reference".into()));
+    assert!(!risks.contains(&"persistent-data-deletion".into()));
+    assert!(!risks.contains(&"mutable-workload-image".into()));
+
+    ir["resources"][1]["lifecycle"]["deletionPolicy"] = json!("delete");
+    ir["resources"][0]["desired"]["spec"]["template"]["spec"]["initContainers"][0]["image"] =
+        json!("example.invalid/api:latest");
+    let compiled = plan(&ir)?;
+    let risks = &compiled.indirect_risks;
+    assert!(risks.contains(&"persistent-data-deletion".into()));
+    assert!(risks.contains(&"mutable-workload-image".into()));
+    assert!(
+        derive_surface(&compiled)
+            .images
+            .iter()
+            .any(|image| image.container == "keys" && !image.pinned)
+    );
+    Ok(())
+}
+
+fn rejects_each(ir: &Value, cases: Vec<(String, Value)>) -> TestResult {
+    for (path, rejected) in cases {
+        let mut invalid = ir.clone();
+        let (parent, field) = path.rsplit_once('/').ok_or("path")?;
+        let parent = invalid.pointer_mut(parent).ok_or("parent")?;
+        if let Some(items) = parent.as_array_mut() {
+            items[field.parse::<usize>()?] = rejected.clone();
+        } else {
+            parent[field] = rejected.clone();
+        }
+        assert!(plan(&invalid).is_err(), "{path} accepted {rejected}");
+    }
+    Ok(())
+}
+
+#[test]
+fn stateful_workloads_reject_wider_storage_and_pod_effects() -> TestResult {
+    let pod = "/resources/0/desired/spec/template/spec";
+    let claim = "/resources/1/desired/spec";
+    rejects_each(
+        &stateful(),
+        vec![
+            (format!("{claim}/accessModes"), json!([])),
+            (
+                format!("{claim}/accessModes"),
+                json!(["ReadWriteOnce", "ReadWriteOnce"]),
+            ),
+            (format!("{claim}/accessModes/0"), json!("Any")),
+            (format!("{claim}/storageClassName"), json!("")),
+            (format!("{claim}/resources"), json!({})),
+            (format!("{claim}/resources/requests/storage"), json!("0Gi")),
+            (
+                format!("{claim}/resources/requests/storage"),
+                json!("1.5Gi"),
+            ),
+            (
+                format!("{claim}/resources"),
+                json!({"requests":{"storage":"1Gi"},"limits":{"storage":"2Gi"}}),
+            ),
+            (
+                "/resources/0/desired/spec/strategy/type".into(),
+                json!("OnDelete"),
+            ),
+            (format!("{pod}/terminationGracePeriodSeconds"), json!(0)),
+            (format!("{pod}/securityContext/fsGroup"), json!(0)),
+            (
+                format!("{pod}/securityContext/fsGroupChangePolicy"),
+                json!("Never"),
+            ),
+            (format!("{pod}/volumes/0"), json!({"name":"data"})),
+            (
+                format!("{pod}/volumes/0"),
+                json!({"name":"data","hostPath":{"path":"/srv"}}),
+            ),
+            (
+                format!("{pod}/volumes/0"),
+                json!({"name":"data","persistentVolumeClaim":{"claimName":"api-data"},"configMap":{"name":"api-config"}}),
+            ),
+            (
+                format!("{pod}/volumes/0"),
+                json!({"name":"data","emptyDir":{"medium":"Memory","sizeLimit":"4Mi"}}),
+            ),
+            (format!("{pod}/volumes/1/name"), json!("data")),
+            (
+                format!("{pod}/volumes/1/configMap/name"),
+                json!("apsides-environment"),
+            ),
+            (
+                format!("{pod}/volumes/2/secret/items/0/path"),
+                json!("../keys.json"),
+            ),
+            (
+                format!("{pod}/volumes/2/secret/items/0/path"),
+                json!("/keys.json"),
+            ),
+            (format!("{pod}/volumes/2/secret/items/0/mode"), json!(511)),
+        ],
+    )
+}
+
+#[test]
+fn stateful_workloads_reject_wider_container_and_mount_effects() -> TestResult {
+    let pod = "/resources/0/desired/spec/template/spec";
+    rejects_each(
+        &stateful(),
+        vec![
+            (format!("{pod}/initContainers/0/name"), json!("api")),
+            (
+                format!("{pod}/initContainers/0/restartPolicy"),
+                json!("Always"),
+            ),
+            (
+                format!("{pod}/initContainers/0/securityContext"),
+                json!({"privileged":true}),
+            ),
+            (
+                format!("{pod}/initContainers/0/env"),
+                json!([{"name":"A","valueFrom":{"fieldRef":{"fieldPath":"status.hostIP"}}}]),
+            ),
+            (
+                format!("{pod}/initContainers/0/readinessProbe"),
+                json!({"httpGet":{"path":"/","port":8080}}),
+            ),
+            (
+                format!("{pod}/containers/0/startupProbe/failureThreshold"),
+                json!(0),
+            ),
+            (
+                format!("{pod}/containers/0/volumeMounts/1/name"),
+                json!("missing"),
+            ),
+            (
+                format!("{pod}/containers/0/volumeMounts/1/name"),
+                json!("data"),
+            ),
+            (
+                format!("{pod}/containers/0/volumeMounts/1/mountPath"),
+                json!("/"),
+            ),
+            (
+                format!("{pod}/containers/0/volumeMounts/1/mountPath"),
+                json!("etc/api"),
+            ),
+            (
+                format!("{pod}/containers/0/volumeMounts/1/mountPath"),
+                json!("/etc/../api"),
+            ),
+            (
+                format!("{pod}/containers/0/volumeMounts/1/mountPath"),
+                json!("/var/lib"),
+            ),
+            (
+                format!("{pod}/containers/0/volumeMounts/1/mountPath"),
+                json!("/var/lib/api/config"),
+            ),
+            (
+                format!("{pod}/containers/0/volumeMounts/1/subPath"),
+                json!("forge"),
+            ),
+        ],
+    )
 }

@@ -3,27 +3,6 @@ use super::invalid;
 use crate::{Result, validate::dns_label};
 use serde_json::Value;
 
-fn single(value: &Value) -> Option<&Value> {
-    match value.as_array()?.as_slice() {
-        [item] => Some(item),
-        _ => None,
-    }
-}
-
-fn valid_scratch(volume: &Value) -> bool {
-    let dir = &volume["emptyDir"];
-    volume["name"].as_str().is_some_and(|s| dns_label(s, 63))
-        && dir["medium"] == "Memory"
-        && dir["sizeLimit"]
-            .as_str()
-            .and_then(|s| s.strip_suffix("Mi"))
-            .is_some_and(|n| {
-                (1..=9).contains(&n.len())
-                    && !n.starts_with('0')
-                    && n.bytes().all(|b| b.is_ascii_digit())
-            })
-}
-
 // A probe resolves against its own container. Numeric strings are not
 // service names and must not silently acquire the meaning of a number.
 fn probe_port(target: &Value, container: &Value) -> bool {
@@ -65,10 +44,15 @@ fn valid_probe(probe: &Value, container: &Value) -> bool {
     });
     local
         && probe_port(&get["port"], container)
-        && probe.get("periodSeconds").is_none_or(|p| {
-            p.as_i64()
-                .is_some_and(|n| (1..=i64::from(i32::MAX)).contains(&n))
-        })
+        && ["periodSeconds", "failureThreshold"]
+            .iter()
+            .all(|field| probe.get(field).is_none_or(positive_i32))
+}
+
+fn positive_i32(value: &Value) -> bool {
+    value
+        .as_i64()
+        .is_some_and(|n| (1..=i64::from(i32::MAX)).contains(&n))
 }
 
 fn command_line(container: &Value, key: &str) -> bool {
@@ -84,29 +68,26 @@ fn command_line(container: &Value, key: &str) -> bool {
     })
 }
 
-pub(super) fn validate(pod: &Value, containers: &[Value], source: &str) -> Result<()> {
-    // Only a private, memory-backed /tmp is supported. No host or projected
-    // inputs, sidecar sharing, subPath, or arbitrary image path replacement.
-    let mut mounts = containers.iter().filter_map(|c| c.get("volumeMounts"));
-    match (pod.get("volumes"), mounts.next()) {
-        (None, None) => {}
-        (Some(v), Some(m))
-            if mounts.next().is_none()
-                && single(v).is_some_and(|volume| {
-                    valid_scratch(volume)
-                        && single(m).is_some_and(|mount| {
-                            volume["name"] == mount["name"] && mount["mountPath"] == "/tmp"
-                        })
-                }) => {}
-        _ => {
-            return Err(invalid(
-                source,
-                "expected one size-limited memory volume mounted once at /tmp",
-            ));
-        }
+const PROBES: [&str; 3] = ["startupProbe", "readinessProbe", "livenessProbe"];
+
+pub(super) fn validate(pod: &Value, source: &str) -> Result<()> {
+    if pod
+        .get("terminationGracePeriodSeconds")
+        .is_some_and(|seconds| !positive_i32(seconds))
+    {
+        return Err(invalid(
+            source,
+            "terminationGracePeriodSeconds must be a positive integer",
+        ));
     }
-    for container in containers {
-        for field in ["readinessProbe", "livenessProbe"] {
+    if pod["initContainers"].as_array().is_some_and(|init| {
+        init.iter()
+            .any(|container| PROBES.iter().any(|field| container.get(field).is_some()))
+    }) {
+        return Err(invalid(source, "an init container cannot declare a probe"));
+    }
+    for container in super::pod_containers(pod) {
+        for field in PROBES {
             if container
                 .get(field)
                 .is_some_and(|p| !valid_probe(p, container))

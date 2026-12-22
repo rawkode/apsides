@@ -90,7 +90,8 @@ impl DeploymentPreviewApproval {
                     && valid_name(&target.name)
                     && matches!(
                         (target.api_group.as_str(), target.resource.as_str()),
-                        ("", "configmaps" | "services") | ("apps", "deployments")
+                        ("", "configmaps" | "services" | "persistentvolumeclaims")
+                            | ("apps", "deployments")
                     )
             })
     }

@@ -33,6 +33,16 @@ fn custom_resource_risk_requires_explicit_ceiling_acceptance() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn persistent_data_deletion_is_a_known_risk() -> Result<()> {
+    let mut value = metadata()?;
+    let risk = "persistent-data-deletion".to_string();
+    value.enforcement.indirect_risks = vec![risk.clone()];
+    assert!(value.validate().is_err());
+    value.enforcement.runtime_ceiling.accepted_indirect_risks = vec![risk];
+    value.validate()
+}
+
 fn metadata() -> Result<ReviewMetadata> {
     let claim_scope = ClaimScope {
         registry_uid: "11111111-1111-4111-8111-111111111111".into(),

@@ -2,6 +2,7 @@ import {
   ConfigMap,
   Deployment,
   NamespacedResource,
+  PersistentVolumeClaim,
   Secret,
   Service,
   defineDomain,
@@ -759,3 +760,88 @@ throws(() => servingPod({ args: ["bad\0word"] }), "invalid command");
 throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, host: "other" } } }), "host");
 throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, port: 80 } } }), "TCP port");
 throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, path: "//other" } } }), "local path");
+
+const claim = (spec = {}) => new PersistentVolumeClaim({
+  metadata: { name: "api-data", namespace: "workload" },
+  spec: { accessModes: ["ReadWriteOnce"], storageClassName: "replicated", resources: { requests: { storage: "20Gi" } }, ...spec },
+} as never);
+{
+  const storage = defineDomain({
+    id: "storage", namespace: "workload", controlNamespace: "apsides-system",
+    clusterBinding: "local-fixture", policyRef: "platform/test", enforcement: "api-bound",
+    budgets, prune: true, provenance: { inputs: [{ path: "domain.ts", sha256: "0".repeat(64) }] },
+  });
+  storage.manage(claim(), { source });
+  equal(storage.toIR().resources[0]!.lifecycle.deletionPolicy, "orphan", "prune never deletes a claim");
+  storage.manage(new PersistentVolumeClaim({
+    metadata: { name: "cache", namespace: "workload" },
+    spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: "1Gi" } } },
+  }), { source, deletionPolicy: "delete" });
+  equal(storage.toIR().resources[1]!.lifecycle.deletionPolicy, "delete", "a claim can opt in to deletion");
+}
+throws(() => claim({ accessModes: [] }), "nonempty array");
+throws(() => claim({ accessModes: ["ReadWriteOnce", "ReadWriteOnce"] }), "distinct");
+throws(() => claim({ resources: { requests: { storage: "1.5Gi" } } }), "whole number");
+throws(() => claim({ volumeName: "existing" }), "volumeName");
+
+const statefulVolumes = [
+  { name: "data", persistentVolumeClaim: { claimName: "api-data" } },
+  { name: "config", configMap: { name: "api-config" } },
+  { name: "keys", secret: { secretName: "api", items: [{ key: "keys.json", path: "keys.json" }] } },
+];
+const prepare = {
+  name: "keys", image: "example.test/api", command: ["install"],
+  volumeMounts: [{ name: "data", mountPath: "/var/lib/api" }, { name: "keys", mountPath: "/etc/api/keys", readOnly: true }],
+};
+const serve = {
+  name: "api", image: "example.test/api", ports: [exposed],
+  startupProbe: { ...namedHealth, periodSeconds: 5, failureThreshold: 60 },
+  volumeMounts: [{ name: "data", mountPath: "/var/lib/api" }, { name: "config", mountPath: "/etc/api/config", readOnly: true }],
+};
+const statefulPod = ({ pod = {}, init = {}, app = {}, spec = {} } = {}) => new Deployment({
+  metadata: { name: "api", namespace: "workload" },
+  spec: {
+    strategy: { type: "Recreate" },
+    selector: { matchLabels: { app: "api" } },
+    template: {
+      metadata: { labels: { app: "api" } },
+      spec: {
+        terminationGracePeriodSeconds: 60,
+        securityContext: { ...nonRoot, fsGroup: 10001, fsGroupChangePolicy: "OnRootMismatch" },
+        volumes: statefulVolumes,
+        initContainers: [{ ...prepare, ...init }],
+        containers: [{ ...serve, ...app }],
+        ...pod,
+      },
+    },
+    ...spec,
+  },
+} as never);
+{
+  const chart = domain("stateful");
+  chart.manage(statefulPod(), { source });
+  const { spec } = chart.toIR().resources[0]!.desired as unknown as { spec: { strategy: unknown; template: { spec: Record<string, unknown> } } };
+  equal(JSON.stringify(spec.strategy), JSON.stringify({ type: "Recreate" }), "preserve strategy");
+  equal(spec.template.spec.terminationGracePeriodSeconds, 60, "preserve grace period");
+  equal((spec.template.spec.volumes as unknown[]).length, 3, "preserve volumes");
+  equal((spec.template.spec.initContainers as unknown[]).length, 1, "preserve init containers");
+}
+const config = statefulVolumes[1]!;
+throws(() => statefulPod({ spec: { strategy: { type: "OnDelete" } } }), "strategy.type");
+throws(() => statefulPod({ pod: { terminationGracePeriodSeconds: 0 } }), "terminationGracePeriodSeconds");
+throws(() => statefulPod({ pod: { securityContext: { ...nonRoot, fsGroup: 0 } } }), "fsGroup");
+throws(() => statefulPod({ pod: { volumes: [...statefulVolumes, config] } }), "unique");
+throws(() => statefulPod({ pod: { volumes: [...statefulVolumes, { name: "spare", configMap: { name: "spare" } }] } }), "must be mounted");
+throws(() => statefulPod({ pod: { volumes: [statefulVolumes[0], { name: "config", configMap: { name: "apsides-environment" } }, statefulVolumes[2]] } }), "reserved");
+throws(() => statefulPod({ pod: { volumes: [{ ...statefulVolumes[0], ...config }] } }), "exactly one source");
+throws(() => statefulPod({ pod: { volumes: [{ name: "keys", secret: { secretName: "api", items: [{ key: "a", path: "../a" }] } }] } }), "valid key");
+throws(() => statefulPod({ init: { name: "api" } }), "duplicate Deployment container name");
+throws(() => statefulPod({ init: { restartPolicy: "Always" } }), "restartPolicy");
+throws(() => statefulPod({ init: { ports: [exposed], readinessProbe: namedHealth } }), "cannot declare readinessProbe");
+throws(() => statefulPod({ app: { startupProbe: { ...namedHealth, failureThreshold: 0 } } }), "failureThreshold");
+for (const [mountPath, message] of [
+  ["/", "mount.mountPath"], ["etc/api", "absolute"], ["/etc/../api", "valid key"],
+  ["/var/lib", "separate"], ["/var/lib/api/config", "separate"], ["/var/lib/api", "separate"],
+] as const) {
+  throws(() => statefulPod({ app: { volumeMounts: [serve.volumeMounts[0], { name: "config", mountPath }] } }), message);
+}

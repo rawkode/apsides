@@ -86,6 +86,7 @@ fn risk(value: &str) -> bool {
             | "workload-service-account-authority"
             | "mutable-workload-image"
             | "workload-secret-reference"
+            | "persistent-data-deletion"
             | "external-input-writers-influence-rollout"
             | "secret-read-authority"
             | "rollout-key-read-authority"

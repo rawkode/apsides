@@ -45,10 +45,13 @@ fn digest(value: &str) -> bool {
     })
 }
 
-fn builtin(kind: &str) -> Option<(&'static str, &'static str, &'static str)> {
+/// The fixed `(apiVersion, group, plural)` of a builtin managed kind.
+#[must_use]
+pub fn builtin_api(kind: &str) -> Option<(&'static str, &'static str, &'static str)> {
     match kind {
         "ConfigMap" => Some(("v1", "", "configmaps")),
         "Service" => Some(("v1", "", "services")),
+        "PersistentVolumeClaim" => Some(("v1", "", "persistentvolumeclaims")),
         "Deployment" => Some(("apps/v1", "apps", "deployments")),
         _ => None,
     }
@@ -67,14 +70,14 @@ pub fn resolve_namespaced_api(
     let (derived_group, version) = api_version
         .split_once('/')
         .map_or(("", api_version), |(group, version)| (group, version));
-    let custom = builtin(kind_name).is_none();
+    let custom = builtin_api(kind_name).is_none();
     let valid_version = dns_label(version, 63);
     let valid_group = if custom {
         !derived_group.is_empty() && dns_subdomain(derived_group)
     } else {
         derived_group.is_empty() || dns_subdomain(derived_group)
     };
-    let builtin_matches = builtin(kind_name).is_none_or(|(version, group, resource)| {
+    let builtin_matches = builtin_api(kind_name).is_none_or(|(version, group, resource)| {
         api_version == version && api_group == group && plural == resource
     });
     if api_version.matches('/').count() > 1
@@ -109,7 +112,7 @@ pub fn resolve_resource_api(resource: &Resource) -> Result<ResolvedApiResource> 
             "Secret is observation-only and cannot be a managed resource".into(),
         ));
     }
-    match (builtin(&resource.kind), &resource.api_resource) {
+    match (builtin_api(&resource.kind), &resource.api_resource) {
         (Some((api_version, group, plural)), None) if resource.api_version == api_version => {
             resolve_namespaced_api(&resource.api_version, &resource.kind, group, plural)
         }
@@ -188,6 +191,10 @@ mod tests {
                 plural: "deployments".into(),
                 scope: ApiResourceScope::Namespaced,
             }
+        );
+        assert_eq!(
+            resolve_resource_api(&resource("v1", "PersistentVolumeClaim"))?.plural,
+            "persistentvolumeclaims"
         );
         let mut custom = resource("postgresql.cnpg.io/v1", "Cluster");
         custom.api_resource = Some(mapping());

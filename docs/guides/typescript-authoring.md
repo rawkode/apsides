@@ -63,11 +63,20 @@ Declare `rolloutOn` separately to replace Pods when the effective data changes.
 
 For a read-only root filesystem you can request one memory-backed `emptyDir`
 with a positive whole MiB limit such as `4Mi`. Mount it once at `/tmp` and
-include the scratch budget in the container memory limit. Shared mounts and
-additional volume sources fail compilation.
+include the scratch budget in the container memory limit.
 
-For HTTP `readinessProbe` and `livenessProbe`, use a local path such as `/`
-or `/health/ready`. A segment accepts letters, numbers, hyphens and underscores.
+Other volumes can hold a PersistentVolumeClaim, a ConfigMap or a Secret, each
+optionally with `items`. Mount every volume you declare, at an absolute path
+that neither contains nor sits inside another mount of the same container.
+Host paths, projected tokens, `subPath` and disk-backed `emptyDir` fail
+compilation. A Secret volume raises the same `workload-secret-reference` risk
+as a Secret key in `env`.
+
+`initContainers` run before the containers under the same security rules, and
+cannot declare probes.
+
+For HTTP `startupProbe`, `readinessProbe` and `livenessProbe`, use a local path
+such as `/` or `/health/ready`. A segment accepts letters, numbers, hyphens and underscores.
 Use a port number or name such as `http` that resolves to one declared TCP
 port in that container. A name may contain up to 15 lowercase ASCII letters,
 digits and interior hyphens. Include at least one letter and avoid consecutive
@@ -75,12 +84,28 @@ hyphens. Quoted numbers, host overrides, custom headers and other probe actions
 fail compilation.
 A failing readiness probe removes the Pod from ready endpoints. A failing
 liveness probe can restart the container. Keep external dependencies out of
-liveness checks.
+liveness checks. A startup probe holds back the other two until it passes. Set
+`failureThreshold` to allow a slow start.
 
 An optional `spec.revisionHistoryLimit` on a Deployment controls how many
 old ReplicaSets Kubernetes may keep after a rollout completes. Zero removes
 rollback history after cleanup. Omission leaves the server default in effect.
 Keep [release archives](../../crates/fleet/RETENTION.md) independently.
+
+## Keeping data
+
+`PersistentVolumeClaim` accepts `accessModes`, `storageClassName` and a storage
+request in whole Mi, Gi or Ti. Removing it from the program leaves the claim
+and its data in the cluster. The Controller's `prune` default does not change
+that. Set `deletionPolicy="delete"` on the claim itself to have it deleted, and
+expect the review to report `persistent-data-deletion`.
+
+A `ReadWriteOnce` claim attaches to one node. Give its Deployment
+`strategy: { type: "Recreate" }` so that the old Pod releases the claim before
+the new one starts. Choose it before the first deployment: Kubernetes refuses
+the change on a Deployment that already carries rolling update settings.
+
+## Commands and cluster tests
 
 `command` and `args` are reviewed string arrays. Treat values and flags as
 data. Do not interpolate user input into code. The shop fixture validates the
@@ -90,9 +115,9 @@ constant. Never serve credentials or sensitive configuration this way.
 For generic cluster tests the compiler seeds matching observed ConfigMap and
 Secret keys. It leaves handler-owned data to the handler. The test driver
 reports `FixtureRequired` before creating a cluster for unavailable keys,
-custom commands, arguments or health probes that the generic fixture
-image cannot satisfy. Exercise application behavior with the original image
-in a dedicated acceptance scenario.
+custom commands, arguments, health probes, init containers, claims or mounted
+files that the generic fixture image cannot satisfy. Exercise application
+behavior with the original image in a dedicated acceptance scenario.
 
 ## Hooks declare inputs
 

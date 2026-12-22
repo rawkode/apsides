@@ -31,6 +31,7 @@ fn projects_supported_lifecycle_resource_identities() -> Result<(), Error> {
     for (api_version, kind, api_group, plural) in [
         ("v1", "ConfigMap", "", "configmaps"),
         ("v1", "Service", "", "services"),
+        ("v1", "PersistentVolumeClaim", "", "persistentvolumeclaims"),
         ("apps/v1", "Deployment", "apps", "deployments"),
     ] {
         assert_eq!(

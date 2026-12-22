@@ -5,12 +5,21 @@
 use crate::{Error, REVISION_ANNOTATION, Resource, Result};
 use k8s_openapi::api::{
     apps::v1::Deployment,
-    core::v1::{ConfigMap, Service},
+    core::v1::{ConfigMap, PersistentVolumeClaim, Service},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+mod storage;
 mod workload;
+
+/// Every container of a Pod, those that run to completion first included.
+pub(crate) fn pod_containers(pod: &Value) -> impl Iterator<Item = &Value> {
+    ["initContainers", "containers"]
+        .into_iter()
+        .filter_map(|field| pod[field].as_array())
+        .flatten()
+}
 
 fn invalid(path: &str, message: &str) -> Error {
     Error::Invalid(format!("{path}: {message}"))
@@ -63,28 +72,61 @@ fn upstream_shape<T: DeserializeOwned + Serialize>(value: &Value, path: &str) ->
 }
 
 fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
+    if let Some(field) = path.strip_prefix("/spec/template/spec/initContainers/") {
+        return allowed_fields(&format!("/spec/template/spec/containers/{field}"), kind);
+    }
     match path {
         "" if kind == "ConfigMap" => Some(&["apiVersion", "kind", "metadata", "data"]),
         "" => Some(&["apiVersion", "kind", "metadata", "spec"]),
         "/metadata" => Some(&["name", "namespace", "labels", "annotations"]),
         "/spec" if kind == "Service" => Some(&["selector", "ports", "type"]),
         "/spec/ports/*" => Some(&["name", "port", "targetPort", "protocol"]),
-        "/spec" => Some(&["replicas", "revisionHistoryLimit", "selector", "template"]),
+        "/spec" if kind == "PersistentVolumeClaim" => {
+            Some(&["accessModes", "storageClassName", "resources"])
+        }
+        "/spec/resources" => Some(&["requests"]),
+        "/spec/resources/requests" => Some(&["storage"]),
+        "/spec" => Some(&[
+            "replicas",
+            "revisionHistoryLimit",
+            "strategy",
+            "selector",
+            "template",
+        ]),
+        "/spec/strategy" => Some(&["type"]),
         "/spec/selector" if kind == "Deployment" => Some(&["matchLabels"]),
         "/spec/template" => Some(&["metadata", "spec"]),
         "/spec/template/metadata" => Some(&["labels", "annotations"]),
         "/spec/template/spec" => Some(&[
             "serviceAccountName",
             "automountServiceAccountToken",
+            "terminationGracePeriodSeconds",
             "volumes",
+            "initContainers",
             "containers",
             "securityContext",
         ]),
-        "/spec/template/spec/volumes/*" => Some(&["name", "emptyDir"]),
+        "/spec/template/spec/volumes/*" => Some(&[
+            "name",
+            "emptyDir",
+            "persistentVolumeClaim",
+            "configMap",
+            "secret",
+        ]),
+        "/spec/template/spec/volumes/*/persistentVolumeClaim" => Some(&["claimName"]),
+        "/spec/template/spec/volumes/*/configMap" => Some(&["name", "items"]),
+        "/spec/template/spec/volumes/*/secret" => Some(&["secretName", "items"]),
+        "/spec/template/spec/volumes/*/configMap/items/*"
+        | "/spec/template/spec/volumes/*/secret/items/*" => Some(&["key", "path"]),
         "/spec/template/spec/volumes/*/emptyDir" => Some(&["medium", "sizeLimit"]),
-        "/spec/template/spec/securityContext" => {
-            Some(&["runAsNonRoot", "runAsUser", "runAsGroup", "seccompProfile"])
-        }
+        "/spec/template/spec/securityContext" => Some(&[
+            "runAsNonRoot",
+            "runAsUser",
+            "runAsGroup",
+            "fsGroup",
+            "fsGroupChangePolicy",
+            "seccompProfile",
+        ]),
         "/spec/template/spec/containers/*" => Some(&[
             "name",
             "image",
@@ -96,14 +138,21 @@ fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
             "command",
             "args",
             "volumeMounts",
+            "startupProbe",
             "readinessProbe",
             "livenessProbe",
             "securityContext",
         ]),
-        "/spec/template/spec/containers/*/volumeMounts/*" => Some(&["name", "mountPath"]),
-        "/spec/template/spec/containers/*/readinessProbe"
-        | "/spec/template/spec/containers/*/livenessProbe" => Some(&["httpGet", "periodSeconds"]),
-        "/spec/template/spec/containers/*/readinessProbe/httpGet"
+        "/spec/template/spec/containers/*/volumeMounts/*" => {
+            Some(&["name", "mountPath", "readOnly"])
+        }
+        "/spec/template/spec/containers/*/startupProbe"
+        | "/spec/template/spec/containers/*/readinessProbe"
+        | "/spec/template/spec/containers/*/livenessProbe" => {
+            Some(&["httpGet", "periodSeconds", "failureThreshold"])
+        }
+        "/spec/template/spec/containers/*/startupProbe/httpGet"
+        | "/spec/template/spec/containers/*/readinessProbe/httpGet"
         | "/spec/template/spec/containers/*/livenessProbe/httpGet" => Some(&["path", "port"]),
         "/spec/template/spec/containers/*/ports/*" => Some(&["name", "containerPort", "protocol"]),
         "/spec/template/spec/containers/*/envFrom/*" => {
@@ -248,6 +297,9 @@ pub(crate) fn validate_resource(resource: &Resource) -> Result<()> {
     match (resource.kind.as_str(), resource.api_resource.is_some()) {
         ("ConfigMap", false) => upstream_shape::<ConfigMap>(value, &source)?,
         ("Service", false) => upstream_shape::<Service>(value, &source)?,
+        ("PersistentVolumeClaim", false) => {
+            upstream_shape::<PersistentVolumeClaim>(value, &source)?;
+        }
         ("Deployment", false) => upstream_shape::<Deployment>(value, &source)?,
         (_, true) => {
             if !value.is_object()
@@ -281,8 +333,10 @@ pub(crate) fn validate_resource(resource: &Resource) -> Result<()> {
             "only ClusterIP Service effects are supported",
         ));
     }
-    if resource.kind == "Deployment" {
-        deployment_contract(value, &source)?;
+    match resource.kind.as_str() {
+        "PersistentVolumeClaim" => storage::validate_claim(&value["spec"], &source)?,
+        "Deployment" => deployment_contract(value, &source)?,
+        _ => {}
     }
     Ok(())
 }
@@ -319,7 +373,16 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
     {
         return Err(invalid(source, "invalid Deployment revisionHistoryLimit"));
     }
-    deployment_env_contract(value, source)?;
+    if value.pointer("/spec/strategy").is_some_and(|strategy| {
+        strategy["type"] != "Recreate" && strategy["type"] != "RollingUpdate"
+    }) {
+        return Err(invalid(
+            source,
+            "strategy type must be Recreate or RollingUpdate",
+        ));
+    }
+    let pod = &value["spec"]["template"]["spec"];
+    deployment_env_contract(pod, source)?;
     let containers = value
         .pointer("/spec/template/spec/containers")
         .and_then(Value::as_array)
@@ -327,9 +390,10 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
     if containers.is_empty() {
         return Err(invalid(source, "at least one container is required"));
     }
-    workload::validate(&value["spec"]["template"]["spec"], containers, source)?;
+    workload::validate(pod, source)?;
+    storage::validate_volumes(pod, source)?;
     let mut names = std::collections::BTreeSet::new();
-    for container in containers {
+    for container in pod_containers(pod) {
         if container["name"].as_str().is_none_or(str::is_empty)
             || container["image"].as_str().is_none_or(str::is_empty)
             || !names.insert(container["name"].as_str())
@@ -353,8 +417,12 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
             }
         }
     }
-    if let Some(policy) = value.pointer("/spec/template/spec/securityContext") {
-        for key in ["runAsUser", "runAsGroup"] {
+    pod_security_contract(pod, source)
+}
+
+fn pod_security_contract(pod: &Value, source: &str) -> Result<()> {
+    if let Some(policy) = pod.get("securityContext") {
+        for key in ["runAsUser", "runAsGroup", "fsGroup"] {
             if policy.get(key).is_some_and(|v| {
                 v.as_i64()
                     .is_none_or(|id| !(1..=2_147_483_647).contains(&id))
@@ -366,14 +434,20 @@ fn deployment_contract(value: &Value, source: &str) -> Result<()> {
             }
         }
         if policy
+            .get("fsGroupChangePolicy")
+            .is_some_and(|change| change != "OnRootMismatch" && change != "Always")
+        {
+            return Err(invalid(source, "unsupported fsGroupChangePolicy"));
+        }
+        if policy
             .get("seccompProfile")
             .is_some_and(|profile| *profile != serde_json::json!({"type":"RuntimeDefault"}))
         {
             return Err(invalid(source, "only RuntimeDefault seccomp is supported"));
         }
     }
-    if value
-        .pointer("/spec/template/spec/securityContext/runAsNonRoot")
+    if pod
+        .pointer("/securityContext/runAsNonRoot")
         .is_some_and(|value| value != true)
     {
         return Err(invalid(source, "runAsNonRoot must be true when declared"));
@@ -400,22 +474,20 @@ fn valid_env_source(source: &Value) -> bool {
             && name
                 .split('.')
                 .all(|part| crate::validate::dns_label(part, 63))
-    }) && reference["key"].as_str().is_some_and(|key| {
-        (1..=253).contains(&key.len())
-            && key != "."
-            && !key.starts_with("..")
-            && key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
-    })
+    }) && reference["key"].as_str().is_some_and(data_key)
 }
 
-fn deployment_env_contract(value: &Value, source: &str) -> Result<()> {
-    let containers = value
-        .pointer("/spec/template/spec/containers")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid(source, "Deployment containers are required"))?;
-    for container in containers {
+fn data_key(key: &str) -> bool {
+    (1..=253).contains(&key.len())
+        && key != "."
+        && !key.starts_with("..")
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+}
+
+fn deployment_env_contract(pod: &Value, source: &str) -> Result<()> {
+    for container in pod_containers(pod) {
         let Some(env) = container.get("env").and_then(Value::as_array) else {
             continue;
         };

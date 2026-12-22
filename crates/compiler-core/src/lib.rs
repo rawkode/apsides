@@ -31,7 +31,9 @@ pub use kubernetes_version::{
     parse_server_version,
 };
 pub use model::*;
-pub use resource_api::{ResolvedApiResource, resolve_namespaced_api, resolve_resource_api};
+pub use resource_api::{
+    ResolvedApiResource, builtin_api, resolve_namespaced_api, resolve_resource_api,
+};
 pub use review::review_documents;
 pub use rollout::*;
 pub use semantic::*;

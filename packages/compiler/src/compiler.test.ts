@@ -113,6 +113,12 @@ try {
   assert.equal(JSON.stringify(consumesSecret), beforeFixtures, "fixture seeds do not mutate production IR");
   consumer.namespace = "other";
   assert.deepEqual(Object.keys(buildFixtureOutputs(consumesSecret).fixtures.inputs[0]?.data ?? {}), ["value"]);
+  const prepared = structuredClone(production);
+  const preparedPod = prepared.resources.find((resource: {id:string}) => resource.id === "api").desired.spec.template.spec;
+  preparedPod.initContainers = [{name:"prepare",image:"example.invalid/api",env:[{name:"TOKEN",valueFrom:{secretKeyRef:{name:"secret",key:"token"}}}]}];
+  const preparedOutputs = buildFixtureOutputs(prepared);
+  assert.deepEqual(preparedOutputs.fixtures.workloadSubstitutions[0]?.containers.map(container => container.name), ["prepare","api"]);
+  assert.ok(Object.hasOwn(preparedOutputs.fixtures.inputs[0]?.data ?? {}, "token"));
   const forced = structuredClone(production);
   forced.resources.find((resource: {id:string}) => resource.id === "api").force = true;
   const forcedCoverage = buildFixtureOutputs(forced).coverage;

@@ -34,8 +34,9 @@ its jobs complete on the candidate under review.
   per-resource choice requiring explicit policy acceptance, including custom
   resources. Managed Secrets remain unsupported; Secret inputs are observed.
 - `@apsides/kubernetes` provides the bounded TSX authoring surface for Controllers,
-  ConfigMaps, Services, Deployments, declared inputs, rollout reactions, and
-  event handlers (`<On>`, `useHandlerOutput`). IR schema `apsides.dev/ir/v2`
+  ConfigMaps, Services, PersistentVolumeClaims, Deployments, declared inputs,
+  rollout reactions, and event handlers (`<On>`, `useHandlerOutput`). IR schema
+  `apsides.dev/ir/v2`
   carries `handlers`, `outputs`, `output`-mode inputs and
   `domain.minKubernetesVersion`; see the [IR contract](/reference/ir-contract/).
 - The compiler bundles each handler module from the source lock, twice, and
