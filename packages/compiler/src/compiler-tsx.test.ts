@@ -71,8 +71,24 @@ try {
   assert.ok(bundleMap.sources.includes("apsides:/source/api.tsx"));
   assert.ok(bundleMap.sources.includes("apsides:/source/program.tsx"));
 
+  const cluster = await fixture({ "cluster.tsx": `import { Controller } from "@apsides/kubernetes";
+import { StatefulSet } from "@apsides/kubernetes/apps/v1.ts";
+import { Namespace } from "@apsides/kubernetes/core/v1.ts";
+import { ClusterRole } from "@apsides/kubernetes/rbac.authorization.k8s.io/v1.ts";
+export default (
+  <Controller id="cluster" namespace="workload" controlNamespace="apsides-system" clusterBinding="fixture" policyRef="platform/test" enforcement="api-bound" budgets={{maxResources:8,maxInputs:8,maxReactions:8,maxObjectBytes:32768,maxQueueDepth:8,maxConcurrentRequests:2}}>
+    <Namespace metadata={{name:"team"}} />
+    <ClusterRole metadata={{name:"reader"}} rules={[{apiGroups:[""],resources:["pods"],verbs:["get"]}]} />
+    <StatefulSet metadata={{name:"db",namespace:"workload"}} spec={{serviceName:"db",selector:{matchLabels:{app:"db"}},template:{metadata:{labels:{app:"db"}},spec:{containers:[{name:"db",image:"example.invalid/db@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}}} />
+  </Controller>
+);
+` }, "cluster.tsx");
+  await compileApsides(cluster.sourcePath, cluster.output);
+  const clusterIr = JSON.parse(await readFile(join(cluster.output, "ir.json"), "utf8"));
+  assert.deepEqual(clusterIr.resources.map((resource: { kind: string; namespace?: string }) => [resource.kind, resource.namespace]).sort(), [["ClusterRole", undefined], ["Namespace", undefined], ["StatefulSet", "workload"]]);
+
   const inputs = JSON.parse(await readFile(join(first.output, "build-inputs.json"), "utf8"));
-  assert.deepEqual(inputs.sdk.files.map((file: { path: string }) => file.path), ["compiler.ts", "handler.ts", "index.ts", "jsx-dev-runtime.ts", "jsx-runtime.ts", "model.ts", "runtime.ts"]);
+  assert.deepEqual(inputs.sdk.files.map((file: { path: string }) => file.path).filter((path: string) => !path.startsWith("api/")), ["compiler.ts", "handler.ts", "index.ts", "jsx-dev-runtime.ts", "jsx-runtime.ts", "model.ts", "runtime.ts"]);
   assert.deepEqual(inputs.toolchain.oxc.options.jsx, { development: true, importSource: "@apsides/kubernetes", runtime: "automatic" });
   assert.equal(inputs.toolchain.oxc.options.filename, "apsides:/source/<logical-path>");
   assert.deepEqual(inputs.typecheck.config, { importMap: "generated-local-sdk-only", jsx: "react-jsxdev", jsxImportSource: "@apsides/kubernetes" });

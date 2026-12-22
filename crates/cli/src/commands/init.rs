@@ -102,6 +102,27 @@ fn write_stage(stage: &Path) -> Result<()> {
     for (name, contents) in SDK_FILES {
         fs::write(sdk.join(name), contents)?;
     }
+    copy_kubernetes_modules(&sdk.join("api"))
+}
+
+/// Copies the generated `<group>/<version>.ts` modules.
+fn copy_kubernetes_modules(destination: &Path) -> Result<()> {
+    let source = crate::assets::root()?.join("packages/kubernetes/src/api");
+    for group in fs::read_dir(&source).map_err(|_| "Apsides Kubernetes modules are unavailable")? {
+        let group = group?;
+        if !group.file_type()?.is_dir() {
+            continue;
+        }
+        let target = destination.join(group.file_name());
+        fs::create_dir_all(&target)?;
+        for version in fs::read_dir(group.path())? {
+            let version = version?;
+            if !version.file_type()?.is_file() {
+                return Err("Apsides Kubernetes modules are invalid".into());
+            }
+            fs::copy(version.path(), target.join(version.file_name()))?;
+        }
+    }
     Ok(())
 }
 
@@ -131,13 +152,8 @@ fn publish(stage: &Path, destination: &Path) -> Result<()> {
     let mut created = Vec::new();
     let result = (|| {
         let generated = destination.join(".aps");
-        fs::create_dir(&generated)?;
-        created.push(generated.clone());
-        let sdk = generated.join("sdk");
-        fs::create_dir(&sdk)?;
-        for (name, _) in SDK_FILES {
-            copy_exclusive(&stage.join(".aps/sdk").join(name), &sdk.join(name))?;
-        }
+        fs::rename(stage.join(".aps"), &generated)?;
+        created.push(generated);
         for name in PROJECT_FILES
             .iter()
             .map(|(name, _)| *name)
@@ -201,6 +217,7 @@ mod tests {
             format!("{:x}", Sha256::digest(program))
         );
         assert!(project.join(".aps/sdk/index.ts").is_file());
+        assert!(project.join(".aps/sdk/api/apps/v1.ts").is_file());
         assert_eq!(fs::read_to_string(project.join(".gitignore"))?, ".aps/\n");
 
         let status = Command::new("deno")

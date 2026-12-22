@@ -1957,22 +1957,7 @@ fn initial_support_fixture(
     let mut objects = vec![
         json!({"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":name,"namespace":"control","annotations":annotations},"automountServiceAccountToken":false}),
     ];
-    let mut rules: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for capability in &plan.request.next.compiled.capabilities {
-        let resource = capability.subresource.as_ref().map_or_else(
-            || capability.resource.clone(),
-            |s| format!("{}/{s}", capability.resource),
-        );
-        let mut rule = json!({"apiGroups":[capability.api_group],"resources":[resource],"verbs":[capability.verb]});
-        if !capability.names.is_empty() {
-            rule["resourceNames"] = json!(capability.names);
-        }
-        rules
-            .entry(capability.namespace.clone())
-            .or_default()
-            .push(rule);
-    }
-    for (namespace, rules) in rules {
+    for (namespace, rules) in compiler_core::rbac_rules(&plan.request.next.compiled.capabilities) {
         objects.push(json!({"apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role","metadata":{"name":name,"namespace":namespace,"annotations":annotations},"rules":rules}));
         objects.push(json!({"apiVersion":"rbac.authorization.k8s.io/v1","kind":"RoleBinding","metadata":{"name":name,"namespace":namespace,"annotations":annotations},"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":name},"subjects":[{"kind":"ServiceAccount","name":name,"namespace":"control"}]}));
     }

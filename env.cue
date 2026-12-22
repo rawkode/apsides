@@ -52,8 +52,8 @@ tasks: {
 		command: "python3"
 		args: ["tests/run_authoring_editor.py", "--aps", "target/debug/aps"]
 	}
-	packageCli: {command: "python3", args: ["scripts/package_cli.py", "--output", "work/aps-distribution", "--target-dir", "work/cli-package-target"]}
-	packageCliTest: {command: "python3", args: ["tests/test_package_cli.py"]}
+	packageCli: {dependsOn: [install], command: "python3", args: ["scripts/package_cli.py", "--output", "work/aps-distribution", "--target-dir", "work/cli-package-target"]}
+	packageCliTest: {dependsOn: [install], command: "python3", args: ["tests/test_package_cli.py"]}
 	packageCliRelocationTest: {
 		dependsOn: [packageCli]
 		command: "sh"
@@ -234,7 +234,11 @@ tasks: {
 		command: "deno"
 		args: ["task", "--cwd", "docs", "dev"]
 	}
-	install: {command: "deno", args: ["install", "--frozen"], env: {CI: "1"}}
+	install: {
+		command: "sh"
+		args: ["-c", "deno install --frozen && deno run --allow-all packages/compiler/src/kubernetes.ts"]
+		env: {CI: "1"}
+	}
 	// aps compile locks the generated controller offline against the workspace
 	// Cargo.lock, so every crate for every platform must be fetched, not only
 	// those this host builds.

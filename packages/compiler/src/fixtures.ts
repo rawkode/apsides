@@ -3,7 +3,7 @@ import { fixtureInputData } from "../../kubernetes/src/model.ts";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Source = { file: string; line: number; column: number };
-type Resource = { force?: boolean; id: string; kind: string; namespace: string; source: Source; desired: Record<string, Json> };
+type Resource = { force?: boolean; id: string; kind: string; namespace?: string; source: Source; desired: Record<string, Json> };
 type Input = { id: string; name: string; namespace: string; kind: "ConfigMap" | "Secret"; mode: "managed" | "observed" | "output"; managedResourceId?: string; sensitive: boolean; source: Source };
 type Reaction = { id: string; op: "rollout"; inputs: string[]; target: string; source: Source };
 type EgressHost = { host: string; port: number };

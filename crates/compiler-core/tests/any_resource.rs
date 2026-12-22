@@ -367,3 +367,60 @@ fn identity_and_secret_values_still_cannot_cross_the_boundary() {
     assert!(refused(role(), |v| v["desired"]["status"] = json!({})));
     assert!(refused(role(), |v| v["desired"]["rulez"] = json!([])));
 }
+
+#[test]
+fn the_generated_roles_hold_every_capability_and_no_other() -> TestResult {
+    let plan = compile(&[
+        resource(
+            "batch/v1",
+            "Job",
+            "jobs",
+            "settings",
+            &json!({"spec":{"template":template(&pod(&json!({})))}}),
+        ),
+        resource(
+            RBAC,
+            "ClusterRole",
+            "clusterroles",
+            "observer",
+            &json!({"clusterScoped":true,"rules":observer_rules()}),
+        ),
+    ])?;
+    let documents = review_documents(&plan);
+    let roles = documents["rbac.json"]["items"]
+        .as_array()
+        .ok_or("no roles")?;
+    let scopes: Vec<_> = roles
+        .iter()
+        .map(|role| {
+            (
+                role["kind"].as_str(),
+                role["metadata"]["namespace"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        scopes,
+        [
+            (Some("ClusterRole"), None),
+            (Some("Role"), Some("apsides-system")),
+            (Some("Role"), Some("workload")),
+        ]
+    );
+    let granted: usize = roles
+        .iter()
+        .flat_map(|role| role["rules"].as_array().into_iter().flatten())
+        .filter_map(|rule| rule["verbs"].as_array().map(Vec::len))
+        .sum();
+    assert_eq!(granted, plan.capabilities.len());
+    assert!(
+        roles[0]["rules"]
+            .as_array()
+            .ok_or("no rules")?
+            .iter()
+            .any(|rule| rule["resources"] == json!(["pods/log"])
+                && rule["verbs"] == json!(["get", "list"])
+                && rule.get("resourceNames").is_none())
+    );
+    Ok(())
+}

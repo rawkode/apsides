@@ -111,6 +111,7 @@ fn collect_files(
         "test-plan.json",
         "graphs.json",
         "capabilities.json",
+        "rbac.json",
         "compatibility.json",
         "ir-source-map.json",
         "surface.json",

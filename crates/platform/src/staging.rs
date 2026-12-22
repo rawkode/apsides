@@ -1,5 +1,4 @@
 use crate::{NamespaceRegistry, PlatformClient, Result, Versioned, invalid};
-use compiler_core::Capability;
 use deploy::{Phase, plan_transition};
 use kube::{
     Api,
@@ -7,7 +6,6 @@ use kube::{
     core::GroupVersionKind,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 impl PlatformClient {
     #[cfg(feature = "deployer")]
@@ -121,18 +119,6 @@ impl PlatformClient {
     }
 }
 
-fn role_rule(capability: &Capability) -> Value {
-    let resource = capability.subresource.as_ref().map_or_else(
-        || capability.resource.clone(),
-        |sub| format!("{}/{sub}", capability.resource),
-    );
-    let mut rule = json!({"apiGroups":[capability.api_group],"resources":[resource],"verbs":[capability.verb]});
-    if !capability.names.is_empty() {
-        rule["resourceNames"] = json!(capability.names);
-    }
-    rule
-}
-
 fn identity_resources(
     stored: &crate::transition_session::ResolvedStoredTransition,
     control_namespace: &str,
@@ -151,7 +137,6 @@ fn identity_resources(
             "automountServiceAccountToken":false
         }),
     )];
-    let mut rules: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for capability in &stored.plan.request.next.compiled.capabilities {
         if !capability.namespace.is_empty()
             && capability.namespace != workload_namespace
@@ -161,12 +146,10 @@ fn identity_resources(
                 "runtime capability lies outside platform staging scopes",
             ));
         }
-        rules
-            .entry(&capability.namespace)
-            .or_default()
-            .push(role_rule(capability));
     }
-    for (namespace, rules) in rules {
+    for (namespace, rules) in
+        compiler_core::rbac_rules(&stored.plan.request.next.compiled.capabilities)
+    {
         let mut metadata = json!({"name":name,"annotations":annotations});
         let (role, binding) = if namespace.is_empty() {
             ("ClusterRole", "ClusterRoleBinding")

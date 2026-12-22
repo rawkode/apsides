@@ -31,8 +31,8 @@ export type DeploymentProps = model.DeploymentDefinition & LifecycleProps & {
   readonly ref?: ResourceRef<"Deployment">;
   readonly rolloutOn?: readonly DataProjection[];
 };
-export type NamespacedResourceProps<Spec> = model.NamespacedResourceDefinition<Spec> & LifecycleProps;
-export type NamespacedResourceComponent<Spec> = Component<NamespacedResourceProps<Spec>>;
+export type ResourceProps<Body, Scope extends model.ResourceScope = "Namespaced"> = model.ResourceDefinition<Body, Scope> & LifecycleProps;
+export type ResourceComponent<Body, Scope extends model.ResourceScope = "Namespaced"> = Component<ResourceProps<Body, Scope>>;
 export interface ObserveProps { readonly id?: string; readonly name: string; readonly namespace?: string }
 export interface HandlerOutputProps { readonly id?: string; readonly name: string; readonly namespace?: string }
 /**
@@ -70,13 +70,13 @@ export const Deployment = (_props: DeploymentProps): ApsidesElement => { return 
 export const On = (_props: HandlerProps): ApsidesElement => { return builtin(); };
 export const Fragment = Symbol("Apsides.Fragment");
 
-const namespacedResources = new WeakMap<Function, model.NamespacedResourceDescriptor>();
+const resourceTypes = new WeakMap<Function, model.ResourceDescriptor>();
 
-/** Defines a typed JSX component for one namespaced Kubernetes custom resource. */
-export const defineNamespacedResource = <Spec>(descriptor: model.NamespacedResourceDescriptor): NamespacedResourceComponent<Spec> => {
-  const resource = model.validateNamespacedResourceDescriptor(snapshotNativeData(descriptor));
-  const component = (_props: NamespacedResourceProps<Spec>): ApsidesElement => builtin();
-  namespacedResources.set(component, resource);
+/** Defines a typed JSX component for one Kubernetes resource type. */
+export const defineResource = <Body, Scope extends model.ResourceScope = "Namespaced">(descriptor: model.ResourceDescriptor<Scope>): ResourceComponent<Body, Scope> => {
+  const resource = model.validateResourceDescriptor(snapshotNativeData(descriptor));
+  const component = (_props: ResourceProps<Body, Scope>): ApsidesElement => builtin();
+  resourceTypes.set(component, resource);
   return component;
 };
 
@@ -237,13 +237,13 @@ export const renderTree = (root: unknown, provenance: model.DomainOptions["prove
         visit(children, state, source, depth + 1);
         return;
       }
-      const customResource = typeof type === "function" ? namespacedResources.get(type) : undefined;
-      if (customResource !== undefined) {
+      const resourceType = typeof type === "function" ? resourceTypes.get(type) : undefined;
+      if (resourceType !== undefined) {
         if (!current) throw new Error("resources require Controller");
         if (!source) throw new Error("resource JSX requires compiler source information");
         const { deletionPolicy, force, ...definition } = props;
         const options = { source, ...(deletionPolicy === undefined ? {} : { deletionPolicy }), ...(force === undefined ? {} : { force }) } as model.ManageOptions;
-        const resource = new model.NamespacedResource(customResource, snapshotNativeData(definition) as model.NamespacedResourceDefinition<unknown>);
+        const resource = new model.ApiResource(resourceType, snapshotNativeData(definition));
         current.domain.manage(resource, options);
         return;
       }

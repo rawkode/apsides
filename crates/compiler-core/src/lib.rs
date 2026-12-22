@@ -6,6 +6,7 @@ mod handler_budgets;
 mod json;
 mod kubernetes_version;
 mod model;
+mod rbac;
 mod resource_api;
 mod review;
 mod rollout;
@@ -33,6 +34,7 @@ pub use kubernetes_version::{
     parse_server_version,
 };
 pub use model::*;
+pub use rbac::rbac_rules;
 pub use resource_api::{ResolvedApiResource, builtin_api, resolve_api, resolve_resource_api};
 pub use review::review_documents;
 pub use rollout::*;
