@@ -11,17 +11,12 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from gitops import api, native, sources
+from gitops import api, native, oci, sources
+from gitops.publication import canonical, kustomize, waddle_job
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples/fleet/lab"))
 from control_plane import control_plane
-
-
-def canonical(objects):
-    # Sort complete objects, including their metadata. Arrays inside objects
-    # keep their order. Distinguish booleans, strings and numeric fields.
-    return sorted(json.dumps(obj, separators=(",", ":"), sort_keys=True) for obj in objects)
 
 
 def review_normalizations(name, changes, requested):
@@ -123,7 +118,8 @@ def check(aps, root, name, bundle, discovery):
         # chunk. Linux lets us exercise this with a one-page output pipe.
         pipe = 4096 if sys.platform == "linux" and args[0] == "render" else -1
         return subprocess.run([aps, *args], input=data, check=True, timeout=300, text=True, pipesize=pipe,
-                              stdout=subprocess.PIPE, env={**os.environ, "KUBECONFIG": os.devnull}).stdout
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE if args[0] == "check" else None,
+                              env={**os.environ, "KUBECONFIG": os.devnull}).stdout
 
     project = root / (name + "-project")
     artifact = root / (name + "-artifact")
@@ -165,10 +161,11 @@ def check(aps, root, name, bundle, discovery):
     expected = canonical(requested)
     if canonical(rendered) != expected or canonical(r["desired"] for r in ir["resources"]) != expected:
         raise ValueError(f"{name} lost or changed desired fields")
+    kustomize(run, artifact, verified["irDigest"], requested)
     # Transport and approval are separate. Exercise the platform rules on
     # known exceptions in the unmodified pinned inventories.
     profile = "gitops" if name == "waddle" else "security"
-    result = subprocess.run([aps, "lint", "--profile", profile, "--artifact", artifact], timeout=60,
+    result = subprocess.run([aps, "lint", "--profile", profile, "--artifact", artifact], timeout=300,
                             capture_output=True, text=True, env={**os.environ, "KUBECONFIG": os.devnull})
     lint = json.loads(result.stdout)
     if result.returncode != 1 or lint["status"] != "denied" or lint["irDigest"] != compiled["irDigest"]:
@@ -181,6 +178,8 @@ def check(aps, root, name, bundle, discovery):
     if name == "bootstrap" and not any(f["path"] == "spec.template.spec.hostNetwork" for f in lint["findings"]):
         raise ValueError("the Cilium network plugin requires explicit host access review")
     updated, revision = candidate(run, checkout, artifact, name, rendered, verified["irDigest"])
+    if name == "waddle":
+        waddle_job(run, root, rendered, updated)
     repo = "academy" if name == "bootstrap" else name
     print(json.dumps({"project": name, "commit": sources.PROJECTS[repo][1], "inputs": len(bundle),
                       "objects": len(rendered), "updatedObjects": len(updated),
@@ -214,6 +213,7 @@ def main():
     parser.add_argument("--cache", type=Path, default=ROOT / "work/gitops")
     parser.add_argument("--aps", type=Path, default=ROOT / "target/debug/aps")
     parser.add_argument("--api", action="store_true", help="Start private etcd and kube-apiserver")
+    parser.add_argument("--oci", action="store_true", help="Test Flux publication to a local registry (Linux amd64)")
     parser.add_argument("--output", type=Path, help="Keep review projects and artifacts in a fresh directory")
     args = parser.parse_args()
     kubectl = shutil.which("kubectl")
@@ -231,6 +231,8 @@ def main():
         discovery = root / "schemas.json"
         discovery.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": definitions}))
         projects = [check(args.aps, root, name, bundle, discovery) for name, bundle in bundles]
+        if args.oci:
+            oci.verify(args.cache, [root / f"waddle-next-release-{rev}-root" for rev in (1, 2)])
         if args.api:
             projects.append(guardrails(args.aps, root))
             rehearse(projects, definitions)

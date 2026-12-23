@@ -171,6 +171,40 @@ fn static_objects(plan: &CompiledPlan) -> Result<Vec<&Value>> {
     Ok(resources.into_iter().map(|r| &r.desired).collect())
 }
 
+/// Keep the receipt, source files and controller credentials out of the
+/// directory that the GitOps owner packages. Publish only a complete tree.
+fn render_root(directory: &Path, items: &[&Value], plan: &CompiledPlan) -> Result<()> {
+    if items.is_empty() {
+        return Err("refusing to publish an empty Kustomize root".into());
+    }
+    let destination = std::path::absolute(directory)?;
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => return Err("render requires a new directory".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let parent = destination.parent().ok_or("expected an output directory")?;
+    let stage = tempfile::Builder::new()
+        .prefix(".aps-render-")
+        .tempdir_in(parent)?;
+    let output = fs::File::create_new(stage.path().join("resources.yaml"))?;
+    let mut command = bun::script("manifests.ts")?;
+    command.arg("yaml").stdout(output);
+    if !bun::with_json(&mut command, &items)?.success() {
+        return Err("manifest processing failed".into());
+    }
+    fs::write(
+        stage.path().join("kustomization.yaml"),
+        "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - resources.yaml\n",
+    )?;
+    let files = packaging::fs::file_manifest(stage.path())?;
+    fs::rename(stage.path(), &destination)?;
+    report::emit(&json!({
+        "status": "rendered", "directory": directory, "resources": items.len(),
+        "irDigest": plan.ir_digest, "files": files
+    }))
+}
+
 /// # Errors
 /// Rejects invalid sources, tampered artifacts and controller-only behavior.
 pub fn render(arguments: &cli::Render) -> Result<()> {
@@ -185,6 +219,9 @@ pub fn render(arguments: &cli::Render) -> Result<()> {
         )?,
     };
     let items = static_objects(&plan)?;
+    if let Some(directory) = &arguments.directory {
+        return render_root(directory, &items, &plan);
+    }
     match arguments.format {
         cli::RenderFormat::Json => {
             report::emit(&json!({"apiVersion":"v1", "kind":"List", "items":items}))

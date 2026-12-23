@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
 import {
   Controller, Deployment, Service, definePolicy, defineResource, evaluatePolicies, policies, policyProfiles,
-  requireLabels, resourcePolicy, type ApsidesIR, type KubernetesPolicy,
+  isGitObjectId, isSha256Digest, requireLabels, resourcePolicy, type ApsidesIR, type KubernetesPolicy,
 } from "./index.ts";
 import { jsxDEV } from "./jsx-dev-runtime.ts";
 import { renderExport } from "./compiler.ts";
 import { CronJob } from "./api/batch/v1.ts";
 import { ClusterRole, ClusterRoleBinding } from "./api/rbac.authorization.k8s.io/v1.ts";
+
+assert(isGitObjectId("a".repeat(40)));
+assert(isGitObjectId("f".repeat(64)));
+assert(isSha256Digest("sha256:" + "a".repeat(64)));
+for (const value of ["0".repeat(40), "0".repeat(64), "F".repeat(64), "abc", "", "a".repeat(64) + "\n"]) {
+  assert(!isGitObjectId(value));
+  assert(!isSha256Digest("sha256:" + value));
+}
+assert(!isSha256Digest("a".repeat(64)));
+assert(!isSha256Digest("sha256:" + "a".repeat(40)));
 
 const context = {provenance: {inputs: [{path: "site.tsx", sha256: "a".repeat(64)}]}};
 const domain = {

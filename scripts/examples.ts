@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { typecheck } from "../packages/compiler/src/typecheck.ts";
 import "./example-types.ts";
@@ -56,6 +56,26 @@ function check(program: string, artifact: string, digest: string) {
   assert.equal(inputs.typecheck.status, "passed");
   assert.equal(inputs.evaluation.observedEqual, true);
   const plan = json(ir);
+  if (program === "examples/waddle-next/program.tsx") {
+    const directory = join(work, "flux-release");
+    const args = ["render", "--artifact", artifact, "--directory", directory];
+    const receipt = cli(...args);
+    assert.equal(receipt.irDigest, digest);
+    assert.equal(receipt.resources, 1);
+    const files = ["kustomization.yaml", "resources.yaml"];
+    assert.deepEqual(readdirSync(directory).sort(), files);
+    const hashes = () => Object.fromEntries(files.map(name => [name, sha(join(directory, name))]));
+    assert.deepEqual(receipt.files, hashes());
+    const stream = execFileSync(aps, ["render", "--artifact", artifact]);
+    assert.deepEqual(stream, readFileSync(join(directory, "resources.yaml")));
+    const duplicate = spawnSync(aps, args, {encoding: "utf8"});
+    assert.equal(duplicate.status, 1);
+    assert.match(duplicate.stderr, /new directory/);
+    assert.deepEqual(receipt.files, hashes());
+    const conflict = spawnSync(aps, [...args, "--format", "json"], {encoding: "utf8"});
+    assert.notEqual(conflict.status, 0);
+    assert.match(conflict.stderr, /cannot be used with/);
+  }
   if (program === "examples/guardrails/program.tsx") {
     const rules = "examples/guardrails/platform/rules.ts";
     const lint = cli("lint", "--artifact", artifact, "--profile", "production", "--rules", rules);
@@ -90,6 +110,11 @@ function check(program: string, artifact: string, digest: string) {
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, /static manifests cannot implement/);
+    const directory = join(work, "rejected");
+    const staged = spawnSync(aps, ["render", "--artifact", artifact, "--directory", directory], {encoding: "utf8"});
+    assert.equal(staged.status, 1);
+    assert.match(staged.stderr, /static manifests cannot implement/);
+    assert(!existsSync(directory));
   }
   assert.deepEqual(plan.provenance.inputs, inputs.inputs);
   for (const handler of plan.handlers) {

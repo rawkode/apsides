@@ -56,6 +56,28 @@ force ownership or implement controller deletion. Use the appropriate owner
 for those operations. `aps render` rejects programs with runtime-only behavior.
 `--format json` emits a `v1/List`.
 
+## Stage a Kustomize root
+
+For a directory-based owner, give `aps render` a fresh directory under an
+existing parent. Before publishing, check the objects that the owner sees.
+
+```sh
+target/debug/aps render --artifact work/review --directory work/stage > work/receipt.json
+kubectl kustomize work/stage > work/review.yaml
+```
+
+The directory contains `kustomization.yaml` and `resources.yaml`. The receipt
+binds the verified IR digest to the SHA-256 of each file. Keep the receipt,
+source and review output outside the directory. Publish only the stage after
+review. The command refuses existing directories, empty inventories and
+controller-only behavior. Kustomize may reorder resources. Use distinct
+stages when the owner needs to wait for APIs or dependencies.
+
+The [Waddle release program](../../examples/waddle-next/README.md) implements
+the ConfigMap that `publishWaddleNextServerImage` hands to Flux. It validates
+the commit and four digests before any file is staged. Leave image resolution,
+provenance and the rollout gate with the release job.
+
 ## Let CI change release values
 
 Tartan runs the same release in its OAuth key preparation and web containers.
@@ -227,14 +249,22 @@ The lab uses 18 pinned upstream operator CRDs and Waddle's two CRDs. To prepare
 the cache, the lab runs the [OpenEBS 4.4.0](https://github.com/openebs/openebs/blob/v4.4.0/charts/Chart.yaml)
 DiskPool operator's schema export in a networkless container. The operator
 image and the complete normalized v1beta3 CRD have independent digest pins.
-Once the cache is ready, `python3 -B compatibility/gitops_check.py --api`
+Once the cache is ready, `python3 -B compatibility/gitops_check.py --api --oci`
 rechecks the files and uses the local Rust test binary. With build inputs
 cached, this run needs neither Docker nor an external service.
 
+The test builds the rendered directories with the pinned `kubectl kustomize`
+and compares the resulting objects with the reviewed inputs. The OCI check
+uses Flux 2.8.5 and Distribution 3.0.0 in a temporary directory with a private
+home and a loopback registry. It pushes two Waddle ConfigMap revisions to the
+same tag, checks their source and commit annotations and retrieves each by
+digest. Both directories must match their inputs byte for byte. No external
+registry receives either artifact.
+
 Synthetic substitutions exercise Waddle's placeholder digest rejection.
 The lab edits the Tartan and Waddle JSON values, refreshes the locks and
-recompiles. The comparison requires identical TSX, only the expected paths
-and requires unchanged permissions. It applies the candidate objects,
+recompiles. The comparison requires identical TSX, unchanged permissions
+and changes confined to the expected paths. It applies the candidate objects,
 checks their identities and generations, restores the previous objects
 and verifies their data. The Waddle ConfigMap precedes the consuming
 WaddleServer in both directions.

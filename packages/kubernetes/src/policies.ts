@@ -219,15 +219,17 @@ const podSecurity = definePolicy("security/pods", ({resource, deny}) => {
   });
 });
 
-const digest = /^sha256:[a-f0-9]{64}$/;
-const isPinned = (value: unknown) => typeof value === "string" && digest.test(value) && !value.endsWith("0".repeat(64));
+/** Check the canonical SHA-256 digest format and reject the all-zero placeholder. */
+export function isSha256Digest(value: unknown): value is `sha256:${string}` {
+  return typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value) && !value.endsWith("0".repeat(64));
+}
 export type PinnedImage = `${string}@sha256:${string}`;
 
 /** Narrow a configuration value to an image reference with a nonzero digest. */
 export function isPinnedImage(value: unknown): value is PinnedImage {
   const parts = typeof value === "string" ? value.split("@") : [];
   const name = parts[0];
-  return parts.length === 2 && !!name && !/\s|\/\/|^\/|\/$/.test(name) && isPinned(parts[1]);
+  return parts.length === 2 && !!name && !/\s|\/\/|^\/|\/$/.test(name) && isSha256Digest(parts[1]);
 }
 
 /** Validate a string from a locked values file before using it in a component. */
@@ -308,8 +310,10 @@ const leastPrivilege = definePolicy("security/rbac", ({resource, desired, deny})
   }
 });
 
-const isCommit = (value: unknown) => typeof value === "string" &&
-  /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value) && !/^0+$/.test(value);
+/** Full, lowercase, nonzero Git object ID in SHA-1 or SHA-256 repositories. */
+export function isGitObjectId(value: unknown): boolean {
+  return typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value) && !/^0+$/.test(value);
+}
 const isChartVersion = (value: unknown) => typeof value === "string" &&
   /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(value);
 
@@ -318,10 +322,10 @@ const immutableSources = definePolicy("gitops/sources", ({resource, desired, den
   const ref = fields(spec.ref);
   switch (`${resource.apiVersion}/${resource.kind}`) {
     case "source.toolkit.fluxcd.io/v1/OCIRepository":
-      if (!isPinned(ref.digest)) deny("spec.ref.digest", "pin the OCI artifact by digest");
+      if (!isSha256Digest(ref.digest)) deny("spec.ref.digest", "pin the OCI artifact by digest");
       break;
     case "source.toolkit.fluxcd.io/v1/GitRepository":
-      if (!isCommit(ref.commit)) deny("spec.ref.commit", "pin the full Git object id");
+      if (!isGitObjectId(ref.commit)) deny("spec.ref.commit", "pin the full Git object id");
       break;
     case "helm.toolkit.fluxcd.io/v2/HelmRelease":
       if (spec.chart && !isChartVersion(fields(fields(spec.chart).spec).version)) {
@@ -337,7 +341,7 @@ const immutableSources = definePolicy("gitops/sources", ({resource, desired, den
       const check = (source: unknown, path: string) => {
         const {chart, repoURL, targetRevision} = fields(source);
         const oci = typeof repoURL === "string" && repoURL.startsWith("oci://");
-        if (chart ? !isChartVersion(targetRevision) : oci ? !isPinned(targetRevision) : !isCommit(targetRevision)) {
+        if (chart ? !isChartVersion(targetRevision) : oci ? !isSha256Digest(targetRevision) : !isGitObjectId(targetRevision)) {
           deny(path + ".targetRevision", chart ? "select an exact chart version" :
             oci ? "pin the OCI artifact by digest" : "pin the full Git object id");
         }

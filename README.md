@@ -19,6 +19,9 @@ upstream GitOps examples and remaining release gates.
 Review it with `aps check` and `aps diff --desired`, then use `aps render` for
 a GitOps owner. The isolated Kubernetes rehearsal covers Rawkode Academy's
 bootstrap, both Academy roots and 16 Waddle roots at pinned commits.
+The [Waddle release example](examples/waddle-next/README.md) turns five
+locked values into a Kustomize root for Flux and tests both revisions
+through a local OCI registry.
 [Choose a workflow](docs/guides/tool-choices.md) for an existing chart,
 overlay or infrastructure project.
 
