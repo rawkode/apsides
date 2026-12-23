@@ -1,4 +1,4 @@
-"""Deploy the static and managed sites only to a newly created, pinned kind cluster."""
+"""Deploy the example sites only to a newly created, pinned kind cluster."""
 import argparse
 import json
 import os
@@ -13,6 +13,7 @@ from gitops.sources import documents
 from kind_cluster import disposable_cluster
 from lab import Lab, require, run, verified
 import managed_site
+import shop_site
 import workloads
 from pins import OFFLINE
 
@@ -159,9 +160,11 @@ def main():
         job = workloads.validate(objects, IMAGE)
         scaling = autoscaling.prepare(args.aps.resolve(), lab, stage, IMAGE)
         managed = managed_site.prepare(args.aps.resolve(), lab, IMAGE)
+        shop = shop_site.prepare(args.aps.resolve(), lab, IMAGE)
         report = {"renderedSites": 2, "scalePreview": "verified", "managedPlans": 2, "kind": "not requested"}
         report["workloadObjects"] = len(objects)
         report["scalingPlans"] = len(scaling)
+        report["shopPlan"] = shop[0].digest
         if args.kind:
             binary = native.build()
             with disposable_cluster(lab, report, "sites") as cluster:
@@ -171,6 +174,7 @@ def main():
                     require(apply(cluster, root, "hello", "hello", replicas) == (uid, generation),
                             "unexpected Deployment identity or generation")
                 managed_site.exercise(cluster, binary, managed, ready)
+                report["shop"] = shop_site.exercise(cluster, binary, shop)
                 report["workloadReplay"] = workloads.exercise(cluster, controllers, job, ready_service)
                 report["horizontalScaling"] = autoscaling.exercise(cluster, scaling, ready)
                 report.update(http="every replica and all six Services", scaleAndRollback=[2, 3, 2],

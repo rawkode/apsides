@@ -203,10 +203,15 @@ its jobs complete on the candidate under review.
   [acceptance suite](ACCEPTANCE.md) uses signed example releases, including
   the storefront whose application-specific commands and probes require its
   own image.
-- `cuenv task examplesApi` checks locked example programs, compiles all
-  fleet targets, runs the semantic cases and exercises generated API cases
-  with scoped native clients. The API servers have no worker nodes. Pod
-  readiness and traffic need the cluster exercises above.
+- `cuenv task examplesApi` discovers and dry-runs each patchable top-level
+  built-in on the pinned Kubernetes API. It checks locked example programs,
+  compiles all fleet targets, runs the semantic cases and exercises generated
+  API cases with scoped native clients. These API servers have no worker nodes.
+- `cuenv task sitesKind` uses a [disposable cluster](../guides/typescript-authoring.md#test-the-sites-on-kind)
+  to check both starters, shop recovery from a missed output edit, endpoint
+  membership, HTTP responses, batch completion and replica ownership.
+  The shop test supplies synthetic handler output between runtime processes.
+  The signed shop scenario also runs the handlers.
 
 ### Multi-cluster delivery
 

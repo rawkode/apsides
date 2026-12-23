@@ -433,7 +433,7 @@ identities and inputs. The kind jobs require worker nodes and pinned images.
 | Autoscaling | `sitesKind` | Transfer the count without a reset, verify the HPA owns scale, replay the release, change the bounds and roll back |
 | Web application, events and fleet signals | `reactorClusterTest` | Fixture rollouts, missing inputs and ownership conflicts. Use `fleetApiTest` for the handler and observer path |
 | CloudNativePG initial, upgrade and cleanup | `acceptanceUpgradeTest` and `acceptanceCleanupTest` | Persistence through the API upgrade, HTTP results after ConfigMap and Secret changes, and cleanup of removed resources |
-| Reactive storefront | `acceptanceReactiveTest` | Handler decisions, both serving replicas and stable revisions for equivalent inputs |
+| Reactive storefront | `sitesKind`, `acceptanceReactiveTest` | Recovery after a missed output change, handler decisions, both serving replicas and stable revisions for equivalent inputs |
 | Fleet | `fleetTest`, `fleetApiTest`, `fleetTrafficTest` | Signed observations, admission, recovery and HTTP routing on local staging backends |
 | Waddle Next and Academy | `gitopsTest` | Pinned upstream inventories, promotion checks, OCI publication on loopback, Flux reconciliation and rollback |
 | Cluster-wide objects, competing database owner and handler output | `acceptanceTest` | Signed deployments, refusal of competing ownership, pruning and handler outputs |
@@ -450,7 +450,8 @@ to verify the guardrails example, the GitOps starter and a replica-count edit
 through compilation, independent policy checks and Kustomize. It also
 compiles the default starter twice and checks that changing `LOG_LEVEL`
 affects only the desired ConfigMap, keeping the same access rules and
-rollout binding. It also checks the nine resources in `examples/workloads`,
+rollout binding. It verifies the shop's rollout input and checks the required
+workload cases for both native plans. It checks the nine resources in `examples/workloads`,
 including the shared batch template and the schedule's concurrency policy.
 It renders three versions of `examples/autoscaling` and checks every field
 across the fixed, autoscaled and constrained releases.
@@ -477,6 +478,14 @@ process. A restart and a ConfigMap drift repair must preserve both Pod UIDs.
 Changing the desired value must roll both Pods exactly once. Replaying the
 change must preserve those Pods, and rolling back must restore the original
 revision.
+
+The shop check writes synthetic `config-result` data under the generated
+Role while the controller is stopped. Both Pods must still serve their
+original startup flags. A fresh runtime process must read the change,
+advance the Deployment once and replace both Pods. The test reads `/flags`
+on each replica, checks its UID, replays the plan and restores the original
+flags. The separate signed acceptance scenario runs the twelve handlers
+and checks their output checkpoints across a controller restart.
 
 The workload example uses the same HTTP Pod template with a StatefulSet
 and a DaemonSet. The test checks the two stable Pod names, the node-local
