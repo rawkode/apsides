@@ -14,9 +14,11 @@ import yaml
 
 # Only these directories are ever materialised for review. No chart,
 # component, build script, workflow or controller from a checkout is executed.
+TARTAN_BASE = "7c1a68bea467dacc9905ae83bd2863ea7b5a6f7a"
+TARTAN_ROOT = "projects/tartan/gitops"
 PROJECTS = {
-    "academy": ("rawkode-academy/rawkode-academy", "7c1a68bea467dacc9905ae83bd2863ea7b5a6f7a",
-                ("projects/rawkode.cloud/gitops", "projects/tartan/gitops", "projects/rawkode.cloud/manifests")),
+    "academy": ("rawkode-academy/rawkode-academy", "797c477bd57e44d2d2658780a4f7c4ee99dc748d",
+                ("projects/rawkode.cloud/gitops", TARTAN_ROOT, "projects/rawkode.cloud/manifests")),
     "waddle": ("waddle-social/waddle", "09208bb21aaba76767b4c5cb7b3f27a190c4060e",
                ("infrastructure/waddle.cloud/gitops",)),
 }
@@ -141,18 +143,24 @@ def fetch_projects(cache):
                 git(root, "init", "-q")
                 git(root, "remote", "add", "origin", f"https://github.com/{slug}.git")
                 git(root, "sparse-checkout", "set", "--no-cone", *("/" + d + "/" for d in paths))
-                git(root, "fetch", "--depth=1", "--filter=blob:none", "origin", commit)
+                git(root, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", commit)
                 git(root, "checkout", "--quiet", "--detach", commit)
                 root.rename(path)
-        # Resolve newly selected blobs even when reusing an older partial clone.
-        # The check itself must work offline.
-        for entry in git(path, "ls-tree", "-rz", commit, "--", *paths).rstrip(b"\0").split(b"\0"):
-            git(path, "cat-file", "blob", entry.split(b"\t", 1)[0].split()[2])
+        # Warm every selected blob, including on a previously populated
+        # cache. Offline reads always use the pinned tree, never the checkout.
+        revisions = [(commit, paths)]
+        if name == "academy":
+            revisions.append((TARTAN_BASE, (TARTAN_ROOT,)))
+        for revision, directories in revisions:
+            try:
+                git(path, "cat-file", "-e", revision, offline=True)
+            except subprocess.CalledProcessError:
+                git(path, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", revision)
+            for entry in git(path, "ls-tree", "-rz", revision, "--", *directories).rstrip(b"\0").split(b"\0"):
+                git(path, "cat-file", "blob", entry.split(b"\t", 1)[0].split()[2])
 
 
-def roots(cache, project, directory):
-    _, commit, paths = PROJECTS[project]
-    repo = cache / project
+def roots(repo, directory, commit, paths):
     # Only the pinned Git tree, never uncommitted files or ignored credentials.
     listing = git(repo, "ls-tree", "-rz", commit, "--", *paths, offline=True)
     for entry in listing.rstrip(b"\0").split(b"\0"):
@@ -220,13 +228,15 @@ def projects(cache, kubectl, directory):
 
     verify_file(kubectl, OFFLINE["kubectl"][1])
     for project, count in (("academy", 2), ("waddle", 16)):
-        paths = roots(cache, project, directory / project)
+        _, commit, selected = PROJECTS[project]
+        paths = roots(cache / project, directory / project, commit, selected)
         bundles = {(p.parent.name if p.name == "gitops" else p.name):
                    render_root(kubectl, p, directory) for p in paths}
         if len(bundles) != count:
             raise ValueError(f"expected {count} Kustomize roots in {project}")
         yield project, (dict(substitute(bundles)) if project == "waddle" else bundles)
         if project == "academy":
+            roots(cache / project, directory / "academy-base", TARTAN_BASE, [TARTAN_ROOT])
             # Keep the rendered network stack and the OCI bootstrap separate
             # from the two application roots. cilium-values.yaml is Helm input.
             base = directory / project / "projects/rawkode.cloud/manifests"

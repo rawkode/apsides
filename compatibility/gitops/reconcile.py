@@ -1,4 +1,4 @@
-"""Reconcile the exact Waddle Next image release through a private Flux installation."""
+"""Exercise release, promotion and rollback with real, isolated Flux controllers."""
 from copy import deepcopy
 import hashlib
 import http.client
@@ -16,12 +16,12 @@ from .consumer import CONFIG, GROUP, NAMESPACE, RELEASE, grant
 
 NAMES = ("source-controller", "kustomize-controller")
 OWNER = "infra-" + RELEASE
-REPOSITORY = f"/apis/{SOURCE}/v1/namespaces/{NAMESPACE}/ocirepositories/{RELEASE}"
-SYNC = f"/apis/{GROUP}/v1/namespaces/{NAMESPACE}/kustomizations/{OWNER}"
+REPOSITORIES = f"/apis/{SOURCE}/v1/namespaces/{NAMESPACE}/ocirepositories/"
+SYNCS = f"/apis/{GROUP}/v1/namespaces/{NAMESPACE}/kustomizations/"
 REQUEST = "reconcile.fluxcd.io/requestedAt"
 
 
-def prepare(server, cache):
+def prepare(server, cache, release, owner, *, config_write=False):
     path = sources.verify_file(cache / "flux.yaml", LIVE["flux.yaml"][1])
     wanted = {kind + "." + group for group, kinds in KINDS.items() for kind in kinds}
     crds = [obj for obj in sources.documents(path.read_bytes())
@@ -31,19 +31,19 @@ def prepare(server, cache):
     api.establish(server, crds)
     api.apply(server, "/api/v1/namespaces/" + NAMESPACE, {
         "apiVersion": "v1", "kind": "Namespace", "metadata": {"name": NAMESPACE}})
-    # Flux watches metadata in this empty namespace. Only kustomize-controller
-    # may write the one release object. No controller gets a cluster role.
-    for user, group, kind, name in (("lab-source-controller", SOURCE, "ocirepositories", RELEASE),
-                                    ("lab-kustomize-controller", GROUP, "kustomizations", OWNER)):
+    # Flux watches this empty namespace. Only Waddle's kustomize-controller
+    # may write the one release ConfigMap here.
+    for user, group, kind, name in (("lab-source-controller", SOURCE, "ocirepositories", release),
+                                    ("lab-kustomize-controller", GROUP, "kustomizations", owner)):
         rules = [rule(g, kinds, READ) for g, kinds in KINDS.items()]
         rules.extend([rule("", ["configmaps", "secrets"], READ),
                       rule("", ["events"], ["create", "patch"]),
                       rule("events.k8s.io", ["events"], ["create", "patch"]),
                       {**rule(group, [kind, kind + "/status", kind + "/finalizers"], ["patch", "update"]),
                        "resourceNames": [name]}])
-        if group == GROUP:
+        if group == GROUP and config_write:
             rules.append({**rule("", ["configmaps"], ["create", "patch", "update", "delete"]),
-                          "resourceNames": [RELEASE]})
+                          "resourceNames": [release]})
         grant(server, user, rules)
         server.request("/api/v1/secrets", user=user, expect=(403,))
         other = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "other", "namespace": NAMESPACE}}
@@ -70,13 +70,20 @@ def tag(address, repo, digest):
         raise ValueError("release tag changed before reconciliation")
 
 
-def converged(server, expected, revision):
-    source = server.request(REPOSITORY)
-    sync = server.request(SYNC)
+def current(server, revision, release, owner):
+    source = server.request(REPOSITORIES + release)
+    sync = server.request(SYNCS + owner)
     if not ready(source) or not ready(sync):
         return None
     if (source["status"].get("artifact", {}).get("revision") != revision
             or sync["status"].get("lastAppliedRevision") != revision):
+        return None
+    return sync
+
+
+def converged(server, expected, revision):
+    sync = current(server, revision, RELEASE, OWNER)
+    if sync is None:
         return None
     inventory = [{"id": f"{NAMESPACE}_{RELEASE}__ConfigMap", "v": "v1"}]
     if sync["status"].get("inventory", {}).get("entries") != inventory:
@@ -91,9 +98,33 @@ def converged(server, expected, revision):
     return config["metadata"]["uid"]
 
 
-def exercise(cache, directory, address, repo, project, published):
+def revisions(server, directory, address, repo, source, sync, published, observe):
+    """Accelerate just the source poll. Kustomize must notice the artifact."""
     if not address.startswith("127.0.0.1:"):
         raise ValueError("loopback registry required")
+    source["spec"].update(url=f"oci://{address}/{repo}", insecure=True)
+    first, second = published
+    with controller_directory(NAMES) as binaries, controllers(
+            server, directory, namespace=NAMESPACE, names=NAMES, directory=binaries) as alive:
+        for step, release in (("initial", first), ("promote", second), ("rollback", first)):
+            tag(address, repo, release.digest)
+            source["metadata"].setdefault("annotations", {})[REQUEST] = step
+            api.apply(server, REPOSITORIES + source["metadata"]["name"], source)
+            if step == "initial":
+                api.apply(server, SYNCS + sync["metadata"]["name"], sync)
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                alive()
+                observed = observe(server, release.objects, "latest@" + release.digest)
+                if observed is not None:
+                    yield step, release, observed
+                    break
+                time.sleep(.5)
+            else:
+                raise TimeoutError(f"Flux did not apply {repo} {step} release")
+
+
+def exercise(cache, directory, address, repo, project, published):
     objects = {native.identity(obj): obj for obj in project.objects}
     source = deepcopy(objects[(SOURCE + "/v1", "OCIRepository", NAMESPACE, RELEASE)])
     sync = objects[(GROUP + "/v1", "Kustomization", NAMESPACE, OWNER)]
@@ -101,36 +132,20 @@ def exercise(cache, directory, address, repo, project, published):
             or sync["spec"]["sourceRef"] != {"kind": "OCIRepository", "name": RELEASE}
             or sync["spec"]["path"] != "./" or not sync["spec"]["prune"] or not sync["spec"]["wait"]):
         raise ValueError("Waddle's image release chain changed")
-    source["spec"].update(url=f"oci://{address}/{repo}", insecure=True)
-    first, second = published
+
+    def observe(server, objects, revision):
+        [expected] = objects
+        if native.identity(expected) != ("v1", "ConfigMap", NAMESPACE, RELEASE):
+            raise ValueError("unexpected published object")
+        return converged(server, expected, revision)
+
     users = ["lab-" + name for name in NAMES]
-    with controller_directory(NAMES) as binaries, control_plane(users=users, request_timeout=30) as server:
-        prepare(server, cache)
-        with controllers(server, directory / "controllers", namespace=NAMESPACE,
-                         names=NAMES, directory=binaries) as alive:
-            uid = None
-            for step, release in (("initial", first), ("promote", second), ("rollback", first)):
-                digest = release.digest
-                [expected] = release.objects
-                if native.identity(expected) != ("v1", "ConfigMap", NAMESPACE, RELEASE):
-                    raise ValueError("unexpected published object")
-                tag(address, repo, digest)
-                # Accelerate only the source poll. The real Kustomization
-                # must notice its new artifact and apply it without help.
-                source["metadata"].setdefault("annotations", {})[REQUEST] = step
-                api.apply(server, REPOSITORY, source)
-                if step == "initial":
-                    api.apply(server, SYNC, sync)
-                deadline = time.monotonic() + 180
-                while time.monotonic() < deadline:
-                    alive()
-                    observed = converged(server, expected, "latest@" + digest)
-                    if observed:
-                        if uid is not None and observed != uid:
-                            raise ValueError("Flux replaced the release ConfigMap")
-                        uid = observed
-                        print(json.dumps({"fluxReconcile": step, "digest": digest, "objects": 1}), flush=True)
-                        break
-                    time.sleep(.5)
-                else:
-                    raise TimeoutError("Flux did not apply the expected " + step + " release")
+    with control_plane(users=users, request_timeout=30) as server:
+        prepare(server, cache, RELEASE, OWNER, config_write=True)
+        uid = None
+        for step, release, observed in revisions(server, directory / "controllers", address, repo,
+                                                  source, sync, published, observe):
+            if uid is not None and observed != uid:
+                raise ValueError("Flux replaced the release ConfigMap")
+            uid = observed
+            print(json.dumps({"fluxReconcile": step, "digest": release.digest, "objects": 1}), flush=True)
