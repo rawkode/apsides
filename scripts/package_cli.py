@@ -83,7 +83,9 @@ class PackagingError(Exception):
     """A bounded distribution packaging failure."""
 
 
-def _run(argv: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> str:
+def _run(
+    argv: list[str], *, cwd: Path, env: dict[str, str] | None = None, timeout: int = 900
+) -> str:
     result = subprocess.run(
         argv,
         cwd=cwd,
@@ -91,7 +93,7 @@ def _run(argv: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> st
         check=False,
         capture_output=True,
         text=True,
-        timeout=900,
+        timeout=timeout,
     )
     if result.returncode:
         raise PackagingError(f"{Path(argv[0]).name} failed with exit code {result.returncode}")
@@ -297,6 +299,9 @@ def _build_cli(share: Path, target_dir: Path, profile: str, digest: str) -> Path
         ],
         cwd=share,
         env=environment,
+        # A cold Rust build can take substantially longer than installing
+        # the source compiler, especially when Cargo waits on the build lock.
+        timeout=2 * 60 * 60,
     )
     profile_directory = "debug" if profile == "dev" else "release"
     executable = target_dir / profile_directory / ("aps.exe" if os.name == "nt" else "aps")
@@ -352,13 +357,14 @@ def main() -> None:
     arguments = parser.parse_args()
     try:
         package(arguments.output, arguments.target_dir, arguments.profile)
+    except subprocess.TimeoutExpired as error:
+        raise SystemExit(f"aps: CLI distribution step timed out after {error.timeout}s") from None
     except (
         OSError,
         PackagingError,
         UnicodeError,
         ValueError,
         json.JSONDecodeError,
-        subprocess.TimeoutExpired,
     ):
         raise SystemExit("aps: CLI distribution packaging failed") from None
 
