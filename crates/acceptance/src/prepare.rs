@@ -30,7 +30,10 @@ pub const BUILDER_IMAGE: &str =
 pub const REPOSITORY: &str = "https://github.com/rawkode/apsides";
 /// The repository of the controller images the releases record.
 const IMAGE_REPOSITORY: &str = "localhost/apsides/cnpg-controller";
-pub(crate) const BUILD_TIMEOUT: Duration = Duration::from_mins(45);
+// A cold native build alone can take over 45 minutes on a rootless vfs
+// engine. Let the builder enforce its four-hour compile deadline and
+// leave time for image inspection, probe, vendoring and packaging.
+pub(crate) const BUILD_TIMEOUT: Duration = Duration::from_hours(5);
 /// Every program the scenarios deploy, by the directory prepare writes its
 /// release to, in the order `inputs.json` names them.
 const RELEASES: [(&str, &str); 8] = [
