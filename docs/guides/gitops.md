@@ -337,6 +337,13 @@ against every input field after the reviewed conversions. Policy findings
 in the upstream inventories are expected and stay visible. Resolve them or
 review exceptions separately before promoting a release.
 
+The 51-object Academy and 94-object Waddle inventories also run the
+[application profile](policies.md#check-availability-across-a-release).
+The lab compares policy decisions on the upstream YAML and compiled TSX.
+It checks backend selection, ports, scaling and disruption rules even
+when an unrelated issue blocks release. Tartan's budget must still select
+the three-replica engine StatefulSet and allow one unavailable replica.
+
 Two private, node-free Kubernetes 1.34.3 API servers with separate etcd
 stores preserve the cluster boundary. Both clusters have their own
 `GatewayClass/cilium`. Duplicate ownership in either inventory fails the
