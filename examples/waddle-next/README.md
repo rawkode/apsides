@@ -66,8 +66,15 @@ same tag on a temporary loopback registry and retrieves both by digest.
 Flux source-controller and kustomize-controller reconcile that tag on a
 private Kubernetes API. The rehearsal requires the expected artifact digest,
 a ready Kustomization and the same release ConfigMap UID at each step.
-Using the recovered ConfigMaps and a read-only identity on a private
-Kubernetes API, the Flux CLI builds the 21 downstream objects. The lab
-checks those objects during release, promotion and rollback. It separately
-applies the substituted operator input to another private API. Running the
-operator and verifying traffic remain rollout checks.
+
+Keep the `reconcile.fluxcd.io/watch: Enabled` label. The consumer watches
+this ConfigMap and reads it through `postBuild.substituteFrom`. In the lab
+the consumer's own source stays fixed. Flux must reconcile all 21 downstream
+objects after each release change without replacing any of them. The test
+checks the WaddleServer generation and all extension digests on promotion
+and rollback. An independent read-only Flux build checks the same result.
+
+The [rehearsal](../../docs/guides/gitops.md#academy-and-waddle-rehearsal)
+isolates API convergence from workload health. Keep the upstream dependencies
+and readiness checks in production. Verify operator status and traffic before
+changing any deployment.

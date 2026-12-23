@@ -1,12 +1,10 @@
 """Exercise release, promotion and rollback with real, isolated Flux controllers."""
-from copy import deepcopy
 import hashlib
 import http.client
 import json
 import time
 
 from contracts import ready
-from control_plane import control_plane
 from flux_local.binaries import controller_directory
 from flux_local.controllers import KINDS, READ, SOURCE, controllers, rule
 from pins import LIVE
@@ -21,7 +19,7 @@ SYNCS = f"/apis/{GROUP}/v1/namespaces/{NAMESPACE}/kustomizations/"
 REQUEST = "reconcile.fluxcd.io/requestedAt"
 
 
-def prepare(server, cache, release, owner, *, config_write=False):
+def prepare(server, cache, release, owner, *, config_write=False, extra_sources=(), extra_syncs=()):
     path = sources.verify_file(cache / "flux.yaml", LIVE["flux.yaml"][1])
     wanted = {kind + "." + group for group, kinds in KINDS.items() for kind in kinds}
     crds = [obj for obj in sources.documents(path.read_bytes())
@@ -35,12 +33,13 @@ def prepare(server, cache, release, owner, *, config_write=False):
     # may write the one release ConfigMap here.
     for user, group, kind, name in (("lab-source-controller", SOURCE, "ocirepositories", release),
                                     ("lab-kustomize-controller", GROUP, "kustomizations", owner)):
+        names = [name, *(extra_sources if group == SOURCE else extra_syncs)]
         rules = [rule(g, kinds, READ) for g, kinds in KINDS.items()]
         rules.extend([rule("", ["configmaps", "secrets"], READ),
                       rule("", ["events"], ["create", "patch"]),
                       rule("events.k8s.io", ["events"], ["create", "patch"]),
                       {**rule(group, [kind, kind + "/status", kind + "/finalizers"], ["patch", "update"]),
-                       "resourceNames": [name]}])
+                       "resourceNames": names}])
         if group == GROUP and config_write:
             rules.append({**rule("", ["configmaps"], ["create", "patch", "update", "delete"]),
                           "resourceNames": [release]})
@@ -124,28 +123,38 @@ def revisions(server, directory, address, repo, source, sync, published, observe
                 raise TimeoutError(f"Flux did not apply {repo} {step} release")
 
 
-def exercise(cache, directory, address, repo, project, published):
-    objects = {native.identity(obj): obj for obj in project.objects}
-    source = deepcopy(objects[(SOURCE + "/v1", "OCIRepository", NAMESPACE, RELEASE)])
-    sync = objects[(GROUP + "/v1", "Kustomization", NAMESPACE, OWNER)]
-    if (source["spec"] != {"url": "oci://ghcr.io/" + repo, "interval": "5m", "ref": {"tag": "latest"}}
-            or sync["spec"]["sourceRef"] != {"kind": "OCIRepository", "name": RELEASE}
-            or sync["spec"]["path"] != "./" or not sync["spec"]["prune"] or not sync["spec"]["wait"]):
-        raise ValueError("Waddle's image release chain changed")
+def includes(actual, desired):
+    """Allow server-defaulted fields. Never drop a declared field or reorder a list."""
+    if isinstance(desired, dict):
+        return isinstance(actual, dict) and all(
+            k in actual and includes(actual[k], value) for k, value in desired.items())
+    if isinstance(desired, list):
+        return isinstance(actual, list) and len(actual) == len(desired) and all(
+            includes(a, b) for a, b in zip(actual, desired))
+    return type(actual) is type(desired) and actual == desired
 
-    def observe(server, objects, revision):
-        [expected] = objects
-        if native.identity(expected) != ("v1", "ConfigMap", NAMESPACE, RELEASE):
-            raise ValueError("unexpected published object")
-        return converged(server, expected, revision)
 
-    users = ["lab-" + name for name in NAMES]
-    with control_plane(users=users, request_timeout=30) as server:
-        prepare(server, cache, RELEASE, OWNER, config_write=True)
-        uid = None
-        for step, release, observed in revisions(server, directory / "controllers", address, repo,
-                                                  source, sync, published, observe):
-            if uid is not None and observed != uid:
-                raise ValueError("Flux replaced the release ConfigMap")
-            uid = observed
-            print(json.dumps({"fluxReconcile": step, "digest": release.digest, "objects": 1}), flush=True)
+def inventory(server, objects, sync, resources, owner):
+    """Match the complete Flux inventory, ownership labels and every declared field."""
+    expected = []
+    result = {}
+    labels = {GROUP + "/name": owner, GROUP + "/namespace": NAMESPACE}
+    for obj in objects:
+        group, _, version = obj["apiVersion"].rpartition("/")
+        meta, kind = obj["metadata"], obj["kind"]
+        name, namespace = meta["name"], meta.get("namespace", "")
+        expected.append((f"{namespace}_{name}_{group}_{kind}", version))
+        target = api.path(obj, resources[(obj["apiVersion"], kind)])
+        live = server.request(target, expect=(200, 404))
+        if not isinstance(live, dict) or "metadata" not in live:
+            return None
+        current = live["metadata"]
+        if (current.get("deletionTimestamp") or not includes(current.get("labels"), labels)
+                or not includes(live, obj)):
+            raise ValueError(f"Flux readback mismatch for {kind}/{name}")
+        result[native.identity(obj)] = current
+    entries = sync["status"].get("inventory", {}).get("entries", [])
+    if (not result or len(result) != len(objects) or
+            sorted((e["id"], e["v"]) for e in entries) != sorted(expected)):
+        raise ValueError(f"unexpected {owner} inventory")
+    return result

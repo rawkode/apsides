@@ -310,6 +310,23 @@ controllers must report the expected digest and a current Ready condition.
 The inventory must contain only the release ConfigMap and its UID must
 survive promotion and rollback.
 
+The same controllers also reconcile `infra-waddle-next`. The lab packages
+the original `waddle-next/` directory in a separate OCI artifact and holds
+its digest fixed. It installs the two operator CRDs and the required
+platform APIs. The consumer keeps its dependency on the image release
+and its original `postBuild.substituteFrom` reference. On this node-free
+server the lab omits the five other dependencies, sets `wait: false` and
+removes the workload health checks. Those changes apply only to the local
+copy. Keep the full dependency and readiness checks in a real deployment.
+
+Only the image source gets a poll request. The release ConfigMap's
+`reconcile.fluxcd.io/watch: Enabled` label must trigger a new substitution.
+For every step the lab verifies all 21 inventory entries and live desired
+fields, including all four tenant objects and the server and extension
+digests. Each promotion and rollback must advance the WaddleServer generation
+by one while preserving all 21 UIDs. The controller has named write access
+and cannot list Secrets in the workload namespace.
+
 A separate private API exercises a Tartan configuration change. Between the
 [base revision](https://github.com/rawkode-academy/rawkode-academy/tree/7c1a68bea467dacc9905ae83bd2863ea7b5a6f7a/projects/tartan/gitops)
 and the pinned Academy revision, `forge.cue` changed. Kustomize hashes its
@@ -343,10 +360,10 @@ checks their identities and generations, restores the previous objects
 and verifies their data. The Waddle ConfigMap precedes the consuming
 WaddleServer in both directions.
 
-Flux reconciles the Waddle release ConfigMap and the two Tartan inventories
-on separate servers. Operators, Helm charts and applications stay inactive.
-No live credentials, physical disks
-or DNS changes are needed. Preserve the original reconciliation boundaries
+Flux reconciles the Waddle release and its consumer on one private server
+and the two Tartan revisions on another. Operators, Helm charts and
+applications stay inactive. No live credentials, physical disks or DNS
+changes are needed. Preserve the original reconciliation boundaries
 and verify readiness, storage and traffic separately before a cutover.
 
 **Keep Waddle's production root suspended.** Its upstream runbook documents
