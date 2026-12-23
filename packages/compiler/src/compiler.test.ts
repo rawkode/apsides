@@ -164,6 +164,29 @@ try {
   assert.ok(coverage.reactions.every((reaction: {source:{file:string}}) => reaction.source.file === "source.tsx"));
   assert.notEqual(overlay.productionIrSha256, overlay.fixtureIrSha256);
 
+  // Filenames and source text in a ConfigMap are data, even when they
+  // resemble syntax that the isolated evaluator refuses to execute.
+  const literalData = {
+    title: "🌱 développement",
+    "import.sh": "#!/bin/sh\ncd /etc/tartan/disks\n./import.sh\n",
+    "index.html": "<!-- import('example') -->\n<!-->\\<!-- / -->",
+    "test.js": "import /* example */ ('x'); eval('example'); import.meta.url",
+    "windows": "C:\\import.sh",
+  };
+  const sourceWithData = valid.replace('mode:"test"', () =>
+    '...' + JSON.stringify(literalData) + ', page: `<!-- ${["Config", "Map"].join("")} -->`');
+  const dataProgram = await fixture(sourceWithData);
+  await compileApsides(dataProgram.sourcePath, dataProgram.output);
+  const dataIr = JSON.parse(await readFile(join(dataProgram.output, "ir.json"), "utf8"));
+  const configData = dataIr.resources.find((r: {id: string}) => r.id === "config").desired.data;
+  assert.deepEqual(configData, {...literalData, page: "<!-- ConfigMap -->"});
+  const dynamic = await fixture(sourceWithData.replace("return <Controller", "import('./source.tsx'); return <Controller"));
+  await rejectsWith(compileApsides(dynamic.sourcePath, dynamic.output),
+    /runtime imports are not declared build inputs/, "executable import alongside literal data");
+  const rawText = await fixture(valid.replace('mode:"test"', 'mode:String.raw`import.sh`'));
+  await rejectsWith(compileApsides(rawText.sourcePath, rawText.output), /SES_IMPORT_REJECTED/,
+    "tagged templates with observable raw escapes retain the SES restriction");
+
   const badLock = await fixture(valid, "0".repeat(64));
   await rejectsWith(compileApsides(badLock.sourcePath,badLock.output), /lock digest mismatch/, "lock digest mismatch");
   const typeError = await fixture(valid.replace("const Workload = () => {", "const Workload = () => {\n  const broken: string = 1;"));

@@ -226,7 +226,9 @@ const buildSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Sna
   const firstMap = normalizeSourceMap(first.map);
   const secondMap = normalizeSourceMap(second.map);
   if (first.bundle !== second.bundle || first.evaluationBundle !== second.evaluationBundle || canonicalString(firstMap) !== canonicalString(secondMap)) throw new Error("independent Oxc/Rolldown builds were not byte-identical");
-  if (Buffer.byteLength(first.bundle) > MAX_OUTPUT_BYTES) throw new Error("closed author bundle exceeds 8 MiB budget");
+  if (Buffer.byteLength(first.bundle) > MAX_OUTPUT_BYTES || Buffer.byteLength(first.evaluationBundle) > MAX_OUTPUT_BYTES) {
+    throw new Error("closed author bundle exceeds 8 MiB budget");
+  }
 
   return { first, firstMap };
 };
@@ -331,8 +333,51 @@ const bundleSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Sn
     const evaluationChunks = evaluation.output.filter(output => output.type === "chunk");
     if (evaluationChunks.length !== 1) throw new Error("evaluation build must emit one closed script");
     if (!loaded.has(sdk.get("compiler.ts")!.virtual)) throw new Error("source bundle does not use the trusted compiler wrapper");
-    return { bundle: chunks[0]!.code, evaluationBundle: evaluationChunks[0]!.code, map: chunks[0]!.map ?? null, loaded };
+    const evaluationBundle = encodeLiteralData(evaluationChunks[0]!.code);
+    return { bundle: chunks[0]!.code, evaluationBundle, map: chunks[0]!.map ?? null, loaded };
   } finally { await build.close(); }
+};
+
+/**
+ * SES scans the whole script, including data such as "import.sh" and HTML
+ * in ConfigMaps. Encode an interior character of each marker only inside
+ * parsed string tokens. The preceding character is always literal, so an
+ * existing backslash cannot consume the escape. Keep code, tagged template
+ * raw text, the readable module and its source map untouched.
+ */
+const encodeLiteralData = (code: string): string => {
+  const markers = /\bimport(?=\s*(?:[.(]|\/[/*]))|\beval(?=\s*\()|<!--|-->/g;
+  if (code.search(markers) === -1) return code;
+  const escapes: Record<string, string> = {
+    import: "im\\u0070ort", eval: "ev\\u0061l", "<!--": "<!\\u002d-", "-->": "-\\u002d>",
+  };
+  const edits: { start: number; end: number; text: string }[] = [];
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    const { type, value, start, end } = node as { type?: string; value?: unknown; start: number; end: number };
+    if (type === "TaggedTemplateExpression") {
+      const tagged = node as { tag: unknown; quasi: { expressions: unknown[] } };
+      visit(tagged.tag);
+      visit(tagged.quasi.expressions);
+      return;
+    }
+    if ((type === "Literal" && typeof value === "string") || type === "TemplateElement") {
+      const raw = code.slice(start, end);
+      const text = raw.replace(markers, marker => escapes[marker]!);
+      if (text !== raw) edits.push({ start, end, text });
+      return;
+    }
+    for (const child of Object.values(node)) visit(child);
+  };
+  visit(parseAst(code, { lang: "js", sourceType: "script" }));
+  const parts: string[] = [];
+  let offset = 0;
+  for (const edit of edits.sort((a, b) => a.start - b.start)) {
+    if (edit.start < offset) throw new Error("overlapping string literals in evaluation bundle");
+    parts.push(code.slice(offset, edit.start), edit.text);
+    offset = edit.end;
+  }
+  return parts.join("") + code.slice(offset);
 };
 
 const assertTrustedJsxRuntime = (code: string, logical: string): void => {
