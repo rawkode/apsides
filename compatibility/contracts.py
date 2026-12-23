@@ -130,8 +130,27 @@ def argo_synced(app, commit):
 
 
 def flux_synced(source, sync, release, commit, values, chart=None, *, namespace="flux-system"):
-    if not all(ready(obj) for obj in (source, sync, release, chart)):
-        return False
+    return flux_hold(source, sync, release, commit, values, chart, namespace=namespace) is None
+
+
+def flux_hold(source, sync, release, commit, values, chart, *, namespace="flux-system"):
+    """Return a fixed diagnostic or None. Never surface controller messages or values."""
+    resources = (("GitRepository", source), ("Kustomization", sync),
+                 ("HelmChart", chart), ("HelmRelease", release))
+    waiting = []
+    for kind, obj in resources:
+        if ready(obj):
+            continue
+        reason = "not ready" if obj else "missing"
+        for row in ((obj or {}).get("status") or {}).get("conditions", []):
+            if (row.get("type") == "Ready" and row.get("status") != "True" and row.get("reason") in (
+                    "GitOperationFailed", "ArtifactFailed", "SourceUnavailable", "BuildFailed",
+                    "DependencyNotReady", "HealthCheckFailed", "InstallFailed", "UpgradeFailed",
+                    "ReconciliationFailed", "ProgressingWithRetry")):
+                reason = row["reason"]
+        waiting.append(f"{kind} {reason}")
+    if waiting:
+        return ", ".join(waiting)
     # source-controller v1.8.2 with reconcileStrategy Revision adds the
     # 12-character Git suffix. Also require the *full* observed source.
     revision = f"main@sha1:{commit}"
@@ -141,17 +160,26 @@ def flux_synced(source, sync, release, commit, values, chart=None, *, namespace=
     ref = chart.get("spec", {}).get("sourceRef", {})
     history = helm.get("history") or []
     latest = max(history, key=lambda h: h.get("version", 0), default={})
-    return (source["status"].get("artifact", {}).get("revision") == revision
-            and sync["status"].get("lastAppliedRevision") == revision
-            and helm.get("helmChart") == identity == f"{namespace}/podinfo-podinfo"
-            and ref.get("kind") == "GitRepository" and ref.get("name") == "review"
-            and artifact.get("observedSourceArtifactRevision") == revision
-            and artifact.get("artifact", {}).get("revision") == version
-            and helm.get("lastAttemptedGeneration") == release["metadata"]["generation"]
-            and helm.get("lastAttemptedRevision") == version
-            and latest.get("configDigest") == helm.get("lastAttemptedConfigDigest") == flux_config_digest(values)
-            and latest.get("status") == "deployed" and latest.get("chartVersion") == version
-            and canonical(release.get("spec", {}).get("values")) == canonical(values))
+    if source["status"].get("artifact", {}).get("revision") != revision:
+        return "GitRepository revision mismatch"
+    if sync["status"].get("lastAppliedRevision") != revision:
+        return "Kustomization applied revision mismatch"
+    if not (helm.get("helmChart") == identity == f"{namespace}/podinfo-podinfo"
+            and ref.get("kind") == "GitRepository" and ref.get("name") == "review"):
+        return "HelmChart identity or source mismatch"
+    if (artifact.get("observedSourceArtifactRevision") != revision
+            or artifact.get("artifact", {}).get("revision") != version):
+        return "HelmChart revision mismatch"
+    if (helm.get("lastAttemptedGeneration") != release["metadata"]["generation"]
+            or helm.get("lastAttemptedRevision") != version):
+        return "HelmRelease attempted generation or revision mismatch"
+    if latest.get("status") != "deployed" or latest.get("chartVersion") != version:
+        return "HelmRelease deployment history mismatch"
+    if not (latest.get("configDigest") == helm.get("lastAttemptedConfigDigest") == flux_config_digest(values)):
+        return "HelmRelease config digest mismatch"
+    if canonical(release.get("spec", {}).get("values")) != canonical(values):
+        return "HelmRelease values mismatch"
+    return None
 
 
 def compare_review(expected, observed, sidecar=None):
