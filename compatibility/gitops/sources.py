@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -41,21 +42,48 @@ SCHEMAS = {
         "ebd3e13e32fca4aabf9d07090cca8c4bf4f73bcc89e5254e5650388bdac2e34a"),
 }
 
-# Released by the Mayastor operator at runtime. A deliberately narrow test
-# contract covering just the fields in Waddle's manifest. See openebs/
-# mayastor-control-plane v2.10.0 k8s/operators/src/pool/diskpool/crd/v1beta3.rs.
-def disk_pool_contract():
-    fields = {"node": {"type": "string"}, "disks": {"type": "array", "items": {"type": "string"}}}
-    spec = {"type": "object", "properties": fields, "required": list(fields)}
-    schema = {"type": "object", "required": ["spec"], "properties": {"spec": spec}}
-    return {
-        "apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
-        "metadata": {"name": "diskpools.openebs.io"},
-        "spec": {"group": "openebs.io", "scope": "Namespaced",
-                 "names": {"kind": "DiskPool", "plural": "diskpools", "singular": "diskpool"},
-                 "versions": [{"name": "v1beta3", "storage": True, "served": True,
-                               "schema": {"openAPIV3Schema": schema}}]},
-    }
+# OpenEBS chart 4.4.0 pins mayastor-operator-diskpool:v2.10.0. The operator
+# ships the schema in the binary and can export it without a cluster.
+DISKPOOL_SCHEMA = "b2b592fe1837b7e9b23e37773d5ecec318b792a15f70da421c01c0a688f0d216"
+
+
+def fetch_diskpool(cache):
+    from pins import pinned
+
+    image = pinned("docker.io/openebs/mayastor-operator-diskpool:v2.10.0")
+    target = cache / "diskpool.json"
+    if target.exists() or target.is_symlink():
+        return verify_file(target, DISKPOOL_SCHEMA)
+
+    def docker(*args, timeout=120):
+        return subprocess.run(["docker", *args], check=True, timeout=timeout, stdout=subprocess.PIPE).stdout
+
+    docker("pull", "--quiet", "--platform=linux/amd64", image, timeout=300)
+    with tempfile.TemporaryDirectory(dir=cache) as temp:
+        # Copy a writable empty directory into the stopped container. Nothing
+        # from the host is mounted. The export runs as an unprivileged UID.
+        empty = Path(temp) / "generated"
+        empty.mkdir()
+        empty.chmod(0o777)
+        instance = docker("create", "--platform=linux/amd64", "--network=none", "--pull=never",
+                          "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--memory=256m",
+                          "--pids-limit=32", "--user=65532:65532", image, "--generate-crd",
+                          "--output-dir", "/generated").decode().strip()
+        try:
+            docker("cp", empty, instance + ":/generated")
+            docker("start", "-a", instance)
+            output = Path(temp) / "diskpools.crd.yaml"
+            docker("cp", instance + ":/generated/diskpools.crd.yaml", output)
+        finally:
+            docker("container", "rm", "--force", instance)
+        if output.is_symlink() or not output.is_file() or output.stat().st_size > 1024 * 1024:
+            raise ValueError("expected a regular DiskPool schema file")
+        # The upstream .yaml is JSON. Normalize object order before pinning.
+        schema = json.loads(output.read_bytes())
+        result = Path(temp) / target.name
+        result.write_bytes((json.dumps(schema, sort_keys=True, separators=(",", ":")) + "\n").encode())
+        verify_file(result, DISKPOOL_SCHEMA).replace(target)
+    return target
 
 
 def verify_file(path, digest):
@@ -72,7 +100,7 @@ def definitions(cache, resources):
     from pins import LIVE
 
     names = {(d["apiVersion"], d["kind"]) for d in resources}
-    definitions = [disk_pool_contract()]
+    definitions = [json.loads(verify_file(cache / "diskpool.json", DISKPOOL_SCHEMA).read_bytes())]
     inputs = {**SCHEMAS, "flux.yaml": LIVE["flux.yaml"]}
     for filename, (_, digest) in inputs.items():
         path = verify_file(cache / filename, digest)
@@ -95,8 +123,11 @@ def definitions(cache, resources):
     return definitions
 
 
-def git(repo, *args):
-    return subprocess.run(["git", "--no-replace-objects", "-C", repo, *args],
+def git(repo, *args, offline=False):
+    # Older Git releases do not recognize --no-lazy-fetch. Restrict all
+    # transports during the rehearsal, including for unpopulated partial clones.
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""} if offline else None
+    return subprocess.run(["git", "--no-replace-objects", "-C", repo, *args], env=env,
                           stdout=subprocess.PIPE, check=True, timeout=300).stdout
 
 
@@ -123,14 +154,14 @@ def roots(cache, project, directory):
     _, commit, paths = PROJECTS[project]
     repo = cache / project
     # Only the pinned Git tree, never uncommitted files or ignored credentials.
-    listing = git(repo, "ls-tree", "-rz", commit, "--", *paths)
+    listing = git(repo, "ls-tree", "-rz", commit, "--", *paths, offline=True)
     for entry in listing.rstrip(b"\0").split(b"\0"):
         meta, name = entry.decode().split("\t", 1)
         mode, kind, sha = meta.split()
         dest = directory / name
         if mode not in {"100644", "100755"} or kind != "blob" or ".." in dest.parts or not dest.is_relative_to(directory):
             raise ValueError("expected regular files within the pinned project")
-        blob = git(repo, "--no-lazy-fetch", "cat-file", "blob", sha)
+        blob = git(repo, "cat-file", "blob", sha, offline=True)
         if hashlib.sha1(b"blob %d\0" % len(blob) + blob).hexdigest() != sha:
             raise ValueError("invalid Git blob")
         dest.parent.mkdir(exist_ok=True, parents=True)

@@ -93,12 +93,16 @@ def guardrails(aps, root):
     """Compile the restricted application with the same CLI as the imports."""
     output = root / "guardrails-artifact"
     source = ROOT / "examples/guardrails/program.tsx"
+    platform = source.parent / "platform"
+
     def run(*args):
         return json.loads(subprocess.check_output([aps, *args], timeout=300,
                               env={**os.environ, "KUBECONFIG": os.devnull}))
     compiled = run("compile", "--source", source, "--output", output)
-    lint = run("lint", "--artifact", output)
-    if lint["status"] != "passed" or lint["irDigest"] != compiled["irDigest"]:
+    lint = run("lint", "--artifact", output, "--rules", platform / "rules.ts")
+    digest = "sha256:" + hashlib.sha256((platform / "apsides.lock.json").read_bytes()).hexdigest()
+    if (lint["status"] != "passed" or lint["irDigest"] != compiled["irDigest"] or
+            lint["platform"]["lockDigest"] != digest or "platform/no-automatic-token" not in lint["policies"]):
         raise ValueError("guardrails failed independent review")
     objects = run("render", "--artifact", output, "--format", "json")["items"]
     return api.Release("guardrails", objects, json.loads((output / "ir.json").read_text()),
