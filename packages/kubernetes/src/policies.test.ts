@@ -86,6 +86,16 @@ for (const path of ["hostIPC", "volumes[0]", "initContainers[0].image", "initCon
 }
 assert(!problems.some(p => p.path.includes("ephemeralContainers[0].resources")));
 assert(!problems.some(p => p.path.includes("initContainers[0].readinessProbe")));
+const withVolume = (image: object) => compile(deployment({...pod, volumes: [
+  {name: "scratch", emptyDir: {}}, {name: "models", image},
+]}));
+assert.deepEqual(evaluatePolicies(withVolume({reference: good.image}), policyProfiles.production), []);
+for (const image of [{}, {reference: "registry.invalid/models:latest"}, {reference: "models@sha256:" + "0".repeat(64)}]) {
+  for (const profile of [policyProfiles.gitops, policyProfiles.production]) {
+    assert.deepEqual(evaluatePolicies(withVolume(image), profile).map(p => [p.policy, p.path]),
+      [["supply-chain/images", "spec.template.spec.volumes[1].image.reference"]]);
+  }
+}
 const cron = compile(element(CronJob, {metadata, spec: {
   schedule: "0 * * * *", jobTemplate: {spec: {template: {spec: {containers: [bad]}}}},
 }}));

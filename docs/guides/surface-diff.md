@@ -18,6 +18,14 @@ desired values, `ConfigMap` data, source locations or handler code. Every
 section is sorted, so the same program always produces the same bytes. See
 [Event handlers](/guides/event-handlers/#review) for the handler sections.
 
+Each `images` entry identifies the resource and a target in its `container`
+field. Regular, init and ephemeral containers use their Kubernetes names.
+An [OCI image volume](typescript-authoring.md#mount-an-oci-artifact) uses
+`volume/<name>` so it stays distinct from a container of the same name.
+A pin requires a reference ending in `@sha256:` and 64 lowercase hexadecimal
+digits. All-zero placeholders count as unpinned. This check cannot establish
+image provenance or availability.
+
 ## Command
 
 ```sh
@@ -107,7 +115,7 @@ this section" unless stated:
 | `secretsRead.added` | a `(namespace, name, reader)` row appears that was not present before. Secrets read are keyed by reader as well as by secret, so a second reader added to an already-read secret matches this rule too, not just a wholly new secret |
 | `permissions.added` | a new permission target appears, **or** a kept target's authority widens: a new verb granted, a name added to an already-granted verb, or a verb widened from a name-restricted set to every name (`allNames`). A pure narrowing — a verb or a name dropped, or `allNames` narrowed back to specific names — never matches this rule by itself |
 | `permissions.changed` | a kept permission target's verb set changed at all, widening or narrowing alike — the section `permissions.added` only watches for growth |
-| `images.unpinned` | a newly added image, or a changed image's new (head) reference, has no `@sha256:` digest |
+| `images.unpinned` | an added or changed container or volume image lacks a valid SHA-256 pin at the head revision |
 | `kubernetes.changed` | the `kubernetes` section's `minVersion` or `qualifiedOn` differs |
 | `handlers.added` | a handler id present in the head `handlers` section was absent from the base — a wholly new event handler. A handler's trigger, inputs or outputs changing on an already-declared handler id is reported in the diff's `handlers.changed`, but does not itself trigger this rule; name a `permissions.added`/`egress.added`-style rule, or review `handlers.changed` directly, if a kept handler's edges must also require approval |
 | `resources.removed` | a managed resource present in the base surface is absent from the head surface |

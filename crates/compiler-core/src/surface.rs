@@ -123,6 +123,8 @@ pub struct SurfaceReaction {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SurfaceImage {
     pub resource: String,
+    /// Container name or `volume/<name>` for an OCI image volume. Container
+    /// names are DNS labels and cannot contain a slash.
     pub container: String,
     pub image: String,
     pub pinned: bool,
@@ -329,17 +331,22 @@ fn images(plan: &CompiledPlan) -> Vec<SurfaceImage> {
         .iter()
         .filter_map(|resource| Some((resource, crate::effects::pod_spec(resource)?)))
         .flat_map(|(resource, pod)| {
-            crate::effects::pod_containers(pod).filter_map(|container| {
-                let name = container.get("name")?.as_str()?.to_owned();
-                let image = container.get("image")?.as_str()?.to_owned();
-                let pinned = image.contains("@sha256:");
-                Some(SurfaceImage {
+            let containers = crate::effects::pod_containers(pod).filter_map(|container| {
+                Some((
+                    container["name"].as_str()?.to_owned(),
+                    container["image"].as_str()?,
+                ))
+            });
+            let volumes = crate::effects::volume_images(pod)
+                .map(|(name, image)| (format!("volume/{name}"), image));
+            containers
+                .chain(volumes)
+                .map(move |(container, image)| SurfaceImage {
                     resource: resource.id.clone(),
-                    container: name,
-                    image,
-                    pinned,
+                    container,
+                    image: image.to_owned(),
+                    pinned: crate::effects::immutable_image(image),
                 })
-            })
         })
         .collect();
     rows.sort_by(|a, b| (&a.resource, &a.container).cmp(&(&b.resource, &b.container)));

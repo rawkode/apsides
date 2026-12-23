@@ -263,7 +263,7 @@ that the platform policy must accept before deployment:
 | `privileged-workload:<object>` | privileged containers, added capabilities, privilege escalation, disabled confinement |
 | `host-access:<object>` | host paths, host namespaces, host ports |
 | `workload-secret-reference` | a Secret in `env`, `envFrom` or a volume |
-| `mutable-workload-image` | an image without a digest |
+| `mutable-workload-image` | a container image or OCI image volume without a valid SHA-256 pin |
 
 A failing readiness probe removes the Pod from ready endpoints. A failing
 liveness probe can restart the container. Keep external dependencies out of
@@ -273,6 +273,37 @@ An optional `spec.revisionHistoryLimit` on a Deployment controls how many
 old ReplicaSets Kubernetes may keep after a rollout completes. Zero removes
 rollback history after cleanup. Omission leaves the server default in effect.
 Keep [release archives](../../crates/fleet/RETENTION.md) independently.
+
+### Mount an OCI artifact
+
+An [image volume](https://kubernetes.io/docs/concepts/storage/volumes/#image)
+can supply read-only data such as a model independently of the application
+image. Use a locked value for the full artifact reference.
+
+```ts
+import { pinnedImage } from "@apsides/kubernetes";
+import type { Volume } from "@apsides/kubernetes/core/v1.ts";
+
+export function modelVolume(reference: string) {
+  return {
+    name: "model",
+    image: { reference: pinnedImage(reference), pullPolicy: "IfNotPresent" },
+  } satisfies Volume;
+}
+```
+
+Add `modelVolume(release.model)` to the Pod's `volumes` and
+`{ name: "model", mountPath: "/models", readOnly: true }` to the serving
+container's `volumeMounts`. Keep any existing mounts.
+
+Check the target API, kubelets and container runtime for `ImageVolume`
+support. With the gate disabled, Kubernetes 1.34.3 can accept a strict
+server-side dry run and silently drop the requested volume. The native
+controller checks the returned references by volume name before sending
+the write and again on the write response. A missing or substituted
+reference produces `image-volume-mismatch`. For static delivery, compare
+the target API's dry-run response with the approved references before
+promoting. Verify that a real Pod can mount and read the artifact separately.
 
 ## Other Kubernetes resources
 

@@ -225,7 +225,8 @@ types and agree with other fields bound to the same parameter. Source paths
 and non-values digests, API mappings, lifecycle, effects and access must
 stay the same. A release may remove an indirect risk category, such as
 mutable workload images. Introducing a new category requires separate
-review. The check also protects each selected container image against
+review. The check also protects each selected container image and
+[image volume](typescript-authoring.md#mount-an-oci-artifact) against
 losing its digest, including when another workload already uses tags.
 A rollback to a previous tag fails. Use a reviewed digest for the old
 image. Keep the policy profile enabled to catch pre-existing risks. For a source upgrade or an intentional

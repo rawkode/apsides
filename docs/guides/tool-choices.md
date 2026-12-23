@@ -44,6 +44,63 @@ The [Academy and Waddle rehearsal](gitops.md) and the
    the first. Verify identities, generations, rollout health and traffic.
    Record API checks and workload checks separately.
 
+### Review a cdk8s construct
+
+This example uses `cdk8s@2.70.142`, `cdk8s-plus-34@2.0.66` and
+`constructs@10.8.1`. In a project with those packages installed, save
+the following as `site.ts`.
+
+```ts
+import { App, Chart, Size } from "cdk8s";
+import { Deployment, Probe, Volume } from "cdk8s-plus-34";
+
+const app = new App();
+const chart = new Chart(app, "site", { namespace: "web" });
+const tmp = Volume.fromEmptyDir(chart, "scratch", "tmp", { sizeLimit: Size.mebibytes(32) });
+const site = new Deployment(chart, "api", {
+  replicas: 2,
+  containers: [{
+    name: "http",
+    image: "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83",
+    portNumber: 8080,
+    volumeMounts: [{ path: "/tmp", volume: tmp }],
+    readiness: Probe.fromHttpGet("/", { port: 8080 }),
+  }],
+});
+site.exposeViaService({ ports: [{ port: 80, targetPort: 8080 }] });
+console.log(app.synthYaml());
+```
+
+```sh
+bun run site.ts > site.yaml
+aps lint --file site.yaml --profile application
+```
+
+The first lint should fail with two `security/pods` findings. In a
+Kubernetes 1.34.3 restricted namespace, admission rejected the Pod from
+this template for the same two reasons. Add `Capability` and
+`SeccompProfileType` to the `cdk8s-plus-34` imports and set the following
+on the container.
+
+```ts
+securityContext: {
+  capabilities: { drop: [Capability.ALL] },
+  seccompProfile: { type: SeccompProfileType.RUNTIME_DEFAULT },
+},
+```
+
+Repeat both commands. The revised template passed the application profile
+and a Pod admission dry run. Replacing the digest with `:latest` and
+removing the readiness probe adds two independent findings. Pod Security
+does not check either property.
+
+Keep the construct as the source if it already serves your team. To try
+TSX, [import the render](gitops.md#start-with-a-kustomize-root). In this
+comparison, both generated names, selectors and every other field survived
+import, compilation, export and a Kustomize build. The Service's empty
+`externalIPs` list adds no external address. Check workload behavior and
+traffic separately.
+
 ### Why a resource count can miss a change
 
 In the [Tartan rehearsal](gitops.md#review-a-tartan-configuration-change),

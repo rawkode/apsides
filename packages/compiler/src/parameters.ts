@@ -80,10 +80,12 @@ export class Parameters {
         const walk = (value: unknown, path: string): unknown => {
           const key = bindings.take(value, path);
           if (key !== undefined) {
-            if (/\/(?:containers|initContainers|ephemeralContainers)\/\d+\/image$/.test(path)) {
+            const volume = /\/volumes\/\d+\/image\/reference$/.test(path);
+            if (volume || /\/(?:containers|initContainers|ephemeralContainers)\/\d+\/image$/.test(path)) {
               if (baseline && isPinnedImage(value)) pinned.add(key);
               if (!baseline && pinned.has(key) && !isPinnedImage(value)) {
-                throw new InputError("promotion cannot replace a pinned container image with an unpinned reference");
+                const field = volume ? "volume" : "container";
+                throw new InputError(`promotion cannot replace a pinned ${field} image with an unpinned reference`);
               }
             }
             return typeof value;
