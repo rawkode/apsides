@@ -344,14 +344,13 @@ jobs:
     # Builds and signs the releases the acceptance scenarios deploy, once,
     # and hands them with the `aps` that built them to the scenario jobs.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      # This job builds six full release-mode controllers, each recompiling
-      # crates/engine's V8 from scratch (see acceptance-prepare's
-      # own per-release cleanup below); headroom matters. Hosted runners
+      # Keep eight signed releases and one native build context on disk.
+      # The releases share a cache of compiled dependencies. Hosted runners
       # preinstall toolchains this workflow never uses -- .NET, Android,
       # GHC, CodeQL -- that otherwise stay on disk for the whole job.
       - name: Free preinstalled toolchains this job does not use
