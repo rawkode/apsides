@@ -125,6 +125,25 @@ function check(program: string, artifact: string, digest: string) {
     assert.notEqual(conflict.status, 0);
     assert.match(conflict.stderr, /cannot be used with/);
   }
+  if (program === "examples/workloads/program.tsx") {
+    const lint = cli("lint", "--artifact", artifact, "--profile", "production");
+    assert.equal(lint.status, "passed");
+    assert.equal(lint.irDigest, digest);
+    const project = join(work, "schedule-denial");
+    mkdirSync(project);
+    for (const file of ["apsides.lock.json", "release.values.json"]) {
+      writeFileSync(join(project, file), readFileSync(join(dirname(program), file)));
+    }
+    const source = join(project, "program.tsx");
+    writeFileSync(source, readFileSync(program, "utf8")
+      .replace('concurrencyPolicy: "Forbid"', 'concurrencyPolicy: "Allow"')
+      .replace('activeDeadlineSeconds: 600', 'activeDeadlineSeconds: 601'));
+    const denied = spawnSync(aps, ["preview", "--source", source, "--diagnostics"], {encoding: "utf8"});
+    assert.equal(denied.status, 1);
+    assert.equal(denied.stdout, "");
+    assert.match(denied.stderr, /program\.tsx:\d+:\d+ \[platform\/scheduled-checks\].*spec\.concurrencyPolicy/);
+    assert.match(denied.stderr, /\[platform\/scheduled-checks\].*spec\.jobTemplate\.spec\.activeDeadlineSeconds/);
+  }
   if (program === "examples/guardrails/program.tsx") {
     const rules = "examples/guardrails/platform/rules.ts";
     const lint = cli("lint", "--artifact", artifact, "--profile", "production", "--rules", rules);

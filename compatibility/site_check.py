@@ -12,6 +12,7 @@ from gitops.sources import documents
 from kind_cluster import disposable_cluster
 from lab import Lab, require, run, verified
 import managed_site
+import workloads
 from pins import OFFLINE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,44 +43,52 @@ def check_objects(objects, namespace, name, replicas):
             "selectors or disruption budget differ")
 
 
-def plans(aps, lab):
+def stage(aps, lab, entry, build, *rules):
     env = {**os.environ, "KUBECONFIG": os.devnull}
 
     def cli(*args):
         return json.loads(run([aps, *args], env=env, timeout=300))
 
-    def stage(entry, build, namespace, name, replicas, *rules):
-        plan = lab.root / build
-        digest = cli("compile", "--source", entry, "--output", plan)["irDigest"]
-        policy = cli("lint", "--artifact", plan, "--profile", "production", *rules)
-        root = lab.root / (build + "-root")
-        receipt = cli("render", "--artifact", plan, "--directory", root, "--expect-ir-digest", digest,
-                      "--profile", "production", *rules)
-        require(policy["status"] == "passed" and digest == policy["irDigest"] == receipt["irDigest"]
-                and receipt["policy"] == policy,
-                "site policy or publication disagrees with compiler")
-        desired = cli("render", "--artifact", plan, "--format", "json")["items"]
-        objects = documents(run([lab.kubectl, "kustomize", root], env=lab.env))
-        require(canonical(objects) == canonical(desired), "Kustomize changed the compiled site")
+    plan = lab.root / build
+    digest = cli("compile", "--source", entry, "--output", plan)["irDigest"]
+    policy = cli("lint", "--artifact", plan, "--profile", "production", *rules)
+    root = lab.root / (build + "-root")
+    receipt = cli("render", "--artifact", plan, "--directory", root, "--expect-ir-digest", digest,
+                  "--profile", "production", *rules)
+    require(policy["status"] == "passed" and digest == policy["irDigest"] == receipt["irDigest"]
+            and receipt["policy"] == policy,
+            "site policy or publication disagrees with compiler")
+    desired = cli("render", "--artifact", plan, "--format", "json")["items"]
+    objects = documents(run([lab.kubectl, "kustomize", root], env=lab.env))
+    require(canonical(objects) == canonical(desired), "Kustomize changed the compiled site")
+    return root, digest, objects
+
+
+def plans(aps, lab):
+    env = {**os.environ, "KUBECONFIG": os.devnull}
+
+    def site_plan(entry, build, namespace, name, replicas, *rules):
+        root, digest, objects = stage(aps, lab, entry, build, *rules)
         check_objects(objects, namespace, name, replicas)
         return root, digest
 
     guard = ROOT / "examples/guardrails"
-    site, _ = stage(guard / "program.tsx", "site", "guardrails", "site", 2, "--rules", guard / "platform/rules.ts")
+    site, _ = site_plan(guard / "program.tsx", "site", "guardrails", "site", 2, "--rules", guard / "platform/rules.ts")
     starter = lab.root / "starter"
-    cli("init", "--gitops", "--directory", starter)
+    run([aps, "init", "--gitops", "--directory", starter], env=env)
     entry = starter / "program.tsx"
-    base, _ = stage(entry, "before", "hello", "hello", 2)
+    base, _ = site_plan(entry, "before", "hello", "hello", 2)
     values = starter / "release.values.json"
     values.write_text(json.dumps({**json.loads(values.read_bytes()), "replicas": 3}) + "\n")
-    preview = cli("preview", "--source", entry, "--base", lab.root / "before")
+    preview = json.loads(run([aps, "preview", "--source", entry, "--base", lab.root / "before"],
+                             env=env, timeout=300))
     comparison = preview["comparison"]
     [change] = comparison["desired"]["changes"]
     require(preview["sourceLock"]["changedInputs"] == [values.name] and change["kind"] == "Deployment"
             and change["paths"] == ["/spec/replicas"] and not any(comparison["diff"]["permissions"].values()),
             "scaling changed other fields or permissions")
-    run([aps, "lock", "--source", entry, "--refresh"], env=env, timeout=300)
-    head, digest = stage(entry, "after", "hello", "hello", 3)
+    run([aps, "lock", "--source", entry, "--refresh", "--values-only"], env=env, timeout=300)
+    head, digest = site_plan(entry, "after", "hello", "hello", 3)
     require(preview["irDigest"] == digest, "published site differed from preview")
     return site, base, head
 
@@ -109,6 +118,10 @@ def ready(cluster, namespace, name, replicas, *, budget):
     require(deployment["status"]["availableReplicas"] == deployment["spec"]["replicas"] == replicas,
             "unavailable replicas")
 
+    return deployment, ready_service(cluster, namespace, name, replicas, budget=budget)
+
+
+def ready_service(cluster, namespace, name, replicas, *, budget):
     def listed(resource, selector):
         return json.loads(cluster.k("-n", namespace, "get", resource, "-l", selector, "-ojson"))["items"]
 
@@ -124,10 +137,11 @@ def ready(cluster, namespace, name, replicas, *, budget):
         return ready_pods(pods, endpoints, replicas)
 
     serving = until(healthy, "service endpoints or disruption budget did not converge")
-    for resource, port in [("service/" + name, 80)] + [("pod/" + pod, 8080) for pod in serving.values()]:
+    [http] = cluster.get(namespace, "service/" + name)["spec"]["ports"]
+    for resource, port in [("service/" + name, http["port"])] + [("pod/" + pod, 8080) for pod in serving.values()]:
         with cluster.forward(namespace, resource, port) as local:
             require(b"nginx" in request(local, "localhost", "/"), "unexpected site response")
-    return deployment, serving
+    return serving
 
 
 def main():
@@ -139,8 +153,11 @@ def main():
         lab = Lab(Path(temp))
         lab.kubectl = verified("kubectl", OFFLINE["kubectl"][1])
         site, base, head = plans(args.aps.resolve(), lab)
+        controllers, _, objects = stage(args.aps.resolve(), lab, ROOT / "examples/workloads/program.tsx", "workloads")
+        job = workloads.validate(objects, IMAGE)
         managed = managed_site.prepare(args.aps.resolve(), lab, IMAGE)
         report = {"renderedSites": 2, "scalePreview": "verified", "managedPlans": 2, "kind": "not requested"}
+        report["workloadObjects"] = len(objects)
         if args.kind:
             binary = native.build()
             with disposable_cluster(lab, report, "sites") as cluster:
@@ -150,7 +167,8 @@ def main():
                     require(apply(cluster, root, "hello", "hello", replicas) == (uid, generation),
                             "unexpected Deployment identity or generation")
                 managed_site.exercise(cluster, binary, managed, ready)
-                report.update(http="every replica and all three Services", scaleAndRollback=[2, 3, 2],
+                report["workloadReplay"] = workloads.exercise(cluster, controllers, job, ready_service)
+                report.update(http="every replica and all five Services", scaleAndRollback=[2, 3, 2],
                               managed=["restart", "drift repair", "promotion", "replay", "rollback"])
         print(json.dumps(report))
 
