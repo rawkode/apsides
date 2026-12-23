@@ -52,6 +52,7 @@ fn dispatch(command: Command) -> Result<()> {
         Command::Verify(arguments) => commands::verify::command(&arguments),
         Command::VerifyRelease(arguments) => commands::release::verify::command(&arguments),
         Command::Release(arguments) => commands::release::command(&arguments),
+        Command::Bootstrap(arguments) => commands::bootstrap::command(&arguments),
         Command::Deploy(arguments) => commands::deploy::command(&arguments),
         Command::Audit(arguments) => commands::audit::command(&arguments),
         Command::Diff(arguments) => commands::diff::command(&arguments),

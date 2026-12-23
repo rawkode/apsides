@@ -123,6 +123,8 @@ pub enum Command {
     VerifyRelease(VerifyRelease),
     /// Assemble an unsigned release from a verified artifact.
     Release(Release),
+    /// Prepare a cluster for a program's deployments, and approve its access.
+    Bootstrap(Bootstrap),
     /// Deploy a release through the resumable transition protocol.
     Deploy(Deploy),
     /// Read transition history. Audit output never grants lifecycle authority.
@@ -322,6 +324,37 @@ pub struct Deploy {
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capacity {
     Resize,
+}
+
+#[derive(Args, Debug)]
+pub struct Bootstrap {
+    /// Compiled program or release directory.
+    #[arg(long)]
+    pub artifact: PathBuf,
+    /// Trust policy its releases must verify against.
+    #[arg(long)]
+    pub trust_policy: PathBuf,
+    /// CI's user name, as the API server reports it.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new(), required_unless_present = "ci_group", conflicts_with = "ci_group")]
+    pub ci_user: Option<String>,
+    /// CI's group name, as the API server reports it.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub ci_group: Option<String>,
+    /// SHA-256 digest of the node image you qualified.
+    #[arg(long)]
+    pub node_image_digest: String,
+    /// File recording how you qualified the proxy on these nodes. Its digest is stored.
+    #[arg(long)]
+    pub environment_evidence: PathBuf,
+    /// Lifetime of each generation's certificates. A controller stops when its own expire.
+    #[arg(long, default_value_t = 365, value_parser = clap::value_parser!(u16).range(1..=365))]
+    pub certificate_days: u16,
+    /// Registry Secrets in the control namespace. Omit to keep the approved ones.
+    #[arg(long, value_delimiter = ',', value_parser = NonEmptyStringValueParser::new())]
+    pub image_pull_secrets: Option<Vec<String>>,
+    /// Make the changes. Without it they are only reported.
+    #[arg(long)]
+    pub apply: bool,
 }
 
 #[derive(Args, Debug)]

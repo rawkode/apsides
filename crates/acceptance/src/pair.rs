@@ -168,7 +168,7 @@ impl CleanupPair {
 ///
 /// # Errors
 /// Fails when a resource has no API identity.
-pub fn removal_policy(plan: &CompiledPlan, removed: &[&Resource]) -> Result<PolicyState> {
+fn removal_policy(plan: &CompiledPlan, removed: &[&Resource]) -> Result<PolicyState> {
     let mut policy = policy(plan);
     let mut capabilities = policy
         .cleanup_ceiling

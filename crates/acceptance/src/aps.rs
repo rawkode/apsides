@@ -16,6 +16,18 @@ use test_cluster::process::{Invocation, Output, Running};
 /// verification time.
 const DEPLOY_TIMEOUT: Duration = Duration::from_secs(600);
 
+const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// What `aps bootstrap` is given.
+pub struct BootstrapRun<'a> {
+    pub release: &'a Path,
+    pub trust_policy: &'a Path,
+    pub evidence: &'a Path,
+    pub kubeconfig: &'a Path,
+    pub subject: &'a str,
+    pub node_image_digest: &'a str,
+}
+
 /// The CLI and the only state it is given.
 pub struct Aps {
     executable: PathBuf,
@@ -47,6 +59,30 @@ impl Aps {
     /// unsuccessful deployment is reported in [`Run::success`].
     pub async fn deploy(&self, release: &Path, executor: &str) -> Result<Run> {
         Ok(self.invocation(release, executor).output().await?.into())
+    }
+
+    /// `aps bootstrap` of `release` with the administrator's `kubeconfig`,
+    /// approving deployments started by the user `subject`.
+    ///
+    /// # Errors
+    /// Fails only when the process cannot run or exceeds its deadline.
+    pub async fn bootstrap(&self, request: &BootstrapRun<'_>, apply: bool) -> Result<Run> {
+        let mut invocation = Invocation::new(&self.executable)
+            .arg("bootstrap")
+            .arg("--artifact")
+            .arg(request.release)
+            .arg("--trust-policy")
+            .arg(request.trust_policy)
+            .arg("--environment-evidence")
+            .arg(request.evidence)
+            .args(["--ci-user", request.subject])
+            .args(["--node-image-digest", request.node_image_digest])
+            .env("KUBECONFIG", request.kubeconfig)
+            .timeout(BOOTSTRAP_TIMEOUT);
+        if apply {
+            invocation = invocation.arg("--apply");
+        }
+        Ok(invocation.output().await?.into())
     }
 
     /// Start `aps deploy --artifact <release> --executor <executor>` and

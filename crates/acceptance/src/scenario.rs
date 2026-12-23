@@ -8,7 +8,7 @@
 
 use crate::{
     Result,
-    aps::{Aps, Run},
+    aps::{Aps, BootstrapRun, Run},
     bootstrap::{self, Platform, Settings},
     cnpg, ensure,
     inputs::Inputs,
@@ -144,6 +144,19 @@ async fn run_with(
     )
 }
 
+/// What the suite records in place of an Envoy environment canary.
+fn environment() -> Value {
+    json!({
+        "schemaVersion": "apsides.dev/acceptance-environment/v1",
+        "nodeImage": NODE_IMAGE,
+        "envoyEnvironmentCanary": "not run by the acceptance suite",
+    })
+}
+
+fn node_image_digest() -> &'static str {
+    NODE_IMAGE.rsplit_once('@').map_or("", |(_, digest)| digest)
+}
+
 impl<'a> Scenario<'a> {
     async fn connect(
         inputs: &'a Inputs,
@@ -191,6 +204,77 @@ impl<'a> Scenario<'a> {
         candidates: &[&Candidate],
         policies: &BTreeMap<String, PolicyState>,
     ) -> Result<Platform> {
+        self.load_images(candidates).await?;
+        let trust_policy: Value =
+            serde_json::from_slice(&std::fs::read(&self.inputs.trust_policy)?)?;
+        let qualification = compiler_core::digest(&environment())?;
+        let platform = bootstrap::bootstrap(
+            &self.objects,
+            &Settings {
+                candidates,
+                policies,
+                trust_policy: &trust_policy,
+                database: self.database.as_deref(),
+                node: &self.node,
+                node_image_digest: node_image_digest(),
+                environment_qualification: &qualification,
+            },
+        )
+        .await?;
+        for key in &platform.rollout_keys {
+            self.recorder.canary(key);
+            self.recorder.canary(crate::workload::hex(key).as_bytes());
+        }
+        note("platform bootstrapped");
+        Ok(platform)
+    }
+
+    /// Run `aps bootstrap` for `candidate` as the cluster's administrator,
+    /// approving the scenario's stand-in for CI, and return its report.
+    ///
+    /// # Errors
+    /// Fails when `aps` cannot run or refuses.
+    pub async fn aps_bootstrap(
+        &mut self,
+        candidate: &Candidate,
+        apply: bool,
+        label: &str,
+    ) -> Result<Value> {
+        let kubeconfig = self.cluster.admin_kubeconfig();
+        let evidence = self.cluster.directory().join("environment.json");
+        std::fs::write(&evidence, serde_json::to_vec(&environment())?)?;
+        let subject = bootstrap::ci_user(&candidate.plan.ir.domain.control_namespace);
+        let run = self
+            .aps
+            .bootstrap(
+                &BootstrapRun {
+                    release: &candidate.root,
+                    trust_policy: &self.inputs.trust_policy,
+                    evidence: &evidence,
+                    kubeconfig: &kubeconfig,
+                    subject: &subject,
+                    node_image_digest: node_image_digest(),
+                },
+                apply,
+            )
+            .await?;
+        self.recorder
+            .document(format!("aps/{label}.stdout.json"), run.stdout.clone());
+        self.recorder
+            .document(format!("aps/{label}.stderr.log"), run.stderr.clone());
+        ensure(
+            run.success,
+            format!("aps bootstrap failed: {}", run.stderr.trim()),
+        )?;
+        Ok(serde_json::from_str(&run.stdout)?)
+    }
+
+    /// Put every image the platform and `candidates` need on the node and
+    /// install the `CloudNativePG` operator.
+    ///
+    /// # Errors
+    /// Fails when an image or an operator object is refused.
+    pub async fn load_images(&mut self, candidates: &[&Candidate]) -> Result {
         let mut images = BTreeSet::from([
             platform::ENVOY_IMAGE.to_owned(),
             platform::ADMIN_IMAGE.to_owned(),
@@ -209,32 +293,7 @@ impl<'a> Scenario<'a> {
         let operator = cnpg::operator_documents(&std::fs::read(&self.inputs.operator_manifest)?)?;
         let installed = cnpg::install_operator(&self.objects, &operator).await?;
         self.recorder.check("cnpg-operator-installed", &installed);
-        let trust_policy: Value =
-            serde_json::from_slice(&std::fs::read(&self.inputs.trust_policy)?)?;
-        let qualification = compiler_core::digest(&json!({
-            "schemaVersion": "apsides.dev/acceptance-environment/v1",
-            "nodeImage": NODE_IMAGE,
-            "envoyEnvironmentCanary": "not run by the acceptance suite",
-        }))?;
-        let platform = bootstrap::bootstrap(
-            &self.objects,
-            &Settings {
-                candidates,
-                policies,
-                trust_policy: &trust_policy,
-                database: self.database.as_deref(),
-                node: &self.node,
-                node_image_digest: NODE_IMAGE.rsplit_once('@').map_or("", |(_, digest)| digest),
-                environment_qualification: &qualification,
-            },
-        )
-        .await?;
-        for key in &platform.rollout_keys {
-            self.recorder.canary(key);
-            self.recorder.canary(crate::workload::hex(key).as_bytes());
-        }
-        note("platform bootstrapped");
-        Ok(platform)
+        Ok(())
     }
 
     /// Refresh the issuer kubeconfig and record its token as a canary.

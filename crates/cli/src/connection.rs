@@ -59,6 +59,23 @@ impl Records {
         }
     }
 
+    /// Attach the claim, audit and review stores to an administrator's client.
+    pub fn attach_platform(&self, platform: PlatformClient) -> PlatformClient {
+        match self {
+            Self::Cluster => {
+                let records = Arc::new(platform.cluster_records());
+                platform
+                    .with_claim_store(records.clone())
+                    .with_audit_store(records.clone())
+                    .with_review_store(records)
+            }
+            Self::Local { coordination, .. } => platform
+                .with_claim_store(coordination.clone())
+                .with_audit_store(coordination.clone())
+                .with_review_store(coordination.clone()),
+        }
+    }
+
     /// Attach the claim, audit and review stores to an issued deployment.
     pub fn attach(&self, issued: IssuedDeployment) -> IssuedDeployment {
         match self {

@@ -18,7 +18,8 @@ use tower::service_fn;
 
 // `Send + Sync` keeps the fixture futures themselves `Send`, which is what a
 // multi-threaded runtime needs of them.
-type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type TestResult<T = ()> =
+    std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[cfg(feature = "deployer")]
 mod capacity_accounting;
@@ -687,7 +688,7 @@ fn wire_with_identity_and_authority(
     (Client::new(service, "control"), calls)
 }
 
-fn plan() -> TestResult<CompiledPlan> {
+pub(crate) fn plan() -> TestResult<CompiledPlan> {
     Ok(parse_and_validate(&json!({"schemaVersion":"apsides.dev/ir/v2","testOnly":false,
         "domain":{"id":"example","namespace":"workload","controlNamespace":"control","clusterBinding":"cluster-a","policyRef":"platform/example","enforcement":"api-bound","minKubernetesVersion":"1.34","budgets":{"maxResources":64,"maxInputs":64,"maxReactions":64,"maxObjectBytes":262_144,"maxQueueDepth":128,"maxConcurrentRequests":4}},
         "resources":[{"id":"config","apiVersion":"v1","kind":"ConfigMap","name":"config","namespace":"workload","desired":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"config","namespace":"workload"},"data":{"value":"approved"}},"lifecycle":{"deletionPolicy":"orphan"},"source":{"file":"program.ts","line":1,"column":1}}],
