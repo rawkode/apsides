@@ -9,6 +9,17 @@ The API consumes ConfigMaps and CNPG's `database-app` Secret in the cluster.
 Its database URI uses `secretKeyRef`; Secret values never enter the authored
 program or compiled IR.
 
+All three programs reserve 250 millicores and 256 MiB of memory for the
+database instance and limit its memory to 512 MiB. These sizes are for a
+single-instance demo. Measure the database and its working set before
+choosing production values.
+
+PostgREST runs as a non-root user with a read-only filesystem and no Linux
+capabilities. The readiness probe requests `/messages?select=id&limit=0` so
+Kubernetes waits for the API to query the table before routing traffic.
+Failed readiness checks take the Pod out of service without triggering a
+container restart.
+
 ## 1. Author with imported CNPG types
 
 Run from the repository root, using a new project directory:
@@ -90,12 +101,12 @@ Presentation checkpoints:
 2. **API upgrade:** under the database-only policy `aps deploy` refuses the API
    version before creating anything. The scenario then widens the approved
    permission policy and `aps deploy` upgrades to the API version. The database
-   declaration stays unchanged; PostgREST serves the two seeded rows using the
+   declaration stays unchanged. PostgREST serves the two seeded rows using the
    CNPG Secret.
 3. **ConfigMap reaction:** `api-settings` changes `PGRST_DB_MAX_ROWS` from `100`
    to `1`. The API gets a new Pod, ReplicaSet and rollout revision while its
-   Deployment UID remains stable. HTTP now returns one row: the response limit
-   changed; this is not a database-content mutation.
+   Deployment UID remains stable. HTTP now returns one row. The database still
+   contains both rows.
 4. **Equal data:** a metadata-only ConfigMap update leaves the API workload
    unchanged for a 30-second observation window.
 5. **Secret reaction:** adding an unused synthetic key to `database-app` triggers
