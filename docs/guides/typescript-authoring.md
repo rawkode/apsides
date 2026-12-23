@@ -164,6 +164,12 @@ output. The selector uses only `app.kubernetes.io/name`. Changing a version
 label leaves the selector stable. Use a distinct name per application in
 each namespace.
 
+Use `replicas: "external"` for a Deployment whose replica count belongs
+to an autoscaler. This omits the field in the actual manifest. Setting
+`replicas: 0` explicitly requests zero. See the
+[autoscaling example](https://github.com/rawkode/apsides/blob/main/examples/autoscaling/README.md)
+for a handoff that preserves the live count.
+
 The defaults request two replicas, a rolling update with zero unavailable
 replicas and a preference for spreading across nodes. The container drops
 all capabilities and uses a read-only root filesystem. Choose a non-root
@@ -376,6 +382,7 @@ identities and inputs. The kind jobs require worker nodes and pinned images.
 | Example | Task | What to check |
 | --- | --- | --- |
 | Guardrails, both starters, workloads | `sitesKind` | Endpoint membership, port-forwarded HTTP, stable identities on replay, native ConfigMap rollouts, drift repair, batch completion and rollback |
+| Autoscaling | `sitesKind` | Transfer the count without a reset, verify the HPA owns scale, replay the release, change the bounds and roll back |
 | Web application, events and fleet signals | `reactorClusterTest` | Fixture rollouts, missing inputs and ownership conflicts. Use `fleetApiTest` for the handler and observer path |
 | CloudNativePG initial, upgrade and cleanup | `acceptanceUpgradeTest` and `acceptanceCleanupTest` | Persistence through the API upgrade, HTTP results after ConfigMap and Secret changes, and cleanup of removed resources |
 | Reactive storefront | `acceptanceReactiveTest` | Handler decisions, both serving replicas and stable revisions for equivalent inputs |
@@ -397,6 +404,8 @@ compiles the default starter twice and checks that changing `LOG_LEVEL`
 affects only the desired ConfigMap, keeping the same access rules and
 rollout binding. It also checks the nine resources in `examples/workloads`,
 including the shared batch template and the schedule's concurrency policy.
+It renders three versions of `examples/autoscaling` and checks every field
+across the fixed, autoscaled and constrained releases.
 This step needs a built CLI and uses no cluster.
 
 For the workload test use a disposable Linux x86-64 runner with local
@@ -427,8 +436,18 @@ replica, the headless and local Services and their ready endpoints.
 It runs the standalone Job and starts one Job from the suspended CronJob
 with `kubectl create job --from=cronjob/daily-check`. Both must complete
 successfully. Reapplying the same manifests must preserve the servers
-and both completed Jobs. The test removes the cluster on exit. Port forwarding cannot
-establish NetworkPolicy enforcement or external ingress reachability.
+and both completed Jobs.
+
+The autoscaling site starts at two replicas. A temporary manager co-owns
+that count before the delivery manager relinquishes it. The horizontal
+controller scales to three, holds three on replay, and scales to two and
+back to three as the bounds change. The test checks the live owner of
+`spec.replicas`, the Deployment generation and HTTP responses after
+each change. The HPA can enforce these bounds without a metrics server.
+CPU-driven scaling needs a resource metrics provider.
+
+The test removes the cluster on exit. Port forwarding cannot establish
+NetworkPolicy enforcement or external ingress reachability.
 
 ## Hooks declare inputs
 

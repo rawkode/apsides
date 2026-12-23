@@ -43,6 +43,11 @@ rules with a separate platform check. A protected release job can
 [require the approved plan and policy](docs/guides/gitops.md#publish-the-plan-you-reviewed)
 before publishing.
 
+[Hand replica counts to a Kubernetes autoscaler](examples/autoscaling/README.md)
+without a GitOps sync resetting the count. Use `--profile application` on a
+complete release to check scaling ownership, disruption allowances and
+Service routing alongside the production checks.
+
 Try the [twelve TypeScript decisions](examples/reactive/README.md) for
 monitoring, promotion, blue-green and canary rollouts, previews and recovery.
 The [verification guide](verification/README.md) explains how to replay their

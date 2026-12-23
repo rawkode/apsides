@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import autoscaling
 from cluster import request, until
 from gitops import native
 from gitops.publication import canonical
@@ -51,10 +52,10 @@ def stage(aps, lab, entry, build, *rules):
 
     plan = lab.root / build
     digest = cli("compile", "--source", entry, "--output", plan)["irDigest"]
-    policy = cli("lint", "--artifact", plan, "--profile", "production", *rules)
+    policy = cli("lint", "--artifact", plan, "--profile", "application", *rules)
     root = lab.root / (build + "-root")
     receipt = cli("render", "--artifact", plan, "--directory", root, "--expect-ir-digest", digest,
-                  "--profile", "production", *rules)
+                  "--profile", "application", *rules)
     require(policy["status"] == "passed" and digest == policy["irDigest"] == receipt["irDigest"]
             and receipt["policy"] == policy,
             "site policy or publication disagrees with compiler")
@@ -80,7 +81,8 @@ def plans(aps, lab):
     base, _ = site_plan(entry, "before", "hello", "hello", 2)
     values = starter / "release.values.json"
     values.write_text(json.dumps({**json.loads(values.read_bytes()), "replicas": 3}) + "\n")
-    preview = json.loads(run([aps, "preview", "--source", entry, "--base", lab.root / "before"],
+    preview = json.loads(run([aps, "preview", "--source", entry, "--base", lab.root / "before",
+                              "--profile", "application"],
                              env=env, timeout=300))
     comparison = preview["comparison"]
     [change] = comparison["desired"]["changes"]
@@ -155,9 +157,11 @@ def main():
         site, base, head = plans(args.aps.resolve(), lab)
         controllers, _, objects = stage(args.aps.resolve(), lab, ROOT / "examples/workloads/program.tsx", "workloads")
         job = workloads.validate(objects, IMAGE)
+        scaling = autoscaling.prepare(args.aps.resolve(), lab, stage, IMAGE)
         managed = managed_site.prepare(args.aps.resolve(), lab, IMAGE)
         report = {"renderedSites": 2, "scalePreview": "verified", "managedPlans": 2, "kind": "not requested"}
         report["workloadObjects"] = len(objects)
+        report["scalingPlans"] = len(scaling)
         if args.kind:
             binary = native.build()
             with disposable_cluster(lab, report, "sites") as cluster:
@@ -168,7 +172,8 @@ def main():
                             "unexpected Deployment identity or generation")
                 managed_site.exercise(cluster, binary, managed, ready)
                 report["workloadReplay"] = workloads.exercise(cluster, controllers, job, ready_service)
-                report.update(http="every replica and all five Services", scaleAndRollback=[2, 3, 2],
+                report["horizontalScaling"] = autoscaling.exercise(cluster, scaling, ready)
+                report.update(http="every replica and all six Services", scaleAndRollback=[2, 3, 2],
                               managed=["restart", "drift repair", "promotion", "replay", "rollback"])
         print(json.dumps(report))
 
