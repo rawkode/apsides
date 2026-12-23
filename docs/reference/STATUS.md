@@ -291,6 +291,12 @@ Waddle image promotion and rollback, downstream substitutions, and the
 generated ConfigMap change across two Tartan revisions. They do not run
 workloads or contact the live clusters.
 
+The [operator lab](../../compatibility/operators/README.md) runs cert-manager,
+External Secrets, Prometheus and Grafana on disposable kind clusters with
+`operator_kind` enabled. For each staging profile it checks all four applications
+at six stages, including Pod replacement and rollback. Helm retains ownership
+of the releases. The ConfigMap compiled by Apsides must survive their removal.
+
 The [acceptance suite](ACCEPTANCE.md) is configured in CI to deploy signed
 releases of the CNPG examples and a handler program with the public
 `aps deploy` on single-node kind clusters with a synthetic signer. Its reference lists each check and the §28

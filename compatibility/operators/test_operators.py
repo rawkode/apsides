@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import run as runner
+import admission
 import disposable
 import kind_cluster
 from fixtures import CHARTS, PEER, overlay, target, validate
@@ -132,6 +133,19 @@ class ProbeControls(unittest.TestCase):
 
 
 class SafetyControls(unittest.TestCase):
+    def test_timed_out_admission_is_reported_without_replaying_a_write(self):
+        cases = {"cert-manager": {"row": {}}, "grafana": {"row": {}}}
+        with (patch.object(admission, "verified"),
+              patch.object(admission, "control_plane") as plane,
+              patch.object(admission, "chart_checks", side_effect=TimeoutError("sensitive body")) as check):
+            plane.return_value.__enter__.return_value.request.return_value = {"gitVersion": "v" + admission.KUBE}
+            with self.assertRaisesRegex(Hold, "^cert-manager API request timed out after 30s$"):
+                admission.check_api(cases)
+        plane.assert_called_once_with(request_timeout=30)
+        check.assert_called_once()
+        self.assertEqual(cases["cert-manager"]["row"]["api"], {"status": "failed"})
+        self.assertEqual(cases["grafana"]["row"], {})
+
     def test_tool_mismatch_blocks_execution(self):
         with self.assertRaisesRegex(Hold, "unpinned"):
             verified("openssl", "0" * 64)
