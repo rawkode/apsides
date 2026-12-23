@@ -14,10 +14,10 @@ import yaml
 
 # Only these directories are ever materialised for review. No chart,
 # component, build script, workflow or controller from a checkout is executed.
-TARTAN_BASE = "7c1a68bea467dacc9905ae83bd2863ea7b5a6f7a"
+TARTAN_BASE = "797c477bd57e44d2d2658780a4f7c4ee99dc748d"
 TARTAN_ROOT = "projects/tartan/gitops"
 PROJECTS = {
-    "academy": ("rawkode-academy/rawkode-academy", "797c477bd57e44d2d2658780a4f7c4ee99dc748d",
+    "academy": ("rawkode-academy/rawkode-academy", "32890d005a20983db02192934b3cb52c63ebbc86",
                 ("projects/rawkode.cloud/gitops", TARTAN_ROOT, "projects/rawkode.cloud/manifests")),
     "waddle": ("waddle-social/waddle", "09208bb21aaba76767b4c5cb7b3f27a190c4060e",
                ("infrastructure/waddle.cloud/gitops",)),
