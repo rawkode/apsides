@@ -2,21 +2,23 @@
 import base64
 import copy
 import io
+import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cluster import fast_import
-from contracts import (argo_synced, compare_review, flux_config_digest, flux_synced,
+from contracts import (argo_synced, compare_review, flux_config_digest, flux_hold, flux_synced,
                        reviewed_values, sources, substitute)
 from fetch import verify
 from lab import Hold, documents, run
-from live import approved, route_ready
+from live import approved, prepare, route_ready, wait_for_flux
 from native import compile_native, compile_reviewed, compiler_environment, normalize, review_chart
 from pins import ARGO, PODINFO
 from qualify import REJECTED, test_render
@@ -128,6 +130,40 @@ class ImportTests(unittest.TestCase):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_flux_retries_fit_inside_the_sync_deadline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tool = Mock(root=Path(folder))
+            with tarfile.open(tool.root / "podinfo.tgz", "w:gz"):
+                pass
+            tool.flux_release.return_value = {"spec": {
+                "install": {"strategy": {"name": "RetryOnFailure"}},
+                "upgrade": {"strategy": {"name": "RetryOnFailure"}},
+                "values": {"httpRoute": {}, "redis": {}},
+            }}
+            files, _, _ = prepare(tool, "flux", "stg-eu", 1, True)
+            spec = json.loads(files["apps/release.yaml"])["spec"]
+            self.assertEqual(spec["timeout"], "2m")
+            for action in ("install", "upgrade"):
+                self.assertEqual(spec[action], {"strategy": {"name": "RetryOnFailure", "retryInterval": "15s"}})
+
+    def test_flux_timeout_names_the_blockers_without_raw_messages(self):
+        client = Mock()
+        unready = {"status": {"conditions": [{"type": "Ready", "status": "False", "reason": "PRIVATE"}]}}
+        failed_install = {"status": {"conditions": [{"type": "Ready", "status": "False",
+                                                     "reason": "InstallFailed", "message": "PRIVATE"}]}}
+        pods = {"items": [{"status": {"containerStatuses": [
+            {"name": "podinfo", "ready": True},
+            {"name": "redis", "state": {"waiting": {"reason": "ImagePullBackOff", "message": "PRIVATE"}}},
+            {"name": "PRIVATE", "state": {"waiting": {"reason": "PRIVATE"}}},
+        ]}}]}
+        client.get.side_effect = [{}, unready, failed_install, {}, pods]
+        with patch("cluster.time.monotonic", side_effect=[0, 0, 300]), patch("cluster.time.sleep"), \
+                self.assertRaises(Hold) as failed:
+            wait_for_flux(client, ARGO, {"key": "PRIVATE"})
+        self.assertEqual(str(failed.exception),
+                         "Flux sync timed out (GitRepository missing, Kustomization not ready, HelmChart missing, "
+                         "HelmRelease InstallFailed, podinfo ready, redis ImagePullBackOff)")
+
     def test_a1_old_commit_and_cached_ready_block(self):
         stale = {"status": {"sync": {"revision": ARGO, "status": "Synced"},
                             "health": {"status": "Healthy"}, "operationState": {
@@ -156,6 +192,17 @@ class PolicyTests(unittest.TestCase):
             self.assertFalse(flux_synced(git, applied, release, ARGO, values, pending))
         self.assertTrue(flux_synced(git, applied, release, ARGO, values, chart))
         self.assertFalse(flux_synced(git, applied, release, ARGO, {"hello": "other"}, chart))
+        self.assertEqual(flux_hold(git, applied, release, ARGO, {"hello": "other"}, chart),
+                         "HelmRelease config digest mismatch")
+        stale = {**applied, "status": {**applied["status"], "lastAppliedRevision": "other"}}
+        self.assertEqual(flux_hold(git, stale, release, ARGO, values, chart),
+                         "Kustomization applied revision mismatch")
+        client = Mock()
+        client.get.side_effect = [git, stale, release, chart, git, applied, release, chart]
+        with patch("cluster.time.sleep") as sleep:
+            wait_for_flux(client, ARGO, values)
+        sleep.assert_called_once()
+        self.assertEqual(client.get.call_count, 8)
         # The new chart can be deployed against the previous replica values
         # before the updated HelmRelease has completed reconciliation.
         old = flux_config_digest({"hello": "previous"})

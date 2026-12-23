@@ -104,6 +104,16 @@ Each test creates a distinct acceptance cluster and exports its private kubeconf
 - Flux 2.8.5 pulls a GitRepository at the exact commit, reconciles a Kustomization and a HelmRelease with drift detection enabled. The chart comes from the same pinned Git tree. Envoy Gateway 1.8.1 installs the Gateway API. Check HTTPRoute acceptance, Redis write/read, routed Podinfo version and each Pod's message. The upstream source-watcher, external Helm repository and ACME setup are outside this adaptation.
 - Both exercise an invalid handler proposal, a valid staging upgrade, a replica field conflict in server dry-run, controller restart, deliberate drift and rollback by a new commit. Compare a separately named admission probe, the planned fields and the observed Deployment. Inspect spec digests separately for defaults and mutations.
 
+The kind fixture gives Flux five minutes to reconcile each revision. The
+pinned Helm controller defaults to a five-minute action timeout and a
+five-minute delay before retrying a failed install or upgrade. The fixture
+sets a two-minute action timeout and a 15-second retry interval so a second
+attempt fits inside the check. It still waits for readiness and verifies the
+Git commit, applied overlay, chart, release history and values digest.
+On timeout, `partner.json` identifies missing or unready resources or the
+first mismatched revision or value. It includes a summary of Podinfo and
+Redis container states. Raw controller messages stay out of the report.
+
 ### Configuration delivery and recovery
 
 Both partner scenarios above run the same [configuration experiment](config_delivery.py)

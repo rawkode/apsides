@@ -16,13 +16,14 @@ GIT_URL = "http://review.compat.svc.cluster.local:8080/review.git"
 
 
 def until(check, reason, seconds=300):
+    """Collect optional diagnostic readbacks only when the deadline expires."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         value = check()
         if value:
             return value
         time.sleep(3)
-    raise Hold(reason)
+    raise Hold(reason() if callable(reason) else reason)
 
 
 class Cluster:

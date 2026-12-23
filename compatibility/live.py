@@ -7,7 +7,7 @@ from pathlib import Path
 
 from cluster import Cluster, GIT_URL, ReviewGit, request, until
 from config_delivery import config_delivery
-from contracts import argo_synced, flux_synced
+from contracts import argo_synced, flux_hold
 from lab import Hold, canonical, digest, documents, guestbook_values, lab, podinfo_values, require, select
 from pins import KUBE, LIVE, PODINFO, pinned
 
@@ -80,8 +80,15 @@ def prepare(l, partner, profile, replicas, prune_marker):
         chart = l.root / "podinfo.tgz"
         release = l.flux_release("staging")
         values = podinfo_values(release, profile, replicas)
+        # The pinned chart uses RetryOnFailure. Both Helm's action timeout
+        # and its default retry delay are as long as the entire sync check.
+        # Leave room for a second attempt without disabling readiness waits.
+        for action in ("install", "upgrade"):
+            strategy = release["spec"][action]["strategy"]
+            require(strategy["name"] == "RetryOnFailure", "unexpected Helm retry strategy")
+            strategy["retryInterval"] = "15s"
         release["spec"].update({
-            "values": values, "interval": "15s", "driftDetection": {"mode": "enabled"},
+            "values": values, "interval": "15s", "timeout": "2m", "driftDetection": {"mode": "enabled"},
             "chart": {"spec": {"chart": "./chart", "reconcileStrategy": "Revision",
                                "sourceRef": {"kind": "GitRepository", "namespace": "flux-system",
                                              "name": "review"}}},
@@ -100,6 +107,44 @@ def prepare(l, partner, profile, replicas, prune_marker):
         files[marker_path] = document({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {
             "name": "retired-marker", "namespace": "helm-guestbook" if partner == "argo" else "podinfo"}})
     return files, values, docs
+
+
+def podinfo_status(c):
+    """Report bounded, allowlisted states, even if a container echoes a Secret."""
+    try:
+        pods = c.get("podinfo", "pods").get("items", [])
+    except Hold:
+        return "Pod readback unavailable"
+    states = set()
+    for pod in pods:
+        status = pod.get("status", {})
+        if any(row.get("type") == "PodScheduled" and row.get("status") == "False"
+               for row in status.get("conditions", [])):
+            states.add("unscheduled Pod")
+        for container in status.get("containerStatuses", []):
+            name = container.get("name")
+            if name not in ("podinfo", "redis"):
+                continue
+            waiting = container.get("state", {}).get("waiting", {}).get("reason")
+            if waiting in ("ErrImagePull", "ImagePullBackOff", "CrashLoopBackOff", "CreateContainerConfigError"):
+                states.add(f"{name} {waiting}")
+            else:
+                states.add(name + (" ready" if container.get("ready") else " not ready"))
+    return ", ".join(sorted(states)) or "no Podinfo or Redis status"
+
+
+def wait_for_flux(c, commit, values):
+    pending = "no readback"
+
+    def check():
+        nonlocal pending
+        pending = flux_hold(c.get("flux-system", "gitrepository/review"),
+                            c.get("flux-system", "kustomization/apps"),
+                            c.get("podinfo", "helmrelease/podinfo"), commit, values,
+                            c.get("flux-system", "helmchart/podinfo-podinfo"))
+        return pending is None
+
+    until(check, lambda: f"Flux sync timed out ({pending}, {podinfo_status(c)})")
 
 
 def sync(c, partner, commit, values):
@@ -122,11 +167,7 @@ def sync(c, partner, commit, values):
             "spec": {"interval": "15s", "path": "./apps", "prune": True, "wait": True,
                      "sourceRef": {"kind": "GitRepository", "name": "review"}},
         })
-        until(lambda: flux_synced(c.get("flux-system", "gitrepository/review"),
-                                  c.get("flux-system", "kustomization/apps"),
-                                  c.get("podinfo", "helmrelease/podinfo"), commit, values,
-                                  c.get("flux-system", "helmchart/podinfo-podinfo")),
-              "Flux source, applied revision, values or readiness mismatch")
+        wait_for_flux(c, commit, values)
 
 
 def route_ready(route):
