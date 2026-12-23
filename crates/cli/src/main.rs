@@ -49,6 +49,7 @@ fn dispatch(command: Command) -> Result<()> {
             command: Crds::Fetch(arguments),
         } => commands::crds::fetch(&arguments),
         Command::Check(arguments) => commands::check::command(&arguments),
+        Command::Lint(arguments) => commands::check::lint(&arguments),
         Command::Compile(arguments) => commands::compile::compile(&arguments),
         Command::Build(arguments) => commands::compile::build(&arguments),
         Command::Test(arguments) => commands::test::command(&arguments),

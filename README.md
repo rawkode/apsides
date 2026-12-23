@@ -16,9 +16,16 @@ The [environment-first roadmap](docs/ROADMAP.md) links the implementation,
 upstream GitOps examples and remaining release gates.
 
 [Bring an existing release into TSX](docs/guides/gitops.md) with `aps import`.
-Review it with `aps check` and `aps diff`, then use `aps render` for a GitOps
-owner. The isolated Kubernetes rehearsal covers both Rawkode Academy roots
-and all 16 Waddle roots at pinned commits.
+Review it with `aps check` and `aps diff --desired`, then use `aps render` for
+a GitOps owner. The isolated Kubernetes rehearsal covers Rawkode Academy's
+bootstrap, both Academy roots and 16 Waddle roots at pinned commits.
+[Choose a workflow](docs/guides/tool-choices.md) for an existing chart,
+overlay or infrastructure project.
+
+[Write Kubernetes policy in TypeScript](docs/guides/policies.md) for individual
+components, generated CRDs or relationships across a release. The
+[guardrails example](examples/guardrails/README.md) combines application rules
+with `aps lint --artifact` in a separate platform check.
 
 Try the [twelve TypeScript decisions](examples/reactive/README.md) for
 monitoring, promotion, blue-green and canary rollouts, previews and recovery.

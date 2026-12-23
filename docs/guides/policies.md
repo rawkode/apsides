@@ -1,0 +1,133 @@
+---
+title: Kubernetes policy in TypeScript
+description: Write typed rules for a resource or a whole inventory and check verified plans in CI.
+---
+
+A Deployment can be valid Kubernetes and still violate a platform rule.
+The [guardrails example](https://github.com/rawkode/apsides/tree/main/examples/guardrails)
+checks both the shape of each resource and how the resources fit together.
+
+## Run a release check
+
+From the repository root, use a fresh output directory.
+
+```sh
+cuenv task install
+cuenv task build
+target/debug/aps compile --source examples/guardrails/program.tsx --output work/site
+target/debug/aps verify --artifact work/site
+target/debug/aps lint --artifact work/site --profile production
+target/debug/aps render --artifact work/site > work/site.yaml
+```
+
+Keep the checker and profile selection in a protected workflow. Run each
+command only if the previous one succeeds. `aps lint --artifact` verifies
+the input artifact and evaluates the selected rules on the desired objects.
+This path never imports the author's modules. The JSON result names the
+IR digest, profile, rules and findings. Require exit code zero and match
+the digest to the plan you deliver. A denied report exits with code 1.
+A failed command or missing report must also block delivery.
+
+For local feedback, `aps lint --source program.tsx` compiles the locked
+source first. A failing rule inside the program can stop compilation before
+the independent profile runs. Use `aps check --source program.tsx --diagnostics`
+locally to see the source location, rule ID, resource and Kubernetes path.
+Diagnostics can include private source text.
+
+| Profile | Checks |
+| --- | --- |
+| `security` | Pod hardening across workloads, init and ephemeral containers, broad RBAC rules and bindings |
+| `reliability` | Positive CPU and memory requests, memory limits, readiness probes for serving containers |
+| `gitops` | Image digests and immutable references for supported Flux and Argo CD sources |
+| `production` | All three groups, also the default for `aps lint` |
+
+The profile name describes the selected checks. Passing a profile grants no
+deployment permission or production qualification. The rules see declared
+objects before admission, defaulting and mutation. A HelmRelease can select a
+pinned chart while the chart still renders an unpinned image. Check the
+rendered release as well.
+
+## Write a typed resource rule
+
+Use `resourcePolicy` with the component you already import. A callback for
+`Deployment` gets Deployment fields, and a generated CRD component supplies
+its own schema. The match includes group, version and kind.
+
+```ts
+import { Deployment, policies, policyProfiles, requireLabels, resourcePolicy } from "@apsides/kubernetes";
+
+const redundancy = resourcePolicy("platform/multiple-replicas", Deployment, ({ desired, deny }) => {
+  if ((desired.spec?.replicas ?? 1) < 2) {
+    deny("spec.replicas", "provide a second replica for disruptions");
+  }
+});
+
+export const rules = [
+  ...policyProfiles.production,
+  policies.serviceSelectors,
+  requireLabels("app.kubernetes.io/name", "app.kubernetes.io/managed-by"),
+  redundancy,
+];
+```
+
+Import the array into `program.tsx` and pass `policies={rules}` to the
+`Controller`. The example includes `rules.ts` in its source lock. Refresh
+the lock after reviewing edits to an existing locked module.
+
+```sh
+target/debug/aps lock --source examples/guardrails/program.tsx --refresh
+target/debug/aps check --source examples/guardrails/program.tsx --diagnostics
+```
+
+Try changing the replica count from two to one in a disposable copy. The
+check should point to the Deployment and `spec.replicas`. For a workload
+whose replica count belongs to an autoscaler, check the autoscaler's minimum
+instead of imposing this example's rule.
+
+## Check relationships across objects
+
+`definePolicy` visits each managed resource with access to the whole inventory,
+including later declarations. For example, a platform may require managed
+namespaces to be declared in the same release.
+
+```ts
+import { definePolicy } from "@apsides/kubernetes";
+
+export const localNamespaces = definePolicy("platform/local-namespaces", ({ resource, resources, deny }) => {
+  if (resource.namespace && !resources.some(other =>
+    other.apiVersion === "v1" && other.kind === "Namespace" && other.name === resource.namespace
+  )) {
+    deny("metadata.namespace", "declare this namespace in the same release");
+  }
+});
+```
+
+Select this rule only for a release that owns the namespaces. Similarly,
+`policies.serviceSelectors` checks for matching Pod or workload labels in
+the same namespace. Enable it for complete inventories. A selectorless
+Service or a Service backed by a different release needs a different review.
+
+Rules run synchronously on the frozen desired plan during both isolated
+evaluations. They cannot change it. Use unique rule IDs and short messages
+without field values. One controller accepts up to 64 rules. Local compilation
+shows up to 20 findings. The independent checker stops at 128 findings and
+sets `limitReached`. Rerun after correcting violations.
+
+## Keep the cluster checks
+
+The security rules use the [Kubernetes 1.34 Pod Security Standards](https://v1-34.docs.kubernetes.io/docs/concepts/security/pod-security-standards/)
+as a reference. They cover host access, privilege escalation, capabilities,
+seccomp, non-root execution, restricted volumes, AppArmor, SELinux, sysctls
+and host overrides on probes and hooks. Linux-only controls account for
+`spec.os.name`. Use Pod Security Admission on the target and dry-run against
+the exact API server, CRDs and admission configuration you deploy to.
+
+The GitOps rules check digest pins on container images and Flux OCI sources,
+full Git revisions, explicit Helm chart versions and Argo CD single or multiple
+application sources. Verify signatures and review source ownership separately.
+A digest identifies bytes. It gives no guarantee about who built them.
+
+Author-selected rules travel with the source and can be removed in a source
+change. Independently maintained checks and admission policies remain essential.
+Evaluate [third-party policy tests](https://kyverno.io/docs/kyverno-cli/reference/kyverno_test/)
+on the rendered output when the cluster enforces additional rules.

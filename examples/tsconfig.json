@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": { "types": [] },
-  "include": ["cnpg/**/*.tsx", "web-application/**/*.tsx", "events/**/*.tsx", "events/handlers/**/*.ts"]
+  "include": ["guardrails/**/*.tsx", "cnpg/**/*.tsx", "web-application/**/*.tsx", "events/**/*.tsx", "events/handlers/**/*.ts"]
 }

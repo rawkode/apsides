@@ -11,6 +11,7 @@ const crd = "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.
 const cnpg = 'import { Cluster, type ClusterSpec } from "./.aps/crds/cnpg.ts";\n';
 const apps = 'import { Deployment } from "@apsides/kubernetes/apps/v1.ts";\n';
 const net = 'import { NetworkPolicy } from "@apsides/kubernetes/networking.k8s.io/v1.ts";\n';
+const policy = 'import { resourcePolicy, policies } from "@apsides/kubernetes";\n';
 const metadata = 'metadata={{ name: "test", namespace: "default" }}';
 
 function verify(project: string) {
@@ -56,6 +57,13 @@ function verify(project: string) {
       ["pod", apps + `const x = <Deployment ${metadata} spec={{template: {spec: { /*cursor*/ }}}} />;`, ["containers", "securityContext", "serviceAccountName"]],
       ["network", net + `const x = <NetworkPolicy ${metadata} spec={{ /*cursor*/ }} />;`, ["podSelector", "egress", "ingress", "policyTypes"]],
       ["lifecycle", apps + "const x = <Deployment /*cursor*/ />;", ["metadata", "spec", "deletionPolicy", "rolloutOn"]],
+      ["policy", policy + "policies./*cursor*/", ["podSecurity", "leastPrivilege", "pinnedImages", "serviceSelectors"]],
+      ["typed-deployment-policy", policy + apps +
+        'resourcePolicy("platform/redundancy", Deployment, ({desired}) => { desired.spec?./*cursor*/ });',
+        ["replicas", "strategy", "template"]],
+      ["typed-crd-policy", policy + cnpg +
+        'resourcePolicy("platform/storage", Cluster, ({desired}) => { desired.spec?.storage./*cursor*/ });',
+        ["size", "storageClass", "resizeInUseVolumes"]],
     ] as const) {
       const position = document(text);
       const result = service.getCompletionsAtPosition(probe, position, {});
@@ -73,6 +81,10 @@ function verify(project: string) {
     assert(diagnostics('import { Namespace } from "@apsides/kubernetes/core/v1.ts";\n' +
       `const x = <Namespace ${metadata} />;`).includes(2322));
     assert(diagnostics("Bun.env.HOME").length > 0);
+    assert(diagnostics(policy + cnpg +
+      'resourcePolicy("platform/crd", Cluster, ({desired}) => { desired.spec?.unknownField; });').includes(2339));
+    assert(diagnostics(policy + apps +
+      'resourcePolicy("platform/immutable", Deployment, ({desired}) => { desired.metadata.name = "changed"; });').includes(2540));
     return { status: "passed", typescript: ts.version, completions: completed, hoverDocumentation: true };
   } finally {
     service.dispose();

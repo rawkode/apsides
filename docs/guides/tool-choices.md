@@ -1,0 +1,54 @@
+---
+title: Choosing an authoring and delivery workflow
+description: Compare TypeScript constructs, manifest renderers, policy checks and Kubernetes reconcilers using a concrete release.
+---
+
+Start with the system that owns the objects today. A chart may produce a
+Deployment, Flux may apply it, and a controller may watch its configuration.
+Changing the way a team writes the Deployment does not require moving
+ownership. Pick one writer for each field before making that decision.
+
+## Which parts should stay in the pipeline?
+
+| Existing workflow | Capability worth keeping | Where Apsides fits |
+| --- | --- | --- |
+| [cdk8s constructs](https://cdk8s.io/docs/latest/reference/cdk8s/typescript/) and [cdk8s-plus](https://cdk8s.io/docs/latest/reference/cdk8s-plus-37/typescript/) | Compose an application from higher-level constructs and drop down to Kubernetes objects when necessary. | Create a TSX component with typed props. Compose generated GVK components and check the full inventory with a policy. An existing construct can supply the initial YAML. |
+| [Pulumi Kubernetes](https://www.pulumi.com/registry/packages/kubernetes/api-docs/yaml/v2/configgroup/) and [transforms](https://www.pulumi.com/docs/iac/concepts/options/transforms/) | Coordinate Kubernetes resources with dependencies in a broader infrastructure graph. | Keep infrastructure dependencies and state in their owner. Import the rendered Kubernetes boundary. Make defaults explicit in components and check the result in a separate release job. |
+| [Helm](https://helm.sh/docs/helm/helm_template/) and [Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/) | Reuse packaged templates and layered overlays. | Render pinned inputs, then import the result. Retain chart hooks, lookups, substitutions and upgrade semantics with the tool responsible for them. |
+| [Flux Kustomizations](https://fluxcd.io/flux/components/kustomize/kustomizations/) | Resolve sources and substitutions, order reconciliations with `dependsOn`, wait for health and prune an inventory. | Keep the Flux roots. Publish the reviewed static render to a source those roots consume. Capture the final substituted objects when checking release coordinates. |
+| [Argo CD phases and waves](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/) | Gate synchronization on phases, health and waves. | Preserve annotations and keep the application sync policy in Argo CD. Inspect the rendered objects for hook annotations and ordering constraints. |
+| [Kyverno tests](https://kyverno.io/docs/kyverno-cli/reference/kyverno_test/) and [Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/) | Test the cluster's rules with positive and negative inputs and enforce them at admission. | Use typed checks to point authors to TSX locations earlier. Test the resulting Pod against the cluster as well. Admission can see defaults and mutations that are absent from the source. |
+
+## Compare the same change
+
+Use one real release, an image update and one deliberately invalid variant.
+The [Academy and Waddle rehearsal](gitops.md) and the
+[guardrails example](policies.md) supply repeatable inputs.
+
+1. **Measure fidelity.** Render the original and the candidate at fixed
+   revisions. Compare all named objects and all desired fields, including
+   unknown CRD fields. Preserve list order. Review each normalization.
+2. **Try the editor on a clean checkout.** Restore types, request completion
+   inside an operator's nested spec and misspell a property. Check that the
+   editor and CLI agree on what is legal. Run `cuenv task authoringEditorCheck`
+   for the language-service test.
+3. **Review the release.** Run [`aps diff --desired`](surface-diff.md).
+   Check permissions and ownership as well as changed paths. An image-only
+   update should not add permission to read Secrets.
+4. **Exercise a failure.** Reduce an application's replica count below the
+   platform minimum or request a privileged container. Check the rule ID,
+   object identity, source location and failing exit status. Verify the
+   artifact independently with a platform-selected policy.
+5. **Prove convergence.** Apply to a disposable cluster under the generated
+   access rules. Repeat the apply, promote a second revision and restore
+   the first. Verify identities, generations, rollout health and traffic.
+   Record API checks and workload checks separately.
+
+## When to choose a native controller
+
+Use a static render when another reconciler owns the desired objects. Choose
+the [native build](build-and-deploy.md) when a release must also execute a
+reaction, watch a projected input or run a bounded [event handler](event-handlers.md).
+Build and verify its image and review the generated RBAC, inputs, egress,
+output and deletion permissions. A YAML export cannot implement the runtime
+parts of that contract.

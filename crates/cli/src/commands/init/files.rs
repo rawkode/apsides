@@ -24,6 +24,10 @@ pub(super) const SDK_FILES: &[(&str, &str)] = &[
         include_str!("../../../../../packages/kubernetes/src/model.ts"),
     ),
     (
+        "policies.ts",
+        include_str!("../../../../../packages/kubernetes/src/policies.ts"),
+    ),
+    (
         "runtime.ts",
         include_str!("../../../../../packages/kubernetes/src/runtime.ts"),
     ),
