@@ -1,6 +1,6 @@
 //! `aps check` — validate a locked program or compiled IR without publishing an artifact.
 
-use crate::{Result, artifact, bun, cli, ir, report};
+use crate::{Result, artifact, bun, cli, ir, report, source};
 use serde_json::json;
 use std::path::Path;
 
@@ -8,6 +8,27 @@ use std::path::Path;
 /// Returns an error if the IR is unreadable or does not validate.
 pub fn command(arguments: &cli::Check) -> Result<()> {
     let plan = match (&arguments.source, &arguments.ir) {
+        (Some(path), None) if arguments.fixture => {
+            let temp = tempfile::tempdir()?;
+            let stage = super::compile::stage_with_diagnostics(
+                path,
+                &temp.path().join("compile"),
+                arguments.diagnostics,
+            )?;
+            let plan = source::plan(&stage, cli::Mode::Fixture)?;
+            let cases = test_cluster::preflight(
+                &plan,
+                &source::document(&stage.join("fixtures.json"))?,
+                &source::document(&stage.join("fixture-overlay.json"))?,
+                &source::document(&stage.join("fixture-coverage.json"))?,
+                &arguments.crds,
+            )?;
+            return report::emit(&json!({
+                "status": "fixture-validated", "irDigest": plan.ir_digest,
+                "testOnly": true, "productionReady": false, "coverageCases": cases,
+                "clusterExecuted": false,
+            }));
+        }
         (Some(path), None) => super::compile::plan(path, arguments.diagnostics)?,
         (None, Some(path)) => ir::read_plan(path)?,
         _ => return Err("provide one of --source or --ir".into()),

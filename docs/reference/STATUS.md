@@ -10,9 +10,15 @@ its jobs complete on the candidate under review.
 
 ### Authoring, compilation, and runtime
 
-- `aps import` creates a locked TSX project from rendered manifests.
+- Bun drives the TypeScript workspace, compiler, example runner and tests.
+  The compiler evaluates author code in isolated QuickJS instances. Native
+  controllers execute compiled event handlers in the restricted V8 engine.
+  See the [authoring guide](../guides/typescript-authoring.md).
+- `aps import` creates a locked TSX project from rendered manifests. A
+  parameter map can bind selected fields to typed, locked public JSON values.
   `aps prepare` restores a checkout's ignored SDK and imported types.
-  `aps render` exports a static plan to YAML or a Kubernetes List.
+  `aps render` exports a static plan to YAML, a Kubernetes List or a fresh
+  Kustomize directory with a digest receipt. The
   [GitOps rehearsal](../guides/gitops.md) explains the release boundaries,
   input pins, synthetic values and local API checks.
 - Controllers can opt into [TypeScript policy](../guides/policies.md) for
@@ -187,11 +193,17 @@ its jobs complete on the candidate under review.
   kind node as well as by `NetworkPolicy`, and named probes show external
   addresses, names and registry pulls fail while cluster DNS, Services and the
   API server still work. The reaction-mutation check mutates the revision
-  oracle's model, not the controller. On `examples/web-application` all 43
-  generated cases and the 3 reaction-mutation checks pass locally on
-  linux/arm64, and the `reactor` job of the checks workflow runs them on every
-  change. The Rust [acceptance suite](ACCEPTANCE.md) checks the implementation
-  against signed example releases on disposable clusters.
+  oracle's model. `cuenv task reactorExamplesCheck` checks the fixture
+  workload contract, case coverage and CRD inputs for the web application,
+  events, fleet signals and both reactive CNPG programs. It starts no cluster.
+  The `reactor` matrix runs each fixture in kind. The Rust
+  [acceptance suite](ACCEPTANCE.md) uses signed example releases, including
+  the storefront whose application-specific commands and probes require its
+  own image.
+- `cuenv task examplesApi` checks locked example programs, compiles all
+  fleet targets, runs the semantic cases and exercises generated API cases
+  with scoped native clients. The API servers have no worker nodes. Pod
+  readiness and traffic need the cluster exercises above.
 
 ### Multi-cluster delivery
 

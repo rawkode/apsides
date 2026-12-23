@@ -62,7 +62,11 @@ pub(super) fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
     stage_with_diagnostics(source, output, false)
 }
 
-fn stage_with_diagnostics(source: &Path, output: &Path, diagnostics: bool) -> Result<PathBuf> {
+pub(super) fn stage_with_diagnostics(
+    source: &Path,
+    output: &Path,
+    diagnostics: bool,
+) -> Result<PathBuf> {
     let stage = output.with_extension("source");
     for path in [output, stage.as_path()] {
         if fs::symlink_metadata(path).is_ok() {

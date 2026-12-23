@@ -27,7 +27,7 @@ pub enum Invocation {
 ///
 /// # Errors
 /// Returns an error for arguments that are not valid UTF-8, or for a repeated
-/// option. Usage problems clap reports are returned as [`Invocation::Usage`],
+/// single-valued option. Usage problems clap reports are returned as [`Invocation::Usage`],
 /// not as errors, so the caller can honour clap's exit convention.
 pub fn parse() -> Result<Invocation> {
     let arguments = arguments()?;
@@ -55,13 +55,14 @@ fn arguments() -> Result<Vec<String>> {
         .collect()
 }
 
-/// Refuse a repeated option instead of letting the last occurrence quietly win.
-///
-/// Every option this CLI accepts is single-valued or comma-separated, so a
-/// repeat is always a mistake — and a deployment is not the place to guess
-/// which of two conflicting values the caller meant.
+/// Permit one path per CRD. Keep single-valued options and comma-separated
+/// lists unambiguous, especially when choosing a deployment target.
 fn reject_repeated_options(arguments: &[String]) -> Result<()> {
     let mut seen = BTreeSet::new();
+    let accepts_crds = matches!(
+        arguments.first().map(String::as_str),
+        Some("check" | "test")
+    );
     for argument in arguments {
         if argument == "--" {
             break;
@@ -70,6 +71,9 @@ fn reject_repeated_options(arguments: &[String]) -> Result<()> {
             continue;
         };
         let name = name.split('=').next().unwrap_or(name);
+        if accepts_crds && name == "crd" {
+            continue;
+        }
         if !name.is_empty() && !seen.insert(name) {
             return Err(format!("duplicate option --{name}").into());
         }
@@ -258,6 +262,12 @@ pub struct Check {
     /// Check a locked TSX source including its handler contracts.
     #[arg(long)]
     pub source: Option<PathBuf>,
+    /// Validate the generic cluster fixture, coverage and CRDs without a build or cluster.
+    #[arg(long, requires = "source")]
+    pub fixture: bool,
+    /// Exact CRD manifest used to generate a managed custom resource. Repeat for each file.
+    #[arg(long = "crd", value_name = "PATH", requires = "fixture")]
+    pub crds: Vec<PathBuf>,
     /// Include compiler messages in local stderr. May reveal private source.
     #[arg(long, requires = "source")]
     pub diagnostics: bool,
@@ -484,6 +494,40 @@ mod tests {
     #[test]
     fn the_declared_surface_matches_the_documented_commands() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn fixture_validation_needs_a_program_and_explicit_manifest_inputs() {
+        for command in ["check", "test"] {
+            assert!(
+                reject_repeated_options(&[
+                    command.into(),
+                    "--crd=a".into(),
+                    "--crd".into(),
+                    "b".into()
+                ])
+                .is_ok()
+            );
+            assert!(
+                reject_repeated_options(&[command.into(), "--ir=a".into(), "--ir=b".into()])
+                    .is_err()
+            );
+        }
+        assert!(
+            parse(&[
+                "check",
+                "--source",
+                "p.tsx",
+                "--fixture",
+                "--crd",
+                "a",
+                "--crd",
+                "b"
+            ])
+            .is_ok()
+        );
+        assert!(parse(&["check", "--ir", "ir.json", "--fixture"]).is_err());
+        assert!(parse(&["check", "--source", "p.tsx", "--crd", "a"]).is_err());
     }
 
     #[test]

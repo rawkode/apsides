@@ -35,7 +35,7 @@ pub(crate) fn plan(stage: &Path, mode: Mode) -> Result<compiler_core::CompiledPl
     Ok(parse_and_validate(&serde_json::to_string(&fixture)?)?)
 }
 
-fn document(path: &Path) -> Result<serde_json::Value> {
+pub(crate) fn document(path: &Path) -> Result<serde_json::Value> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_BYTES as u64 {
         return Err("source compiler document is missing or oversized".into());

@@ -114,12 +114,16 @@ tasks: {
 		command: "sh"
 		args: ["scripts/reactor_fixture.sh", "examples/web-application/program.tsx", "work/reactor"]
 	}
-	// Builds the fixture itself rather than depending on reactorFixture: a
-	// dependency chain two tasks deep makes cuenv's module evaluation time out.
+	// Verify all five generic runner inputs before any native cluster build.
+	reactorExamplesCheck: {
+		dependsOn: [build, install, exampleFixtures]
+		command: "bun"
+		args: ["scripts/reactor.ts", "--check-only"]
+	}
 	reactorClusterTest: {
-		dependsOn: [build, install]
-		command: "sh"
-		args: ["-c", "sh scripts/reactor_fixture.sh examples/web-application/program.tsx work/reactor && rm -rf work/reactor/results && target/debug/aps test --cluster --release work/reactor/release --fixture-image work/reactor/fixture-image.tar --output work/reactor/results"]
+		dependsOn: [build, install, exampleFixtures]
+		command: "bun"
+		args: ["scripts/reactor.ts"]
 	}
 	// Builds and signs the releases the acceptance suite deploys (the CNPG
 	// initial, successor and cleanup examples, cnpg-owner, handler-output,

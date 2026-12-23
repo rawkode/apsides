@@ -72,6 +72,23 @@ not pruned automatically.
 
 ## Run the reactor tests on a cluster
 
+Before building the native controller, check whether the generic fixture can
+exercise the locked program. For example, the cleanup program manages two
+custom resource types. Supply both original CRDs.
+
+```sh
+cuenv task exampleFixtures
+cuenv task exampleTypes
+target/debug/aps check --fixture --source examples/cnpg/cleanup/program.tsx \
+  --crd work/examples-api/clusters.yaml --crd work/examples-api/backups.yaml
+```
+
+The check validates the projection from production to fixture IR, the test
+coverage, the workload contract and the exact CRD digests. It does not
+create a cluster. The receipt records `clusterExecuted: false`. A workload
+that overrides its command or depends on a health probe needs its own
+fixture or application-level test. Keep its production checks in place.
+
 `aps test --cluster` runs every generated reactor case against the program's
 own controller. It takes a fixture release — `aps build --mode fixture`
 assembled with `aps release` — and an OCI archive of the workload fixture image
@@ -192,8 +209,17 @@ expectation. The controller itself is not mutated.
 | 130 | interrupted by SIGINT or SIGTERM; the cluster is still deleted and the report written |
 
 The cluster is deleted at the end, including after an interruption, unless
-`--keep-cluster` is given. `cuenv task reactorClusterTest` runs the whole path
-on `examples/web-application`.
+`--keep-cluster` is given. `cuenv task reactorExamplesCheck` validates the
+five generic fixtures. `cuenv task reactorClusterTest` builds and tests each
+in its own cluster. To run one after preparing the CLI and fixture inputs,
+use `bun scripts/reactor.ts web-application`, substituting `events`,
+`fleet-signals`, `cnpg` or `cnpg-cleanup` as needed. Each run writes evidence
+under a fresh `work/reactor/<example>-*/results` directory. The test requires
+the controller under test to match the fixture IR that passed validation.
+
+The [reactive storefront](../../examples/reactive/README.md) exercises its
+actual nginx command, handler output and HTTP readiness probe in the
+[application acceptance suite](../reference/ACCEPTANCE.md).
 
 OCI packaging is optional distribution. `aps build` produces an OCI archive
 as part of its current complete artifact, but upgrades do not use historical
