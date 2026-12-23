@@ -27,6 +27,46 @@ const starter = "gitops-starter/program.tsx";
 const nativeStarter = "native-starter/program.tsx";
 const reports: { program: string; artifact: string; resources: number; handlers: number; passed: number; clusterRequired: number }[] = [];
 
+function checkSiteIsolation(rules: string) {
+  const image = json("examples/guardrails/release.values.json").image;
+  function site(name: string, namespace = "guardrails") {
+    const labels = {site: name};
+    return {apiVersion: "apps/v1", kind: "Deployment", metadata: {name, namespace},
+      spec: {selector: {matchLabels: labels}, template: {metadata: {labels},
+        spec: {automountServiceAccountToken: false, containers: [{name: "site", image}]}}}};
+  }
+  function network(name: string, namespace: string, spec: object) {
+    return {apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name, namespace}, spec};
+  }
+  const items = [
+    site("isolated"), site("reopened"), site("unprotected", "other"),
+    network("deny", "guardrails", {podSelector: {}, policyTypes: ["Egress"]}),
+    // The additional rule defaults to covering egress. NotIn also matches a missing label.
+    network("reopen", "guardrails", {egress: [{}], podSelector: {matchExpressions: [
+      {key: "site", operator: "In", values: ["reopened"]},
+      {key: "exception", operator: "NotIn", values: ["none"]},
+    ]}}),
+    network("unrelated", "guardrails", {egress: [{}], podSelector: {matchLabels: {site: "other"}}}),
+    // With no policyTypes and no egress rules, this only isolates ingress.
+    network("ingress", "other", {podSelector: {}, egress: []}),
+  ];
+  const result = spawnSync(aps, ["lint", "--file", "-", "--profile", "gitops", "--rules", rules],
+    {input: JSON.stringify({apiVersion: "v1", kind: "List", items}, null, 2), encoding: "utf8"});
+  if (result.error) throw result.error;
+  assert.equal(result.status, 1, result.stderr);
+  assert.ok(result.stdout.trim(), result.stderr);
+  const {status, findings} = JSON.parse(result.stdout);
+  assert.equal(status, "denied");
+  assert.equal(findings.length, 2);
+  for (const finding of findings) {
+    assert.equal(finding.policy, "platform/site-egress");
+    assert.equal(finding.path, "spec.template.metadata.labels");
+    assert.equal(finding.source.file, "<stdin>");
+  }
+  assert.ok(findings.some((f: {resource: string}) => f.resource.includes("reopened")));
+  assert.ok(findings.some((f: {resource: string}) => f.resource.includes("unprotected")));
+}
+
 function expectPolicyDenial(program: string) {
   const project = join(work, "policy-denial");
   mkdirSync(project);
@@ -163,6 +203,7 @@ function check(program: string, artifact: string, digest: string) {
     assert.equal(lint.irDigest, digest);
     assert.deepEqual(lint.findings, []);
     assert.ok(lint.policies.includes("platform/no-automatic-token"));
+    assert.ok(lint.policies.includes("platform/site-egress"));
     assert.equal(lint.platform.lockDigest, sha("examples/guardrails/platform/apsides.lock.json"));
     const platform = join(work, "platform");
     mkdirSync(platform);
@@ -202,6 +243,7 @@ function check(program: string, artifact: string, digest: string) {
     assert.deepEqual(fromFile.platform, lint.platform);
     assert.equal(fromFile.manifest.digest, sha(yaml));
     assert.deepEqual(fromFile.manifest.normalizations, []);
+    checkSiteIsolation(rules);
     const invalid = spawnSync(aps, ["lint", "--file", "-", "--profile", "gitops"],
       {input: "apiVersion: v1\nkind: ConfigMap\nkind: Service\n", encoding: "utf8"});
     assert.equal(invalid.status, 1);
