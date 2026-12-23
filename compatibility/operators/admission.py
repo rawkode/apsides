@@ -3,7 +3,7 @@
 from cluster import until
 from control_plane import control_plane
 from fixtures import CLUSTER_SCOPED, PEER, custom, target
-from lab import digest, require, select, verified
+from lab import Hold, digest, require, select, verified
 from pins import KUBE
 
 API_TOOLS = {
@@ -11,6 +11,7 @@ API_TOOLS = {
     "kube-apiserver": "3f676e71f2c933bc7cabb771f7c8d1c07803fcf1475affc9844587d780baee24",
 }
 APPLY = "application/apply-patch+yaml"
+REQUEST_TIMEOUT = 30
 
 
 def collection(doc, namespace):
@@ -91,8 +92,15 @@ def chart_checks(api, chart, case):
 def check_api(cases):
     for command, sha in API_TOOLS.items():
         verified(command, sha)
-    with control_plane() as api:
+    # Installing large CRDs can take seconds even after readyz succeeds.
+    # Use the same per-request budget as the GitOps admission checks.
+    with control_plane(request_timeout=REQUEST_TIMEOUT) as api:
         require(api.request("/version")["gitVersion"] == "v" + KUBE, "wrong API version")
         for chart, case in cases.items():
             case["row"]["api"] = {"status": "failed"}
-            case["row"]["api"] = chart_checks(api, chart, case)
+            try:
+                case["row"]["api"] = chart_checks(api, chart, case)
+            except TimeoutError:
+                # A timed-out write may already have committed. Never replay it
+                # or expose the response body in the portable report.
+                raise Hold(f"{chart} API request timed out after {REQUEST_TIMEOUT}s") from None
