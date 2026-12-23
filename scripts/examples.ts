@@ -20,6 +20,24 @@ const sha = (path: string) => "sha256:" + createHash("sha256").update(readFileSy
 const verified = new Set<string>();
 const reports: { program: string; artifact: string; resources: number; handlers: number; passed: number; clusterRequired: number }[] = [];
 
+function expectPolicyDenial(program: string) {
+  const project = join(work, "policy-denial");
+  mkdirSync(project);
+  const source = join(project, "program.tsx");
+  const locked = "examples/guardrails/apsides.lock.json";
+  writeFileSync(source, readFileSync(program, "utf8").replace("replicas: 2", "replicas: 1")
+    .replace("runAsNonRoot: true", "runAsNonRoot: false"));
+  writeFileSync(join(project, "apsides.lock.json"), readFileSync(locked));
+  writeFileSync(join(project, "rules.ts"), readFileSync("examples/guardrails/rules.ts"));
+  execFileSync(aps, ["lock", "--source", source, "--refresh"]);
+  assert.equal(json(join(project, "apsides.lock.json")).inputs.length, json(locked).inputs.length);
+  const denied = spawnSync(aps, ["check", "--source", source, "--diagnostics"], {encoding: "utf8"});
+  assert.equal(denied.status, 1);
+  assert.equal(denied.stdout, "");
+  assert.match(denied.stderr, /program\.tsx:\d+:\d+ \[platform\/multiple-replicas\].*spec\.replicas/);
+  assert.match(denied.stderr, /program\.tsx:\d+:\d+ \[security\/pods\].*runAsNonRoot/);
+}
+
 function check(program: string, artifact: string, digest: string) {
   const ir = join(artifact, "ir.json");
   const receipt = cli("check", "--ir", ir);
@@ -33,6 +51,24 @@ function check(program: string, artifact: string, digest: string) {
   assert.equal(inputs.typecheck.status, "passed");
   assert.equal(inputs.evaluation.observedEqual, true);
   const plan = json(ir);
+  if (program === "examples/guardrails/program.tsx") {
+    const lint = cli("lint", "--artifact", artifact, "--profile", "production");
+    assert.equal(lint.status, "passed");
+    assert.equal(lint.irDigest, digest);
+    assert.deepEqual(lint.findings, []);
+    const rendered = cli("render", "--artifact", artifact, "--format", "json");
+    assert.equal(rendered.items[0].kind, "Namespace");
+    assert.equal(rendered.items.length, 5);
+    assert.deepEqual(rendered.items.map((obj: unknown) => JSON.stringify(obj)).sort(),
+      plan.resources.map((resource: {desired: unknown}) => JSON.stringify(resource.desired)).sort());
+    expectPolicyDenial(program);
+  }
+  if (program === "examples/web-application/program.tsx") {
+    const result = spawnSync(aps, ["render", "--artifact", artifact], {encoding: "utf8"});
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /static manifests cannot implement/);
+  }
   assert.deepEqual(plan.provenance.inputs, inputs.inputs);
   for (const handler of plan.handlers) {
     assert.equal(sha(join(artifact, "controller/src/handlers", handler.id + ".js")), "sha256:" + handler.bundleSha256);

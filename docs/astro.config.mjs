@@ -46,6 +46,8 @@ export default defineConfig({
           items: [
             { label: "TypeScript authoring", slug: "guides/typescript-authoring" },
             { label: "GitOps with existing manifests", slug: "guides/gitops" },
+            { label: "Kubernetes policy in TypeScript", slug: "guides/policies" },
+            { label: "Choosing a workflow", slug: "guides/tool-choices" },
             { label: "Build and deploy", slug: "guides/build-and-deploy" },
             { label: "Multi-cluster delivery", slug: "guides/environment-delivery" },
             { label: "Custom resources", slug: "guides/custom-resources" },

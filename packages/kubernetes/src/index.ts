@@ -1,7 +1,11 @@
 export {
   Controller, ConfigMap, Deployment, PersistentVolumeClaim, Service, Fragment, On,
-  useConfigMap, useSecret, useResourceRef, useHandlerOutput, defineResource,
+  useConfigMap, useSecret, useResourceRef, useHandlerOutput, defineResource, resourcePolicy,
 } from "./runtime.ts";
+export {
+  definePolicy, evaluatePolicies, policies, policyProfiles, requireLabels,
+  type KubernetesPolicy, type PolicyContext, type PolicyFinding, type PolicyResource,
+} from "./policies.ts";
 export type {
   Component, ApsidesNode, ApsidesElement, ControllerProps, ConfigMapProps,
   DeploymentProps, PersistentVolumeClaimProps, ServiceProps, ObserveProps, ObservedReference,

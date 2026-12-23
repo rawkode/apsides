@@ -1,7 +1,8 @@
 //! `aps check` — validate a locked program or compiled IR without publishing an artifact.
 
-use crate::{Result, cli, ir, report};
+use crate::{Result, artifact, bun, cli, ir, report};
 use serde_json::json;
+use std::path::Path;
 
 /// # Errors
 /// Returns an error if the IR is unreadable or does not validate.
@@ -16,4 +17,33 @@ pub fn command(arguments: &cli::Check) -> Result<()> {
         "irDigest": plan.ir_digest,
         "productionReady": false,
     }))
+}
+
+/// # Errors
+/// Rejects failed integrity checks, fixtures and any policy finding.
+pub fn lint(arguments: &cli::Lint) -> Result<()> {
+    let plan = match &arguments.artifact {
+        Some(path) => artifact::verified_plan(path)?.0,
+        None => super::compile::plan(
+            arguments
+                .source
+                .as_deref()
+                .unwrap_or(Path::new("program.tsx")),
+            false,
+        )?,
+    };
+    if plan.ir.test_only {
+        return Err("lint requires production desired objects".into());
+    }
+    let status = bun::with_json(
+        &mut bun::script("lint.ts")?,
+        &json!({
+            "profile": arguments.profile, "ir": plan.ir, "irDigest": plan.ir_digest,
+        }),
+    )?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(3) => Err("Kubernetes policy findings require review".into()),
+        _ => Err("Kubernetes policy evaluation failed".into()),
+    }
 }

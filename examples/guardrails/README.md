@@ -1,0 +1,34 @@
+# A small site with platform checks
+
+The site serves HTTP on port 8080 as UID 101. Two replicas share a Service.
+A disruption budget keeps one available during voluntary disruptions.
+The namespace enforces the restricted Pod Security Standard. A NetworkPolicy
+allows ingress from Pods in the namespace and denies egress when the cluster's
+network provider enforces these rules. A read-only root filesystem leaves
+only a size-limited scratch volume writable under `/tmp`.
+
+From the repository root, select a new output directory.
+
+```sh
+cuenv task install
+cuenv task build
+mkdir -p work
+target/debug/aps compile --source examples/guardrails/program.tsx --output work/guardrails
+target/debug/aps verify --artifact work/guardrails
+target/debug/aps lint --artifact work/guardrails --profile production
+target/debug/aps render --artifact work/guardrails > work/guardrails.yaml
+```
+
+Review the five objects before handing the YAML to a GitOps reconciler.
+There is no public ingress, cloud credential or external service dependency.
+A single-node development cluster demonstrates the rollout. Availability
+through a node outage requires independent failure domains and capacity.
+
+[The rules](rules.ts) require labels, a matching Service selector and at least
+two Deployment replicas. They also include the built-in production profile.
+`cuenv task examples` checks the valid inventory and a disposable variant
+with one replica and non-root execution disabled. The variant must report
+both violations with their source locations.
+
+Read [Kubernetes policy in TypeScript](../../docs/guides/policies.md) for
+reusable component rules, whole-inventory checks and independent CI enforcement.

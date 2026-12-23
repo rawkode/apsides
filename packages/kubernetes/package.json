@@ -12,6 +12,6 @@
   "private": true,
   "scripts": {
     "typecheck": "bun --bun tsc -p tsconfig.json",
-    "test": "bun run src/model.test.ts && bun run src/traversal.test.ts"
+    "test": "bun run src/model.test.ts && bun run src/traversal.test.ts && bun run src/policies.test.ts"
   }
 }

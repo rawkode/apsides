@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import {
+  Controller, Deployment, Service, definePolicy, defineResource, evaluatePolicies, policies, policyProfiles,
+  requireLabels, resourcePolicy, type ApsidesIR, type KubernetesPolicy,
+} from "./index.ts";
+import { jsxDEV } from "./jsx-dev-runtime.ts";
+import { renderExport } from "./compiler.ts";
+import { CronJob } from "./api/batch/v1.ts";
+import { ClusterRole, ClusterRoleBinding } from "./api/rbac.authorization.k8s.io/v1.ts";
+
+const context = {provenance: {inputs: [{path: "site.tsx", sha256: "a".repeat(64)}]}};
+const domain = {
+  id: "site", namespace: "workload", controlNamespace: "apsides-system",
+  clusterBinding: "local", policyRef: "platform/site", enforcement: "api-bound",
+  budgets: {maxResources: 12, maxInputs: 8, maxReactions: 8, maxObjectBytes: 32_768,
+    maxQueueDepth: 16, maxConcurrentRequests: 2},
+};
+const metadata = {name: "site", namespace: "workload"};
+const labels = {app: "site"};
+const element = (type: unknown, props: unknown) => jsxDEV(type, props, undefined, false, {
+  fileName: "apsides:/source/site.tsx", lineNumber: 9, columnNumber: 3,
+});
+const compile = (children: unknown, rules: readonly KubernetesPolicy[] = []) =>
+  renderExport(element(Controller, {...domain, children, policies: rules}), context) as ApsidesIR;
+const good = {
+  name: "app", image: "registry.invalid/service@sha256:" + "f".repeat(64),
+  readinessProbe: {tcpSocket: {port: 8080}},
+  resources: {requests: {cpu: "5m", memory: "16Mi"}, limits: {memory: "64Mi"}},
+  securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"], add: ["NET_BIND_SERVICE"]}},
+};
+const pod = {
+  securityContext: {runAsNonRoot: true, seccompProfile: {type: "RuntimeDefault"}},
+  containers: [good],
+};
+const deployment = (spec: unknown = pod, replicas = 2) => element(Deployment, {
+  metadata, spec: {replicas, selector: {matchLabels: labels}, template: {metadata: {labels}, spec}},
+});
+const service = (namespace = "workload") => element(Service, {
+  metadata: {...metadata, namespace}, spec: {selector: labels, ports: [{port: 8080}]},
+});
+const replicas = resourcePolicy("example/replicas", Deployment, ({desired, deny}) => {
+  if ((desired.spec?.replicas ?? 1) < 2) deny("spec.replicas", "require redundancy");
+});
+
+const rules = [...policyProfiles.production, policies.serviceSelectors, replicas];
+const ir = compile([service(), deployment()], rules);
+assert.deepEqual(ir, compile([service(), deployment()]), "policies must leave the desired inventory unchanged");
+assert.deepEqual(evaluatePolicies(ir, rules), []);
+assert.throws(() => compile([service("other"), deployment()], rules), /network\/service-selectors.*spec.selector/);
+assert.throws(() => compile(deployment(pod, 1), rules), /site.tsx:9:3 \[example\/replicas\].*spec.replicas/);
+assert.throws(() => compile(deployment(), [replicas, replicas]), /duplicate policy/);
+assert.throws(() => compile(deployment(), [requireLabels("app")]), /metadata.labels/);
+assert.throws(() => compile(deployment(), [definePolicy("acme/async", async () => {})]), /synchronous/);
+assert.throws(() => compile(deployment(), [definePolicy("acme/change", ({desired}) => {
+  Object.assign(desired.metadata, {name: "mutated"});
+})]), TypeError);
+
+const bad = {name: "init", image: "busybox:latest", ports: [{hostPort: 8080, containerPort: 8080}],
+  resources: {requests: {cpu: "0", memory: "0Mi"}},
+  securityContext: {privileged: true, runAsUser: 0, runAsNonRoot: false,
+    capabilities: {add: ["SYS_ADMIN"]}, seccompProfile: {type: "Unconfined"}}};
+const invalid = compile(deployment({...pod, hostIPC: true, volumes: [{name: "host", hostPath: {path: "/"}}],
+  initContainers: [bad], ephemeralContainers: [bad]}));
+const problems = evaluatePolicies(invalid, policyProfiles.production);
+for (const path of ["hostIPC", "volumes[0]", "initContainers[0].image", "initContainers[0].ports[0].hostPort",
+                    "initContainers[0].securityContext.privileged", "initContainers[0].securityContext.capabilities.add",
+                    "initContainers[0].securityContext.capabilities.drop", "initContainers[0].securityContext.seccompProfile",
+                    "initContainers[0].securityContext.allowPrivilegeEscalation", "initContainers[0].securityContext.runAsUser",
+                    "initContainers[0].securityContext.runAsNonRoot", "initContainers[0].resources.requests.cpu",
+                    "initContainers[0].resources.requests.memory", "ephemeralContainers[0].image"]) {
+  assert(problems.some(p => p.path === "spec.template.spec." + path), path);
+}
+assert(!problems.some(p => p.path.includes("ephemeralContainers[0].resources")));
+assert(!problems.some(p => p.path.includes("initContainers[0].readinessProbe")));
+const cron = compile(element(CronJob, {metadata, spec: {
+  schedule: "0 * * * *", jobTemplate: {spec: {template: {spec: {containers: [bad]}}}},
+}}));
+assert(evaluatePolicies(cron, policyProfiles.gitops).some(p =>
+  p.path === "spec.jobTemplate.spec.template.spec.containers[0].image"));
+assert(!evaluatePolicies(cron, policyProfiles.reliability).some(p => p.policy === "reliability/readiness"));
+
+const descriptor = {plural: "deployments", scope: "Namespaced" as const, schemaSha256: "sha256:" + "3".repeat(64)};
+const Other = defineResource<{spec: {region: string}}>({apiVersion: "example.dev/v1", kind: "Deployment", apiResource: descriptor});
+const regional = resourcePolicy("acme/region", Other, ({desired, deny}) => {
+  if (desired.spec.region !== "eu") deny("spec.region", "expected eu");
+});
+const other = element(Other, {metadata, spec: {region: "na"}});
+assert.equal(evaluatePolicies(compile(other), rules).length, 0, "a CRD may have a built-in kind name");
+assert.throws(() => compile(other, [regional]), /acme\/region.*spec.region/);
+const roles = compile([
+  element(ClusterRole, {metadata: {name: "role"}, rules: [{verbs: ["*"], apiGroups: ["*"], resources: ["*"]}]}),
+  element(ClusterRoleBinding, {metadata: {name: "access"}, roleRef: {kind: "ClusterRole", name: "cluster-admin",
+    apiGroup: "rbac.authorization.k8s.io"}, subjects: [{kind: "Group", name: "system:authenticated"}]}),
+]);
+assert.equal(evaluatePolicies(roles, policyProfiles.security).length, 5);
+const unsafePod = compile(deployment({
+  ...pod, hostNetwork: true,
+  securityContext: {...pod.securityContext, sysctls: [{name: "net/ipv4/tcp_syncookies"}, {name: "kernel.msgmax"}]},
+  containers: [{...good, startupProbe: {httpGet: {host: "node", port: 8000}},
+    lifecycle: {preStop: {tcpSocket: {host: "node", port: 8080}}},
+    securityContext: {...good.securityContext, appArmorProfile: {type: "Unconfined"},
+      seLinuxOptions: {type: "unconfined_t", user: "root", role: "admin"}}}],
+}));
+const unsafe = evaluatePolicies(unsafePod, policyProfiles.security).map(p => p.path);
+for (const field of ["hostNetwork", "sysctls[1].name", "startupProbe.httpGet.host",
+  "lifecycle.preStop.tcpSocket.host", "securityContext.appArmorProfile", "seLinuxOptions.type",
+  "seLinuxOptions.user", "seLinuxOptions.role"]) {
+  assert(unsafe.some(path => path.endsWith(field)), field);
+}
+assert.equal(unsafe.length, 8);
+const budget = (cpu: string) => evaluatePolicies(compile(deployment({...pod, containers: [{
+  ...good, resources: {...good.resources, requests: {...good.resources.requests, cpu}},
+}]})), [policies.resources]);
+for (const value of ["1", ".5", "100m", "5E-3"]) assert.equal(budget(value).length, 0);
+for (const value of ["0", "0m", "-1", "1bad", "2e2m", "0e2", "1e999", "1KiB"]) assert.equal(budget(value).length, 1);
+
+function sources(apiVersion: string, kind: string, plural: string, spec: object) {
+  const Source = defineResource<{spec: object}>({apiVersion, kind, apiResource: {...descriptor, plural}});
+  return evaluatePolicies(compile(element(Source, {metadata, spec})), policyProfiles.gitops).map(p => p.path);
+}
+const flux = "source.toolkit.fluxcd.io/v1";
+assert.deepEqual(sources(flux, "GitRepository", "gitrepositories", {ref: {commit: "0".repeat(40)}}), ["spec.ref.commit"]);
+assert.deepEqual(sources(flux, "GitRepository", "gitrepositories", {ref: {commit: "e".repeat(40)}}), []);
+assert.deepEqual(sources(flux, "OCIRepository", "ocirepositories", {ref: {tag: "latest"}}), ["spec.ref.digest"]);
+assert.deepEqual(sources(flux, "HelmChart", "helmcharts", {sourceRef: {kind: "HelmRepository"}, version: "1.*"}), ["spec.version"]);
+assert.deepEqual(sources("helm.toolkit.fluxcd.io/v2", "HelmRelease", "helmreleases",
+  {chart: {spec: {version: "2.3.4-rc.1+build.2"}}}), []);
+const argo = "argoproj.io/v1alpha1";
+assert.deepEqual(sources(argo, "Application", "applications", {source: {targetRevision: "HEAD"}}), ["spec.source.targetRevision"]);
+assert.deepEqual(sources(argo, "Application", "applications", {sources: [
+  {targetRevision: "main"}, {chart: "site", targetRevision: "1.2.3"},
+  {repoURL: "oci://registry.invalid/app", targetRevision: "sha256:" + "9".repeat(64)},
+  {chart: "values", targetRevision: "1.x"}, {targetRevision: "e".repeat(40)},
+]}), ["spec.sources[0].targetRevision", "spec.sources[3].targetRevision"]);
+console.log("Policy checks passed for immutable inventories, scoped components, Pod templates, RBAC and typed CRDs.");
