@@ -63,6 +63,9 @@ a build was authorized. Keep those decisions with the publishing pipeline.
 Run `cuenv task gitopsTest` for the [complete rehearsal](../../docs/guides/gitops.md).
 It compares both revisions to the pinned templates, publishes both to the
 same tag on a temporary loopback registry and retrieves both by digest.
+Flux source-controller and kustomize-controller reconcile that tag on a
+private Kubernetes API. The rehearsal requires the expected artifact digest,
+a ready Kustomization and the same release ConfigMap UID at each step.
 Using the recovered ConfigMaps and a read-only identity on a private
 Kubernetes API, the Flux CLI builds the 21 downstream objects. The lab
 checks those objects during release, promotion and rollback. It separately

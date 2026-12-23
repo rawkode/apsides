@@ -1,11 +1,14 @@
 """Verify Linux amd64 controller executables independently of their image pins."""
 import argparse
+from contextlib import contextmanager
 from hashlib import sha256
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 PINS = {
@@ -24,12 +27,13 @@ def verified(name, path=None):
     return Path(executable).resolve(strict=True)
 
 
-def install(folder, *, pull):
+def install(folder, *, pull, names=tuple(PINS)):
     """Extract executables without starting a container or mounting a host directory."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from pins import pinned
     folder.mkdir(mode=0o700)
-    for name, (version, _) in PINS.items():
+    for name in names:
+        version, _ = PINS[name]
         repo = pinned(f"ghcr.io/fluxcd/{name}:{version}")
         if pull:
             subprocess.run(["docker", "pull", "--quiet", "--platform=linux/amd64", repo],
@@ -47,6 +51,21 @@ def install(folder, *, pull):
         finally:
             subprocess.run(["docker", "container", "rm", instance], timeout=30, check=True,
                            stdout=subprocess.DEVNULL)
+
+
+@contextmanager
+def controller_directory(names=tuple(PINS)):
+    """Use a verified offline mirror or extract only the requested controllers."""
+    if "APSIDES_FLUX_BIN" in os.environ:
+        folder = Path(os.environ["APSIDES_FLUX_BIN"]).resolve(strict=True)
+        for name in names:
+            verified(name, folder / name)
+        yield folder
+    else:
+        with tempfile.TemporaryDirectory(prefix="aps-flux-") as work:
+            folder = Path(work) / "bin"
+            install(folder, pull=True, names=names)
+            yield folder
 
 
 if __name__ == "__main__":

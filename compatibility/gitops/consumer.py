@@ -43,7 +43,16 @@ def verify(server, cache, root, definitions, project, bundle, releases):
         raise ValueError("unexpected Waddle Flux source")
     api.apply(server, f"/apis/{GROUP}/v1/namespaces/{NAMESPACE}/kustomizations/{OWNER}", owner)
     config = {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": [RELEASE]}
-    grant(server, "publisher", [{**config, "verbs": ["create", "patch"]}])
+    # Bind just the generated release Role. This principal must not inherit
+    # the wider privileges required by the operator's ClusterRole installer.
+    for version in (1, 2):
+        roles = json.loads((root / f"waddle-next-release-{version}/rbac.json").read_bytes())["items"]
+        if any(item["kind"] != "Role" for item in roles):
+            raise ValueError("a release publisher cannot require cluster-wide authority")
+        [role] = [item for item in roles if item["metadata"]["namespace"] == NAMESPACE]
+        if role["rules"] != [{**config, "verbs": ["create", "list", "patch"]}]:
+            raise ValueError("unexpected release publisher permissions")
+    grant(server, "publisher", role["rules"])
     grant(server, "consumer", [{**config, "verbs": ["get"]}, {
         "apiGroups": [GROUP], "resources": ["kustomizations"], "resourceNames": [OWNER], "verbs": ["get"]}])
     kubeconfig = server.kubeconfig("consumer")
@@ -53,6 +62,7 @@ def verify(server, cache, root, definitions, project, bundle, releases):
         raise ValueError("unexpected Waddle Next inventory")
     first, second = releases
     other = {**first, "metadata": {"name": "unrelated", "namespace": NAMESPACE}}
+    server.request(CONFIG.rsplit("/", 1)[0] + "?dryRun=All", "POST", first, user="publisher", expect=(403,))
     api.apply(server, CONFIG.replace(RELEASE, "unrelated"), other, "publisher", denied=True)
     with tempfile.TemporaryDirectory(prefix="aps-consumer-") as path:
         flux = oci.tool(cache, Path(path), "flux")

@@ -184,6 +184,16 @@ def restricted_pod(api, objects):
 def verify_waddle(api, objects, resources):
     release = next(obj for obj in objects if obj["kind"] == "ConfigMap"
                    and obj["metadata"]["name"] == "waddle-next-server-image")
+    # This inventory also installs the operator's ClusterRole. Kubernetes
+    # requires its installer to hold the delegated rights. Demonstrate the
+    # extra authority with an unrelated dry-run only. The separate release
+    # identity in consumer.verify must fail both attempted writes.
+    endpoint = path(release, resources[("v1", "ConfigMap")])
+    collection, _ = endpoint.rsplit("/", 1)
+    outsider = copy.deepcopy(release)
+    outsider["metadata"]["name"] = "unowned"
+    api.request(collection + "?dryRun=All", "POST", outsider, user="waddle", expect=(201,))
+    api.request(collection + "/unowned", expect=(404,))
     server = next(obj for obj in objects if obj["kind"] == "WaddleServer")
     check_coordinates(release, server)
     invalid = copy.deepcopy(server)
@@ -227,7 +237,8 @@ def verify(api, projects, crds, binary):
     evidence = {}
     if "waddle" in users:
         verify_waddle(api, objects, resources)
-        evidence.update(placeholderDigest="rejected", diskPoolSchema="mayastor-operator-diskpool:v2.10.0")
+        evidence.update(placeholderDigest="rejected", diskPoolSchema="mayastor-operator-diskpool:v2.10.0",
+                        operatorInstallerCanCreateOtherConfigMaps=True)
     targets = set()
     for project in projects:
         for resource in project.plan.ir["resources"]:

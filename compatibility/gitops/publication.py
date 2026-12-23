@@ -29,6 +29,59 @@ def kustomize(run, artifact, digest, expected):
     return stage
 
 
+def academy_jobs(run, root, bundles, discovery):
+    """Keep the two independent Academy publication and pruning boundaries."""
+    sha = sources.PROJECTS["academy"][1]
+    for name, key, count in (("cloud-platform", "rawkode.cloud", 5), ("tartan", "tartan", 7)):
+        project = root / f"{name}-job"
+        source = project / "program.tsx"
+        stream = bundles[key]
+        options = ["--parameters", Path(__file__).with_name("academy.parameters.json")] if name == "tartan" else []
+        imported = json.loads(run("import", "--id", name, "--directory", project,
+                                  "--api-resources", discovery, *options, data=stream))
+        if imported["normalizations"]:
+            raise ValueError(f"unexpected {name} changes")
+        if name == "tartan":
+            # Independently reproduce the existing image replacement before
+            # Kustomize (including forge.cue's generated ConfigMap name).
+            original = root / "academy/projects/tartan/gitops"
+            copy = root / "tartan-workflow"
+            shutil.copytree(original, copy)
+            deployment = copy / "deployment.yaml"
+            image = "ghcr.io/rawkode-academy/tartan:"
+            template = deployment.read_text()
+            values = project / "release.values.json"
+            if template.count(image + "latest") != 2 or json.loads(values.read_bytes()) != {"TARTAN_IMAGE": image + "latest"}:
+                raise ValueError("unexpected Tartan publication inputs")
+            deployment.write_text(template.replace(image + "latest", image + sha))
+            stream = sources.render_root(shutil.which("kubectl"), copy, root)
+            values.write_text(json.dumps({"TARTAN_IMAGE": image + sha}) + "\n")
+            run("lock", "--source", source, "--refresh")
+        expected = sources.documents(stream)
+        if len(expected) != count:
+            raise ValueError(f"unexpected {name} inventory")
+        artifact = root / f"{name}-release"
+        digest = json.loads(run("compile", "--source", source, "--output", artifact))["irDigest"]
+        if name == "tartan":
+            # A Git commit tag still allows a registry writer to replace
+            # an image. Demonstrating parity must not relax this policy.
+            try:
+                run("lint", "--artifact", artifact, "--profile", "gitops")
+            except subprocess.CalledProcessError as error:
+                lint = json.loads(error.stdout)
+                paths = {f["path"] for f in lint["findings"] if f["policy"] == "supply-chain/images"}
+                if (error.returncode != 1 or lint["status"] != "denied" or lint["irDigest"] != digest or
+                        paths != {f"spec.template.spec.{group}[0].image" for group in ("containers", "initContainers")}):
+                    raise
+            else:
+                raise ValueError("a commit tag passed the digest policy")
+        elif digest != imported["irDigest"]:
+            raise ValueError("the cloud platform import was not reproducible")
+        stage = kustomize(run, artifact, digest, expected)
+        print(json.dumps({"academyRelease": name, "irDigest": digest, "fluxRoot": stage.name,
+                          "objects": count}), flush=True)
+
+
 def waddle_job(run, root, rendered, updated):
     """Check the single ConfigMap the server release job publishes to Flux.
 

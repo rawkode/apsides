@@ -222,7 +222,7 @@ at fixed commits. These are the four inventories under test.
 | --- | ---: | --- |
 | Academy Cilium and Flux bootstrap | 47 | Eight optional nulls omitted and one CPU quantity converted to a string. Host access is flagged for review. |
 | Academy cloud and Tartan | 12 | Both Kustomize roots, cluster administrator access flagged, both Tartan images updated together. |
-| Waddle | 94 | Sixteen Kustomize roots, image and source policy findings, server and extension digests matched to their release ConfigMap. |
+| Waddle | 94 | Sixteen Kustomize roots, operator RBAC, image and source policy findings, server and extension digests matched to their release ConfigMap. |
 | Guardrails example | 5 | Restricted Pod accepted and a privileged variant denied by admission. |
 
 For each import the rehearsal recreates the ignored editor files in a clean
@@ -238,7 +238,13 @@ test. Only the Academy lab permits the CNI's host privileges. The lab installs
 external prerequisites and binds the generated roles to separate principals.
 Each principal creates its own declared namespaces and CRDs. The lab waits
 for custom resource storage to accept reads before applying dependent objects.
-An unrelated namespace write must be forbidden.
+An unrelated namespace write must be forbidden. The Waddle operator installer
+also needs the broad ConfigMap rights delegated through
+`ClusterRole/waddle-operator-manager`. The lab confirms this with an unrelated
+dry-run create. Keep that identity separate from the image release job.
+The publisher uses the release project's generated `flux-system` rules.
+It can apply its named ConfigMap. A collection POST and an apply to another
+name in the same namespace must both return HTTP 403.
 
 The native runtime lists each exact name, checks field ownership and uses
 conditional server-side apply with strict validation and a dry run. A second
@@ -258,11 +264,24 @@ cached, this run needs neither Docker nor an external service.
 
 The test builds the rendered directories with the pinned `kubectl kustomize`
 and compares the resulting objects with the reviewed inputs. The OCI check
-uses Flux 2.8.5 and Distribution 3.0.0 in a temporary directory with a private
-home and a loopback registry. It pushes two Waddle ConfigMap revisions to the
-same tag, checks their source and commit annotations and retrieves each by
-digest. Both directories must match their inputs byte for byte. No external
-registry receives either artifact.
+uses Distribution 3.0.0 on loopback, with a private home and no credentials.
+It preserves the publication boundaries of the three workflows.
+
+| Workflow | Flux CLI | What the rehearsal publishes |
+| --- | --- | --- |
+| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/7c1a68bea467dacc9905ae83bd2863ea7b5a6f7a/.github/workflows/rawkode-cloud.yml) | 2.10.2 | Five objects in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
+| Tartan | 2.10.2 | Seven objects in `rawkode-academy/tartan/gitops`, tagged with the source commit and aliased to `latest`. |
+| Waddle Next | 2.8.5 | Two successive releases of a single ConfigMap at `waddle-social/waddle/gitops-waddle-next-server-image:latest`. |
+
+Tartan's two image references use the same Git commit tag. The result must
+match a separate build of the existing Kustomize source after the workflow's
+image substitution, including the ConfigMap generated from `forge.cue`.
+Both commit tags still fail the image digest rule. The digest-based
+promotion above demonstrates how to pass that rule.
+
+The test checks every manifest's source and revision, retrieves each release
+by digest after tagging, compares both files byte for byte and rebuilds the
+Kubernetes objects. No artifact is pushed outside the lab.
 
 On a third private Kubernetes API, a publisher can apply only the recovered
 release ConfigMap. A separate identity can read that object and the pinned
@@ -272,6 +291,20 @@ It runs `flux build kustomization --strict-substitute` during the initial
 release, promotion and rollback. Each build must match all 21 expected
 objects, including Flux's two tracking labels on each one.
 
+A fourth isolated API runs Flux source-controller 1.8.2 and
+kustomize-controller 1.8.3. It installs the original
+`infra-waddle-next-server-image` Kustomization. Only the OCIRepository's
+registry address and local HTTP transport change. The lab moves `latest`
+from the first manifest to the second and back, requesting a fresh source
+poll at each step. The Kustomization must reconcile automatically. Both
+controllers must report the expected digest and a current Ready condition.
+The inventory must contain only the release ConfigMap and its UID must
+survive promotion and rollback.
+
+The controller test extracts verified executables from pinned Docker
+images. Set `APSIDES_FLUX_BIN` to a directory of pinned binaries to reuse
+an offline copy. Each executable is checked against its SHA-256 digest.
+
 Synthetic substitutions exercise Waddle's placeholder digest rejection.
 The lab edits the Tartan and Waddle JSON values, refreshes the locks and
 recompiles. The comparison requires identical TSX, unchanged permissions
@@ -280,8 +313,8 @@ checks their identities and generations, restores the previous objects
 and verifies their data. The Waddle ConfigMap precedes the consuming
 WaddleServer in both directions.
 
-This is API-level evidence. No operator, Flux reconciler, Helm chart or
-application runs in this rehearsal. No live credentials, physical disks
+The Flux controllers reconcile the release ConfigMap only. The operator,
+Helm charts and applications stay inactive. No live credentials, physical disks
 or DNS changes are needed. Preserve the original reconciliation boundaries
 and verify readiness, storage and traffic separately before a cutover.
 

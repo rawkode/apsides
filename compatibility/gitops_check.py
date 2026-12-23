@@ -12,7 +12,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from gitops import api, consumer, native, oci, sources
-from gitops.publication import canonical, kustomize, waddle_job
+from gitops.publication import academy_jobs, canonical, kustomize, waddle_job
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples/fleet/lab"))
@@ -164,21 +164,26 @@ def check(aps, root, name, bundle, discovery):
     kustomize(run, artifact, verified["irDigest"], requested)
     # Transport and approval are separate. Exercise the platform rules on
     # known exceptions in the unmodified pinned inventories.
-    profile = "gitops" if name == "waddle" else "security"
+    profile = "production" if name == "waddle" else "security"
     result = subprocess.run([aps, "lint", "--profile", profile, "--artifact", artifact], timeout=300,
                             capture_output=True, text=True, env={**os.environ, "KUBECONFIG": os.devnull})
     lint = json.loads(result.stdout)
     if result.returncode != 1 or lint["status"] != "denied" or lint["irDigest"] != compiled["irDigest"]:
         raise ValueError("expected policy denial for the verified inventory")
     expected_rules = {"academy": {"security/rbac"}, "bootstrap": {"security/pods"},
-                      "waddle": {"gitops/sources", "supply-chain/images"}}[name]
+                      "waddle": {"gitops/sources", "supply-chain/images", "security/rbac"}}[name]
     if not expected_rules.issubset({f["policy"] for f in lint["findings"]}) or any(
             not f["path"] or not f["source"]["line"] for f in lint["findings"]):
         raise ValueError("policy findings must locate the expected exceptions in TSX")
     if name == "bootstrap" and not any(f["path"] == "spec.template.spec.hostNetwork" for f in lint["findings"]):
         raise ValueError("the Cilium network plugin requires explicit host access review")
+    if name == "waddle" and not any(f["policy"] == "security/rbac" and "ConfigMap" in f["message"]
+                                    and "waddle-operator-manager" in f["resource"] for f in lint["findings"]):
+        raise ValueError("missing review of the operator installer's delegated ConfigMap writes")
     updated, revision = candidate(run, checkout, artifact, name, rendered, verified["irDigest"])
-    if name == "waddle":
+    if name == "academy":
+        academy_jobs(run, root, bundle, discovery)
+    elif name == "waddle":
         waddle_job(run, root, rendered, updated)
     repo = "academy" if name == "bootstrap" else name
     print(json.dumps({"project": name, "commit": sources.PROJECTS[repo][1], "inputs": len(bundle),
@@ -214,8 +219,12 @@ def main():
     parser.add_argument("--aps", type=Path, default=ROOT / "target/debug/aps")
     parser.add_argument("--api", action="store_true", help="Start private etcd and kube-apiserver")
     parser.add_argument("--oci", action="store_true", help="Test Flux publication to a local registry (Linux amd64)")
+    parser.add_argument("--controllers", action="store_true",
+                        help="Reconcile Waddle's release with pinned Flux controllers (requires --api --oci)")
     parser.add_argument("--output", type=Path, help="Keep review projects and artifacts in a fresh directory")
     args = parser.parse_args()
+    if args.controllers and not (args.oci and args.api):
+        parser.error("--controllers requires --api and --oci")
     kubectl = shutil.which("kubectl")
     if kubectl is None:
         raise RuntimeError("provide kubectl from scripts/fleet_api_tools.sh on PATH")
@@ -232,9 +241,9 @@ def main():
         discovery.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": definitions}))
         projects = [check(args.aps, root, name, bundle, discovery) for name, bundle in bundles]
         if args.oci:
-            releases = oci.verify(args.cache, [root / f"waddle-next-release-{rev}-root" for rev in (1, 2)])
+            [waddle] = [project for project in projects if project.name == "waddle"]
+            releases = oci.verify(args.cache, root, controller_project=waddle if args.controllers else None)
             if args.api:
-                [waddle] = [project for project in projects if project.name == "waddle"]
                 with control_plane(users=["publisher", "consumer"], request_timeout=30) as server:
                     consumer.verify(server, args.cache, root, definitions, waddle, dict(bundles)["waddle"], releases)
         if args.api:

@@ -62,8 +62,8 @@ pub struct SurfacePermission {
 /// object names it is scoped to — the union of names across every
 /// capability that requested this verb against this target.
 ///
-/// When any such capability was unrestricted (an empty name list, e.g. the
-/// `create` verb's list-before-create authorization), `allNames` is `true`
+/// When any such capability was unrestricted (an empty name list, e.g. a
+/// delegated Role rule without `resourceNames`), `allNames` is `true`
 /// and `names` is omitted: a verb is never shown as name-restricted when
 /// some capability actually requested it without a name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

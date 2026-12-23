@@ -37,7 +37,7 @@ Diagnostics can include private source text.
 
 | Profile | Checks |
 | --- | --- |
-| `security` | Pod hardening across workloads, init and ephemeral containers, broad RBAC rules and bindings |
+| `security` | Pod hardening across workloads, init and ephemeral containers, broad RBAC rules and bindings, ClusterRole rules granting unrestricted ConfigMap writes or Secret access |
 | `reliability` | Positive CPU and memory requests, memory limits, readiness probes for serving containers |
 | `gitops` | Image digests and immutable references for supported Flux and Argo CD sources |
 | `production` | All three groups, also the default for `aps lint` |
@@ -149,6 +149,14 @@ shows up to 20 findings. The independent checker stops at 128 findings and
 sets `limitReached`. Rerun after correcting violations.
 
 ## Keep the cluster checks
+
+Review the installer separately from the workloads it installs. Kubernetes
+checks that a Role creator can grant the requested permissions. A release
+that installs a powerful operator can therefore widen its own controller's
+access. The [Waddle rehearsal](gitops.md) checks that the operator installer
+and the single-image publisher have different rights. A `ClusterRole` may
+also be bound inside a single namespace. Review its bindings and who can
+create new ones before accepting an exception.
 
 The security rules use the [Kubernetes 1.34 Pod Security Standards](https://v1-34.docs.kubernetes.io/docs/concepts/security/pod-security-standards/)
 as a reference. They cover host access, privilege escalation, capabilities,

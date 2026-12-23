@@ -125,8 +125,9 @@ workflow execution are enabled by this domain.
   conclusive read-back. Each workflow checkpoint is a separate request to the policy.
 - This example combines twelve handlers for local review. It has one namespace, no handler HTTPS
   egress or Secret inputs, one second and 8 MiB of V8 heap per invocation and a 16 KiB object budget.
-  Use separate domains for different trust boundaries. Review actual additive RBAC. Kubernetes
-  top-level create permission covers every name of that kind in the namespace. Protect reserved
+  Use separate domains for different trust boundaries. Review actual additive RBAC. The
+  controller's apply grants restrict creation to declared names. Additional roles may
+  authorize collection POSTs across the namespace. Protect reserved
   input and output identities through admission, including creation, replacement and deletion.
   A stale or malformed observation may leave a previous output in place. Alert on handler errors,
   restore verified inputs and let the original owner reconcile.

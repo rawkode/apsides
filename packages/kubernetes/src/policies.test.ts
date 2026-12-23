@@ -103,6 +103,16 @@ const roles = compile([
     apiGroup: "rbac.authorization.k8s.io"}, subjects: [{kind: "Group", name: "system:authenticated"}]}),
 ]);
 assert.equal(evaluatePolicies(roles, policyProfiles.security).length, 5);
+const delegated = compile(element(ClusterRole, {metadata: {name: "operator"}, rules: [
+  {apiGroups: [""], resources: ["configmaps", "services"], verbs: ["watch", "patch"]},
+  {apiGroups: [""], resources: ["configmaps", "secrets"], verbs: ["list"]},
+  {apiGroups: [""], resources: ["configmaps"], resourceNames: ["release"], verbs: ["create", "patch"]},
+  {apiGroups: ["example.org"], resources: ["secrets"], verbs: ["get"]},
+  {apiGroups: [""], resources: ["secrets"], resourceNames: [], verbs: ["deletecollection"]},
+]}));
+assert.deepEqual(evaluatePolicies(delegated, policyProfiles.security).map(f => f.path), [
+  "rules[0].resources[0]", "rules[1].resources[1]", "rules[4].resources[0]",
+]);
 const unsafePod = compile(deployment({
   ...pod, hostNetwork: true,
   securityContext: {...pod.securityContext, sysctls: [{name: "net/ipv4/tcp_syncookies"}, {name: "kernel.msgmax"}]},
