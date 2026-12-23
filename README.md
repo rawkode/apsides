@@ -121,7 +121,8 @@ For an [example run with disposable Kubernetes APIs](docs/guides/typescript-auth
 use `cuenv task examplesApi`. To test the pinned [Academy and Waddle
 inventories](docs/guides/gitops.md#academy-and-waddle-rehearsal), run
 `cuenv task gitopsTest`. These tasks use the local API tools and Python fixtures.
-`cuenv task sitesKind` checks both starters, the guardrails example and
+`cuenv task sitesKind` checks both starters, guardrails, autoscaling,
+the [reactive shop](examples/reactive/README.md) and the
 [StatefulSet, DaemonSet, Job and CronJob examples](examples/workloads/README.md)
 on a new disposable kind cluster. It checks HTTP, batch completion, replay,
 scaling, drift repair and rollback. See the
@@ -183,7 +184,9 @@ yet qualified.
 
 ## Development tasks
 
-Use cuenv 0.56.1 with the pinned schema in `cue.mod/module.cue`:
+Use cuenv 0.56.1 with the pinned schema in `cue.mod/module.cue`.
+If CUE evaluation times out before a task starts on a CPU-limited machine,
+prefix the command with `CUENV_EVAL_TIMEOUT=300`.
 
 ```sh
 cuenv task build           # Build the CLI and its generated prerequisites
