@@ -5,9 +5,14 @@ use crate::{
     Error, Result, Stage,
     context::ALLOWED_CRATES,
     digest::digest,
-    fs::{file_manifest, read_regular, write_new},
+    fs::{file_manifest, read_regular, write_new_with_mtime},
 };
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 // Keep the controller package and dependency declaration identical in both layouts.
 macro_rules! controller_manifest {
@@ -121,7 +126,7 @@ fn inventory(root: &Path) -> Result<Files> {
 pub fn emit(assets: &Path, artifact: &Path) -> Result<Files> {
     let controller = artifact.join("controller");
     directory(&controller)?;
-    Ok(copy(assets, &controller, ALLOWED_CRATES)?
+    Ok(copy(assets, &controller, ALLOWED_CRATES, None)?
         .into_iter()
         .map(|(p, h)| (format!("controller/{p}"), h))
         .collect())
@@ -129,7 +134,16 @@ pub fn emit(assets: &Path, artifact: &Path) -> Result<Files> {
 
 // Stage from the installation even when an identical copy ships in the artifact.
 pub(crate) fn stage(assets: &Path, root: &Path, names: &[String], recorded: &Files) -> Result<()> {
-    let staged = copy(assets, root, names.iter().map(String::as_str))?;
+    // Cargo compares path dependency mtimes with the previous build. A fresh
+    // copy would invalidate every runtime crate on every controller change.
+    // The native cache key covers every workspace file's digest. Keep
+    // normal timestamps on the portable sources and the controller itself.
+    let staged = copy(
+        assets,
+        root,
+        names.iter().map(String::as_str),
+        Some(UNIX_EPOCH),
+    )?;
     // Compare in both directions. A removed file has no staged digest to check.
     let selected = recorded
         .iter()
@@ -149,7 +163,12 @@ pub(crate) fn stage(assets: &Path, root: &Path, names: &[String], recorded: &Fil
     Ok(())
 }
 
-fn copy<'a>(assets: &Path, root: &Path, names: impl IntoIterator<Item = &'a str>) -> Result<Files> {
+fn copy<'a>(
+    assets: &Path,
+    root: &Path,
+    names: impl IntoIterator<Item = &'a str>,
+    modified: Option<SystemTime>,
+) -> Result<Files> {
     let expected = installed(assets, names)?;
     let dst = root.join("workspace");
     fs::create_dir(&dst).map_err(|e| fail(format!("cannot create {}: {e}", dst.display())))?;
@@ -162,7 +181,7 @@ fn copy<'a>(assets: &Path, root: &Path, names: impl IntoIterator<Item = &'a str>
             .parent()
             .ok_or_else(|| fail("workspace path has no parent"))?;
         fs::create_dir_all(parent)
-            .and_then(|()| write_new(&path, &bytes, 0o644))
+            .and_then(|()| write_new_with_mtime(&path, &bytes, 0o644, modified))
             .map_err(|e| fail(format!("cannot publish {}: {e}", path.display())))?;
     }
     if inventory(root)? != expected {
