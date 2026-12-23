@@ -1,5 +1,10 @@
 {
   "extends": "../tsconfig.json",
-  "compilerOptions": { "types": [] },
-  "include": ["guardrails/**/*.tsx", "guardrails/**/*.ts", "cnpg/**/*.tsx", "web-application/**/*.tsx", "events/**/*.tsx", "events/handlers/**/*.ts"]
+  "compilerOptions": { "types": [], "resolveJsonModule": true },
+  "include": [
+    "guardrails/**/*.tsx", "guardrails/**/*.ts", "cnpg/**/*.tsx",
+    "web-application/**/*.tsx", "events/**/*.tsx", "events/handlers/**/*.ts",
+    "fleet/**/*.tsx", "fleet/**/*.d.ts", "fleet/signals/refresh.ts",
+    "../crates/acceptance/programs/**/*.tsx", "../crates/acceptance/programs/**/*.ts"
+  ]
 }

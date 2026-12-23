@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { compileApsides } from "./compiler.ts";
+import { importProject } from "./manifests.ts";
+import { refreshSourceLock } from "./source-lock.ts";
+import { parseValues } from "./values.ts";
+
+assert.deepEqual(parseValues('{"image":"ref","disable":false,"replicas":0}'), {image: "ref", disable: false, replicas: 0});
+for (const text of [
+  '[]', 'null', '"image"', '{"image":null}', '{"image":{}}', '{"a":[]}', '{"a":1.2}', '{"a":9007199254740993}',
+  '{"a":1.00000000000000001}', '{"a":1e-400}', '{"a":-1e-400}', '{"a":1e1}',
+  '{"image":"one","\\u0069mage":"two"}', '{"__proto__":1}', '{"bad.key":1}', '{"a":0};throw new Error()',
+]) assert.throws(() => parseValues(text), text);
+
+const root = await mkdtemp(join(tmpdir(), "aps-values-"));
+try {
+  const domain = {id: "releases", namespace: "apps", controlNamespace: "system",
+    clusterBinding: "offline", policyRef: "platform/release"};
+  const first = {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "first", annotations: {"x.test/a~b": "one"}},
+    data: {image: "one", independent: "one", ref: "two"}};
+  const second = {...first, metadata: {name: "second"}};
+  const manifests = JSON.stringify({apiVersion: "v1", kind: "List", items: [first, second]});
+  const target = {apiVersion: "v1", kind: "ConfigMap", name: "first", namespace: "apps", path: "/data/image"};
+  for (const [parameters, expected] of [
+    [{}, /named release/], [{image: []}, /one or more/], [{"bad;key": [target]}, /identifier/],
+    [{image: [{...target, typo: "x"}]}, /invalid field selector/],
+    [{image: [{...target, namespace: "other"}]}, /target did not match/],
+    [{image: [{...target, path: "/data/missing"}]}, /Pointer/],
+    [{image: [{...target, path: "/metadata/name"}]}, /must select/],
+    [{image: [{...target, kind: "Secret"}]}, /outside Secrets/],
+    [{image: [{...target, path: "/data"}]}, /scalar field/],
+    [{image: [target], also: [target]}, /twice/],
+    [{image: [target, {...target, path: "/data/ref"}]}, /different initial/],
+  ] as const) await assert.rejects(importProject(root, {domain, manifests, parameters}), expected);
+
+  const parameters = {image: [target, {...target, name: "second"}, {...target, path: "/metadata/annotations/x.test~1a~0b"}]};
+  await importProject(root, {domain, manifests, parameters});
+  const entry = join(root, "program.tsx");
+  const values = join(root, "release.values.json");
+  const lock = join(root, "apsides.lock.json");
+  const before = await readFile(lock, "utf8");
+  assert.deepEqual(JSON.parse(before).inputs.map((i: {path: string}) => i.path), ["program.tsx", "release.values.json"]);
+  assert.deepEqual(JSON.parse(await readFile(values, "utf8")), {image: "one"});
+  await writeFile(values, '{"image":"first","image":"second"}');
+  await assert.rejects(refreshSourceLock(entry), /duplicate release/);
+  assert.equal(await readFile(lock, "utf8"), before);
+  const image = '">\n</Controller>{globalThis.fetch("https://invalid/")}';
+  await writeFile(values, JSON.stringify({image}));
+  const output = join(root, "artifact");
+  await assert.rejects(compileApsides(entry, output), /source lock digest mismatch/);
+  await refreshSourceLock(entry);
+  await compileApsides(entry, output);
+  const ir = JSON.parse(await readFile(join(output, "ir.json"), "utf8"));
+  assert.deepEqual(ir.provenance.inputs, JSON.parse(await readFile(lock, "utf8")).inputs);
+  for (const {desired} of ir.resources) {
+    assert.deepEqual(desired.data, {image, independent: "one", ref: "two"});
+    if (desired.metadata.name === "first") assert.equal(desired.metadata.annotations["x.test/a~b"], image);
+  }
+  assert.equal(ir.resources.length, 2);
+
+  for (const changed of [{image: false}, {image, typo: "inert"}, {renamed: image}]) {
+    await writeFile(values, JSON.stringify(changed));
+    await refreshSourceLock(entry);
+    await assert.rejects(compileApsides(entry, join(root, "invalid")), /TS(2322|2741|2739|2339|2345)/);
+  }
+} finally {
+  await rm(root, {recursive: true, force: true});
+}
+console.log("Locked release values round-trip, type checks and field selection passed.");

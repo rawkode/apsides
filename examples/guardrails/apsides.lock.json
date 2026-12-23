@@ -3,7 +3,11 @@
   "inputs": [
     {
       "path": "program.tsx",
-      "sha256": "333e3cc33ee6e82b342d12dafd809415a2afaed3d3725ae0817e22f72a05d0a4"
+      "sha256": "ebfdf89d9d77185c1425d9cc54585010883edc93248c5046cfdf3a5ac529f6d8"
+    },
+    {
+      "path": "release.values.json",
+      "sha256": "84498fb2a2f2ba84f26a92eff5cc1ee1f7f369a6207c2e10ab5b4e0cd3c76454"
     },
     {
       "path": "rules.ts",

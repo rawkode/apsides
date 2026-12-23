@@ -6,6 +6,7 @@ import { lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/pr
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import type { ApsidesIR, PolicyFinding } from "../../kubernetes/src/index.ts";
 import type { CheckRequest } from "./typecheck.ts";
+import { isValues, parseValues } from "./values.ts";
 import { isolation } from "./evaluate.ts";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -95,7 +96,9 @@ const snapshotSource = async (sourceFile: string, mode: Entry) => {
     if (bytes.byteLength > MAX_MODULE_BYTES) throw new Error(`source module exceeds 1 MiB budget: ${input.path}`);
     const actualDigest = sha256(bytes);
     if (actualDigest !== input.sha256) throw new Error(`source lock digest mismatch: ${input.path}. Review changes and run aps lock with the intended source and modules.`);
-    author.set(input.path, { logical: input.path, virtual: `apsides:/source/${input.path}`, physical, text: bytes.toString("utf8"), sha256: actualDigest });
+    const text = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
+    if (isValues(input.path)) parseValues(text);
+    author.set(input.path, { logical: input.path, virtual: `apsides:/source/${input.path}`, physical, text, sha256: actualDigest });
   }
   if (author.size > MAX_MODULES) throw new Error(`source lock exceeds ${MAX_MODULES} module budget`);
   if (!author.has(entryLogical)) throw new Error("source lock does not include its entry");
@@ -298,6 +301,7 @@ const bundleSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Sn
         const snapshot = all.get(id);
         if (!snapshot) throw new Error(`undeclared compiler input: ${id}`);
         loaded.add(id);
+        if (isValues(snapshot.logical)) return { code: snapshot.text, moduleType: "json" as const };
         const lang = snapshot.logical.endsWith(".tsx") ? "tsx" : snapshot.logical.endsWith(".ts") ? "ts" : "js";
         const compiled = transform(snapshot.virtual, snapshot.text, {
           lang,
@@ -446,7 +450,7 @@ const UNAVAILABLE_HANDLER_GLOBALS = new Set(["SharedArrayBuffer"]);
 const rejectUnavailableGlobals = (author: Map<string, Snapshot>, modules: string[]): void => {
   const closure = importClosure(author, modules);
   for (const snapshot of [...author.values()].sort((a, b) => order(a.logical, b.logical))) {
-    if (!closure.has(snapshot.virtual)) continue;
+    if (!closure.has(snapshot.virtual) || isValues(snapshot.logical)) continue;
     const name = findUnavailableGlobal(parseAst(snapshot.text, { lang: sourceLang(snapshot.logical), sourceType: "module" }));
     if (name) throw new Error(`handler module ${snapshot.logical} uses ${name}, which the handler engine does not provide`);
   }
@@ -491,6 +495,7 @@ const importClosure = (author: Map<string, Snapshot>, roots: string[]): Set<stri
     const snapshot = author.get(logical);
     if (!snapshot || seen.has(snapshot.virtual)) continue;
     seen.add(snapshot.virtual);
+    if (isValues(logical)) continue;
     const body = (parseAst(snapshot.text, { lang: sourceLang(logical), sourceType: "module" }) as { body?: unknown[] }).body ?? [];
     for (const node of body) {
       if (!node || typeof node !== "object") continue;
@@ -588,6 +593,7 @@ const bundleHandlerModule = async (author: Map<string, Snapshot>, entry: string)
         const snapshot = [...author.values()].find(value => value.virtual === id);
         if (!snapshot) throw new Error(`undeclared handler bundle input: ${id}`);
         loaded.add(id);
+        if (isValues(snapshot.logical)) return { code: snapshot.text, moduleType: "json" as const };
         const lang = snapshot.logical.endsWith(".tsx") ? "tsx" : snapshot.logical.endsWith(".ts") ? "ts" : "js";
         const compiled = transform(snapshot.virtual, snapshot.text, { lang, sourcemap: false });
         if (compiled.errors.length) throw new Error(`Oxc rejected ${snapshot.logical}: ${compiled.errors.map(error => error.message).join("; ")}`);
@@ -664,7 +670,7 @@ const assertSnapshotUnchanged = async (snapshot: Snapshot, message: string): Pro
 
 const compilerIdentity = async (): Promise<{path:string;sha256:string}[]> => {
   const base = dirname(fileURLToPath(import.meta.url));
-  const paths = ["compiler.ts", "bun-child.ts", "evaluate.ts", "typecheck.ts", "fixtures.ts", "source-lock.ts"].map(name => fileURLToPath(new URL(name, import.meta.url)));
+  const paths = ["compiler.ts", "bun-child.ts", "evaluate.ts", "typecheck.ts", "fixtures.ts", "source-lock.ts", "values.ts"].map(name => fileURLToPath(new URL(name, import.meta.url)));
   return Promise.all(paths.map(async path => ({ path: `@apsides/compiler/${relative(base, path)}`, sha256: sha256(await readFile(path)) })));
 };
 

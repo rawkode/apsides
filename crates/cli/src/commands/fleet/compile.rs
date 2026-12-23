@@ -41,10 +41,11 @@ fn declared(root: &Path, name: &str) -> Result<PathBuf> {
         || name.split('/').any(|p| matches!(p, "" | "." | ".."))
         || name.contains(['\\', '?', '#'])
         || name == MODULE
-        || !matches!(
-            path.extension().and_then(|ext| ext.to_str()),
-            Some("ts" | "tsx" | "js" | "mjs")
-        )
+        || !(name.ends_with(".values.json")
+            || matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("ts" | "tsx" | "js" | "mjs")
+            ))
         || fs::canonicalize(&path)? != path
     {
         return Err("invalid, reserved or symlinked source path".into());

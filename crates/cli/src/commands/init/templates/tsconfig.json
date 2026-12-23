@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "baseUrl": ".",
     "jsx": "react-jsxdev",
     "jsxImportSource": "@apsides/kubernetes",

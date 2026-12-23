@@ -154,6 +154,11 @@ fn generate_source_lock(stage: &Path) -> Result<()> {
 
 fn publish(stage: &Path, destination: &Path) -> Result<()> {
     reject_existing_outputs(destination)?;
+    let values = "release.values.json";
+    let include_values = stage.join(values).try_exists()?;
+    if include_values && fs::symlink_metadata(destination.join(values)).is_ok() {
+        return Err("import refuses to overwrite release.values.json".into());
+    }
     let destination_created = match fs::create_dir(destination) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
@@ -167,6 +172,7 @@ fn publish(stage: &Path, destination: &Path) -> Result<()> {
         for name in PROJECT_FILES
             .iter()
             .map(|(name, _)| *name)
+            .chain(include_values.then_some(values))
             .chain(["program.tsx", "apsides.lock.json"])
         {
             let target = destination.join(name);

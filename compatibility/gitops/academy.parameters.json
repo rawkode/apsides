@@ -1,0 +1,18 @@
+{
+  "TARTAN_IMAGE": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "tartan",
+      "name": "tartan",
+      "path": "/spec/template/spec/initContainers/0/image"
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "tartan",
+      "name": "tartan",
+      "path": "/spec/template/spec/containers/0/image"
+    }
+  ]
+}

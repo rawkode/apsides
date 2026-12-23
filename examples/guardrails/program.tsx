@@ -1,8 +1,9 @@
-import { Controller, Deployment, Service } from "@apsides/kubernetes";
+import { Controller, Deployment, Service, pinnedImage } from "@apsides/kubernetes";
 import { Namespace } from "@apsides/kubernetes/core/v1.ts";
 import { NetworkPolicy } from "@apsides/kubernetes/networking.k8s.io/v1.ts";
 import { PodDisruptionBudget } from "@apsides/kubernetes/policy/v1.ts";
 import { rules } from "./rules.ts";
+import release from "./release.values.json";
 
 const namespace = "guardrails";
 const labels = { "app.kubernetes.io/name": "site", "app.kubernetes.io/managed-by": "apsides" };
@@ -40,7 +41,7 @@ export default (
           }],
           containers: [{
             name: "http",
-            image: "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83",
+            image: pinnedImage(release.image),
             ports: [{ name: "http", containerPort: 8080 }],
             resources: { requests: { cpu: "25m", memory: "32Mi" }, limits: { memory: "128Mi" } },
             securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
