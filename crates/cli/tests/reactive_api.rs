@@ -127,8 +127,7 @@ fn invoke(
             .ok_or("expected a rejected observation")?;
         if id != "config"
             || input.get("checkout").map(String::as_str) != Some("invalid")
-            || err.is_isolate_termination()
-            || !err.to_string().contains("unrecognized choice")
+            || !matches!(err, engine::InvokeError::Engine(engine::EngineError::Call))
             || !writes.is_empty()
         {
             return Err("unexpected observation failure or partial output".into());
