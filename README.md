@@ -190,6 +190,8 @@ cuenv task build           # Build the CLI and its generated prerequisites
 cuenv task authorCompilerTest # Test the @apsides/compiler integration
 cuenv task authorCheck     # Typecheck the authoring package
 cuenv task authorTest      # Test the authoring package
+cuenv task runtimeTest     # Test the controller runtime and embedded V8 handler host
+cuenv task runtimeCheck    # Lint the runtime and handler host, including tests
 cuenv task docsDev         # Prepare and serve Astro documentation
 cuenv task docsBuild       # Prepare, check and build the documentation
 ```

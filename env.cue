@@ -205,8 +205,10 @@ tasks: {
 	}
 	acceptanceUnitTest: {command: "cargo", args: ["test", "--locked", "-p", "acceptance"]}
 	acceptanceCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "acceptance", "--all-targets", "--", "-D", "warnings"]}
-	runtimeTest: {command: "cargo", args: ["test", "--locked", "-p", "runtime"]}
-	runtimeCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "runtime", "--all-targets", "--", "-D", "warnings"]}
+	// Running the controller's tests alone skips the embedded V8 host's
+	// isolation, execution budget and pre-thread lockdown tests.
+	runtimeTest: {command: "cargo", args: ["test", "--locked", "-p", "runtime", "-p", "engine"]}
+	runtimeCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "runtime", "-p", "engine", "--all-targets", "--", "-D", "warnings"]}
 	previewTest: {command: "cargo", args: ["test", "--locked", "-p", "platform", "--features", "deployer", "preview_"]}
 	registryTest: {command: "cargo", args: ["test", "--locked", "-p", "deploy", "-p", "platform", "-p", "cli", "--features", "platform/deployer"]}
 	registryCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "deploy", "-p", "platform", "-p", "cli", "--features", "platform/deployer", "--all-targets", "--", "-D", "warnings"]}
