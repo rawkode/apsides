@@ -22,9 +22,8 @@ PROMETHEUS_NULLS = [
 ] + [(22, "/spec/strategy/rollingUpdate")]
 
 
-def test_render(rows, name, render, *, stable=True, namespace="compat-import", aps=None, output=None,
-                schemas=None, omitted=(), podinfo=False, rejection=None):
-    """Assert the expected boundary. Never accept a tool failure as an importer rejection."""
+def repeat_render(rows, name, render, *, stable=True):
+    """Check renderer stability without taking ownership of the chart's resources."""
     row = {"fixture": name, "render": "failed", "import": "untested",
            **dict.fromkeys(UNTESTED, "untested")}
     rows.append(row)
@@ -36,6 +35,19 @@ def test_render(rows, name, render, *, stable=True, namespace="compat-import", a
         row.update(render=REJECTED, reason="unequal canonical renders")
         return
     row["render"] = "passed"
+    # Never publish raw rendered documents or hashes of Secret-bearing releases.
+    if "Secret" not in row["kinds"]:
+        row["manifestDigest"] = digest(one)
+    return one
+
+
+def test_render(rows, name, render, *, stable=True, namespace="compat-import", aps=None, output=None,
+                schemas=None, omitted=(), podinfo=False, rejection=None):
+    """Assert the expected boundary. Never accept a tool failure as an importer rejection."""
+    one = repeat_render(rows, name, render, stable=stable)
+    if one is None:
+        return
+    row = rows[-1]
     if rejection:
         try:
             normalize(one, namespace)
@@ -54,9 +66,6 @@ def test_render(rows, name, render, *, stable=True, namespace="compat-import", a
         else:
             row["irDigest"] = compile_native(aps, one, namespace, output)
         row["import"] = "passed"
-    # Never publish raw rendered documents or hashes of Secret-bearing releases.
-    if "Secret" not in row["kinds"]:
-        row["manifestDigest"] = digest(one)
     return one
 
 
