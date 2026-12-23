@@ -148,7 +148,7 @@ fn release(root: &Path) -> TestResult<TrustPolicy> {
 
 /// `padding_entries` inflates `build-inputs.json` well past
 /// `compiler_core::MAX_IR_BYTES` (4 MiB), the way a real one now does once
-/// `crates/engine`'s `deno_core` is in the vendored dependency closure, but
+/// `crates/engine`'s `v8` is in the vendored dependency closure, but
 /// stays a fully valid, digest-consistent, signed release: every digest
 /// here is computed from the actual (inflated) document, not hardcoded.
 fn release_with_padding(root: &Path, padding_entries: usize) -> TestResult<TrustPolicy> {
@@ -264,7 +264,7 @@ async fn every_workload_claim_must_match() -> TestResult {
 }
 
 /// A `build-inputs.json` over `compiler_core::MAX_IR_BYTES` (4 MiB) -- as a
-/// real one now is, once `crates/engine`'s `deno_core` dependency inflates
+/// real one now is, once `crates/engine`'s `v8` dependency inflates
 /// the vendored source closure `compilerClosure.nativeCompiler.
 /// buildContextFiles` records into the thousands of files -- must still
 /// verify: it has its own, larger budget (`MAX_BUILD_INPUTS_BYTES`), not
@@ -518,7 +518,7 @@ fn write_oci_with_base(
 
 /// `padding_entries` extra, unique, correctly sorted `vendor/` file entries,
 /// so a test can build a `build-inputs.json` document as large as a real
-/// one gets once `crates/engine`'s `deno_core` inflates the vendored
+/// one gets once `crates/engine`'s `v8` inflates the vendored
 /// dependency closure into the thousands of files -- without needing a real
 /// `cargo vendor` run.
 fn compiler_inputs(padding_entries: usize) -> TestResult<(Value, String)> {

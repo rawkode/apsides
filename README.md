@@ -104,7 +104,7 @@ The CI interface is `aps deploy`, independent of the Kubernetes provider. CI pre
 - `crates/packaging`: the native build behind `aps build`: build context, network-less compile, image assembly, SBOM and compiler closure.
 - `crates/container`: podman and Docker selection, command lines and output parsing, shared by the native build and the cluster tests.
 - `crates/runtime`: native reconciliation, handler dispatch, the synchronous Landlock-locked startup, and an explicit disposable-cluster fixture boundary.
-- `crates/engine`: the embedded `deno_core`/V8 sandbox that runs event handlers, with its `fetch`, `writeOutput` and `log` operations and the Landlock lockdown primitives.
+- `crates/engine`: the embedded V8 sandbox that runs event handlers, with its `fetch`, `writeOutput` and `log` operations and the Landlock lockdown primitives.
 - `crates/test-cluster`: `aps test --cluster`, which runs a program's generated reactor cases on a disposable kind cluster.
 - `crates/acceptance`: the acceptance suite, which deploys the CNPG examples with `aps deploy` on kind.
 

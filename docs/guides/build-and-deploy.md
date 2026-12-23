@@ -54,8 +54,8 @@ runtime images in its local image store, offline Cargo inputs and the configured
 Docker otherwise; set `APSIDES_CONTAINER_ENGINE` to `podman` or `docker` to
 choose. `aps` prepares the build context, assembles the image and writes the
 SBOM and compiler closure itself; only the cargo compile runs in a container,
-from the builder image with no network. The controller embeds V8 through
-`deno_core`; the build fetches the pinned `rusty_v8` static archive once,
+from the builder image with no network. The controller embeds V8 directly.
+The build fetches the pinned `rusty_v8` static archive once,
 verifies its SHA-256, and records it in the build inputs and SBOM, because the
 compile has no network. See
 [OCI packaging](/reference/oci-packaging/#the-pinned-rusty_v8-archive). It emits

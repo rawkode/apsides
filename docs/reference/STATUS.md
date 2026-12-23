@@ -129,16 +129,9 @@ its jobs complete on the candidate under review.
   Service by its short hostname through a `hickory-resolver` connector
   configured with `resolv.conf`'s `search`/`ndots` directives, read before
   lockdown.
-- `strace` of a locked-down controller shows the remaining filesystem reads
-  after lockdown, each denied and each falling back to a file-free source:
-  glibc's CPU count (`/sys/devices/system/cpu/online`, then `/proc/stat`)
-  falls back to the CPU affinity mask; each new thread's stack-bounds probe
-  (`/proc/self/maps`) falls back to `__libc_stack_end`; a TSC calibration
-  probe (`/sys/devices/system/cpu/cpu0/tsc_freq_khz`) is ignored; and V8's own
-  worker-pool sizing inside `deno_core::runtime::setup::init_v8` reads
-  `/proc/self/cgroup` and falls back to the affinity mask. Replacing that last
-  call would need `deno_core`'s private platform internals, so it is left in
-  place.
+- The handler engine initializes a V8 platform with two worker threads and
+  uses the operating system entropy syscall. Handler modules run without a
+  filesystem loader, and the platform needs no cgroup files to size its pool.
 - An unsupported or unenforced Landlock lockdown fails startup closed; the
   fixture-only `allowNoLandlock` startup-config flag is the sole exception and
   does not exist in production configuration. A partially enforced ruleset --

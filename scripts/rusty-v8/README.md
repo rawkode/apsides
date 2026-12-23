@@ -1,8 +1,7 @@
 # rusty_v8 offline build pins
 
-`pins.json` records the offline build inputs for the `v8` crate (the
-denoland/rusty_v8 V8 bindings that `deno_core` 0.412.0 pulls in transitively
-through the `deno_v8` facade crate) pinned in `crates/engine/Cargo.toml`: the
+`pins.json` records the offline build inputs for the `v8` crate
+(denoland/rusty_v8) pinned directly in `crates/engine/Cargo.toml`. These include the
 prebuilt static-lib archive URL and its SHA-256 for `x86_64-unknown-linux-gnu`
 and `aarch64-unknown-linux-gnu`.
 
@@ -41,7 +40,7 @@ or written (for example a read-only installation prefix, should
 `APSIDES_RUSTY_V8_CACHE` ever be pointed at one).
 
 Re-verify `pins.json` by hand (`sha256sum`) if `crates/engine/Cargo.toml`'s
-`deno_core` pin ever moves to a new `v8` crate version -- `aps build` fails
+`v8` pin ever moves -- `aps build` fails
 closed if `v8CrateVersion` and the locked `Cargo.lock` version disagree --
 and delete the stale entry from the cache directory (or just clear it) so
 the next build re-fetches the newly pinned archive.

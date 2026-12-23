@@ -263,7 +263,7 @@ async fn build_release(build: &Build<'_>) -> Result<PathBuf> {
 ///
 /// [`RELEASES`] builds several programs in the same job. Each build's
 /// `<artifact>.native-context` holds `cargo vendor`'s output -- routinely
-/// 700+ MB once `deno_core` is in the dependency graph -- and nothing reads
+/// 700+ MB once `v8` is in the dependency graph -- and nothing reads
 /// it, `build/` or `build.source/` again once `aps release` has copied what
 /// it needs into `release/` (`check.yml`'s "Pack the prepared inputs" step
 /// packs only each program's `release/` directory). Left in place across the

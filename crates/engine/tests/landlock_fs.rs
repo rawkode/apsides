@@ -117,7 +117,7 @@ fn handler_and_hickory_https_work_after_v8_init_and_landlock_lockdown() -> Resul
     })
 }
 
-// `deno_core::JsRuntime` (and its `invoke_handler`) is deliberately
+// The V8 isolate (and its `invoke_handler`) is deliberately
 // !Send; see the matching `#[allow]` and doc comment on `invoke_handler`
 // in `src/lib.rs`.
 //
