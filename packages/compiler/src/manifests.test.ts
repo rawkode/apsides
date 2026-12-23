@@ -92,6 +92,41 @@ try {
   assert.equal(person.apiResource.plural, "people");
   assert.equal(person.apiResource.scope, "Cluster");
 
+  // Different groups may expose the same kind and object name. Even
+  // within one group, namespace/name boundaries can yield the same ID.
+  const records = [
+    custom, {...custom, apiVersion: "other.example/v1"},
+    // Deployment is also a valid custom kind, with no Pod template.
+    {apiVersion: "demo.dev/v2", kind: "Deployment", metadata, spec: {region: "eu"}},
+    {apiVersion: "other.example/v1", kind: "Deployment", metadata, spec: {region: "us"}},
+    {...config, metadata: {name: "b-c", namespace: "a"}},
+    {...config, metadata: {name: "c", namespace: "a-b"}},
+    config,
+  ];
+  const catalogue = yamlStream([api.groupVersion, "other.example/v1"].map(groupVersion => ({
+    ...api, groupVersion,
+    resources: [...api.resources, {name: "deployments", kind: "Deployment", namespaced: true, verbs: ["patch"]}],
+  })));
+  const identities = async (folder: string, items: typeof records) => {
+    const dir = join(root, folder);
+    await mkdir(dir);
+    await importProject(dir, {domain, discovery: catalogue, manifests: yamlStream(items)});
+    await compileApsides(join(dir, "program.tsx"), join(dir, "plan"));
+    const {resources} = JSON.parse(await readFile(join(dir, "plan/ir.json"), "utf8"));
+    const fixtures = JSON.parse(await readFile(join(dir, "plan/fixtures.json"), "utf8"));
+    assert.deepEqual(fixtures.workloadSubstitutions, []);
+    const ids = new Map<string, string>();
+    for (const {id, desired} of resources) {
+      assert.match(id, /^[a-z0-9][a-z0-9-]{0,62}$/);
+      ids.set(JSON.stringify([desired.apiVersion, desired.kind, desired.metadata.namespace, desired.metadata.name]), id);
+    }
+    assert.equal(ids.size, records.length);
+    assert.equal(new Set(ids.values()).size, records.length);
+    assert.equal(ids.get(JSON.stringify(["v1", "ConfigMap", "blog", "demo"])), cm.id);
+    return ids;
+  };
+  assert.deepEqual(await identities("forward", records), await identities("reverse", records.toReversed()));
+
   const crd = {
     apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition",
     metadata: {name: "people.demo.dev"},

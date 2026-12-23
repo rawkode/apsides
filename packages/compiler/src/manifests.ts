@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isScalar, parseAllDocuments, stringify, visit } from "yaml";
+import { derivedObjectId } from "../../kubernetes/src/model.ts";
 import { writeOutput } from "./bun-child.ts";
 import { generateCrdTypes } from "./crds.ts";
 import type { Schema } from "./kubernetes.ts";
@@ -214,7 +215,9 @@ export async function importProject(directory: string, request: Request) {
   const parameters = new Parameters(request.parameters);
   const bindings = new Set(["Controller", "Json", "ReleaseValues"]);
   const identities = new Set<string>();
-  const nodes: string[] = [];
+  const entries: { name: string; props: string[]; identity: string; defaultId: string }[] = [];
+  const ids = new Set<string>();
+  const ambiguous = new Set<string>();
   for (const [index, resource] of resources.entries()) {
     const key = gvk(resource);
     const mapping = registry.get(key);
@@ -260,8 +263,25 @@ export async function importProject(directory: string, request: Request) {
     }
     for (const field of Object.keys(body)) component.fields.add(field);
     const props = parameters.attributes(resource, { metadata, ...body });
-    nodes.push(`    <${component.name}\n${props.join("\n")}\n    />`);
+    const namespace = typeof metadata.namespace === "string" ? metadata.namespace : "";
+    const defaultId = derivedObjectId(mapping.kind.toLowerCase(), namespace, metadata.name, request.domain.namespace);
+    if (ids.has(defaultId)) ambiguous.add(defaultId);
+    ids.add(defaultId);
+    entries.push({name: component.name, props, identity, defaultId});
   }
+  // Distinct REST objects can share a kind across groups, or a namespace
+  // and name can join to the same label. Never let document order decide
+  // which object keeps an ambiguous ID. No Kubernetes field is changed.
+  const nodes = entries.map(({name, props, identity, defaultId}) => {
+    if (ambiguous.has(defaultId)) {
+      const prefix = defaultId.slice(0, 46).replace(/-+$/, "");
+      const id = `${prefix}-${sha(identity).slice(-16)}`;
+      if (ids.has(id)) return fail("imported resource ID collision. Split the release into separate controllers");
+      ids.add(id);
+      props.unshift(attribute("id", id, 6));
+    }
+    return `    <${name}\n${props.join("\n")}\n    />`;
+  });
   const imports: string[] = [];
   const declarations: string[] = [];
   const modules: string[] = [];

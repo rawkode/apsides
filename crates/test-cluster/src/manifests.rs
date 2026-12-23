@@ -121,7 +121,7 @@ pub fn workload_service_accounts(plan: &CompiledPlan) -> Vec<Value> {
     plan.ir
         .resources
         .iter()
-        .filter(|resource| resource.kind == "Deployment")
+        .filter(|resource| resource.is("apps/v1", "Deployment"))
         .filter_map(|resource| {
             let name = resource.desired["spec"]["template"]["spec"]["serviceAccountName"]
                 .as_str()

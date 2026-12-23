@@ -3,7 +3,7 @@ import { fixtureInputData } from "../../kubernetes/src/model.ts";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Source = { file: string; line: number; column: number };
-type Resource = { force?: boolean; id: string; kind: string; namespace?: string; source: Source; desired: Record<string, Json> };
+type Resource = { force?: boolean; id: string; apiVersion: string; kind: string; namespace?: string; source: Source; desired: Record<string, Json> };
 type Input = { id: string; name: string; namespace: string; kind: "ConfigMap" | "Secret"; mode: "managed" | "observed" | "output"; managedResourceId?: string; sensitive: boolean; source: Source };
 type Reaction = { id: string; op: "rollout"; inputs: string[]; target: string; source: Source };
 type EgressHost = { host: string; port: number };
@@ -101,7 +101,7 @@ const validateProductionIrShape = (ir: ProductionIr): void => {
 
 const completeFixtures = (ir: ProductionIr): FixtureBundle => {
   const inputs = ir.inputs.filter(input => input.mode === "observed").map(input => ({ inputId: input.id, source: input.source, synthetic: true as const, state: "present" as const, data: fixtureInputData(input, ir.resources) }));
-  const workloadSubstitutions = ir.resources.filter(resource => resource.kind === "Deployment").map(resource => ({
+  const workloadSubstitutions = ir.resources.filter(resource => resource.apiVersion === "apps/v1" && resource.kind === "Deployment").map(resource => ({
     targetResourceId: resource.id,
     source: resource.source,
     containers: deploymentContainers(resource).map(container => ({ name: String(container.name), image: FIXTURE_IMAGE, imagePullPolicy: "Never" as const })),

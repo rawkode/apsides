@@ -436,7 +436,7 @@ pub async fn reconcile_once<C: RuntimeClient>(
         .ir
         .resources
         .iter()
-        .filter(|resource| resource.kind == "ConfigMap")
+        .filter(|resource| resource.is("v1", "ConfigMap"))
     {
         if let Err(error) = client.apply_ssa(resource, &resource.desired).await {
             blocked.push(write_blocked(resource, error)?);
@@ -452,7 +452,7 @@ pub async fn reconcile_once<C: RuntimeClient>(
         .ir
         .resources
         .iter()
-        .filter(|resource| resource.kind != "ConfigMap")
+        .filter(|resource| !resource.is("v1", "ConfigMap"))
     {
         let reactions = plan
             .ir

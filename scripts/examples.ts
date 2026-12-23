@@ -31,6 +31,7 @@ function expectPolicyDenial(program: string) {
   const source = join(project, "program.tsx");
   const locked = "examples/guardrails/apsides.lock.json";
   writeFileSync(source, readFileSync(program, "utf8").replace("replicas: 2", "replicas: 1")
+    .replace("minAvailable: 1, selector", "minAvailable: 1, selector: {}")
     .replace("runAsNonRoot: true", "runAsNonRoot: false"));
   writeFileSync(join(project, "apsides.lock.json"), readFileSync(locked));
   writeFileSync(join(project, "rules.ts"), readFileSync("examples/guardrails/rules.ts"));
@@ -41,6 +42,7 @@ function expectPolicyDenial(program: string) {
   assert.equal(denied.status, 1);
   assert.equal(denied.stdout, "");
   assert.match(denied.stderr, /program\.tsx:\d+:\d+ \[platform\/multiple-replicas\].*spec\.replicas/);
+  assert.match(denied.stderr, /program\.tsx:\d+:\d+ \[platform\/disruption-budget\].*spec\.selector/);
   assert.match(denied.stderr, /program\.tsx:\d+:\d+ \[security\/pods\].*runAsNonRoot/);
 }
 

@@ -42,7 +42,7 @@ fn validate_fixture_substitution(production: &Value, fixture: &Value) -> Result<
         .and_then(Value::as_array_mut)
         .ok_or_else(|| crate::Error::Rejected("fixture resources missing".into()))?
     {
-        if resource["kind"] == "Deployment" {
+        if resource["apiVersion"] == "apps/v1" && resource["kind"] == "Deployment" {
             let pod = resource
                 .pointer_mut("/desired/spec/template/spec")
                 .and_then(Value::as_object_mut)
@@ -83,7 +83,7 @@ mod tests {
 
     fn projection() -> crate::Result<(serde_json::Value, serde_json::Value, serde_json::Value)> {
         let production = json!({"testOnly":false,"resources":[{
-            "kind":"Deployment","desired":{"spec":{"template":{"spec":{
+            "apiVersion":"apps/v1","kind":"Deployment","desired":{"spec":{"template":{"spec":{
                 "containers":[{"name":"api","image":"registry.example/api@sha256:abc"}]
             }}}}
         }]});
@@ -130,13 +130,26 @@ mod tests {
     }
 
     #[test]
+    fn custom_deployments_must_survive_fixture_projection_unchanged() {
+        let production = json!({"resources":[{
+            "apiVersion":"demo.example/v1", "kind":"Deployment",
+            "desired":{"spec":{"region":"eu"}}
+        }]});
+        let mut fixture = production.clone();
+        fixture["testOnly"] = json!(true);
+        assert!(validate_fixture_substitution(&production, &fixture).is_ok());
+        fixture["resources"][0]["desired"]["spec"]["region"] = json!("us");
+        assert!(validate_fixture_substitution(&production, &fixture).is_err());
+    }
+
+    #[test]
     fn init_containers_are_substituted_too() {
         let pod = |image: &str, policy: serde_json::Value| {
             let mut container = json!({"name":"keys","image":image});
             if !policy.is_null() {
                 container["imagePullPolicy"] = policy;
             }
-            json!({"resources":[{"kind":"Deployment","desired":{"spec":{"template":{"spec":{
+            json!({"resources":[{"apiVersion":"apps/v1","kind":"Deployment","desired":{"spec":{"template":{"spec":{
                 "initContainers":[container.clone()],"containers":[container]
             }}}}}]})
         };
@@ -156,9 +169,9 @@ mod tests {
             json!(null),
             json!([]),
             json!({"resources":{}}),
-            json!({"resources":[{"kind":"Deployment","desired":{"spec":[]}}]}),
-            json!({"resources":[{"kind":"Deployment","desired":{"spec":{"template":{"spec":{"containers":[null]}}}}}]}),
-            json!({"resources":[{"kind":"Deployment","desired":{"spec":{"template":{"spec":{"containers":{}}}}}}]}),
+            json!({"resources":[{"apiVersion":"apps/v1","kind":"Deployment","desired":{"spec":[]}}]}),
+            json!({"resources":[{"apiVersion":"apps/v1","kind":"Deployment","desired":{"spec":{"template":{"spec":{"containers":[null]}}}}}]}),
+            json!({"resources":[{"apiVersion":"apps/v1","kind":"Deployment","desired":{"spec":{"template":{"spec":{"containers":{}}}}}}]}),
         ] {
             assert!(validate_fixture_substitution(&production, &json!({})).is_err());
         }

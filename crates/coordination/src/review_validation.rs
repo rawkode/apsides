@@ -261,6 +261,7 @@ fn validate_inputs(
                     .ok_or(Error::Invalid("review managed input association"))?;
                 require(
                     input.kind == "ConfigMap"
+                        && resource.api_version == input.api_version
                         && resource.kind == input.kind
                         && resource.identity.name == input.name
                         && resource.identity.namespace == input.namespace,
@@ -269,9 +270,12 @@ fn validate_inputs(
             }
             ReviewInputMode::Observed => require(
                 input.managed_resource_id.is_none()
-                    && !resources
-                        .values()
-                        .any(|r| r.kind == input.kind && r.identity.name == input.name),
+                    && !resources.values().any(|r| {
+                        r.api_version == input.api_version
+                            && r.kind == input.kind
+                            && r.identity.namespace == input.namespace
+                            && r.identity.name == input.name
+                    }),
                 "review observed input aliases managed identity",
             )?,
             ReviewInputMode::Output => {
@@ -282,6 +286,7 @@ fn validate_inputs(
                     .ok_or(Error::Invalid("review output input association"))?;
                 require(
                     input.kind == "ConfigMap"
+                        && resource.api_version == input.api_version
                         && resource.kind == input.kind
                         && resource.identity.name == input.name
                         && resource.identity.namespace == input.namespace,
@@ -308,7 +313,9 @@ fn validate_reactions(
                 && reaction.input_ids.iter().all(|id| input_ids.contains(id))
                 && resources
                     .get(&reaction.target_resource_id)
-                    .is_some_and(|target| target.kind == "Deployment")
+                    .is_some_and(|target| {
+                        target.api_version == "apps/v1" && target.kind == "Deployment"
+                    })
                 && reaction.effect_fields == [REVIEW_ROLLOUT_FIELD]
                 && source(&reaction.source),
             "review reaction links, effect or source",

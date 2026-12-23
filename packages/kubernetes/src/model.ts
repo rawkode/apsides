@@ -430,7 +430,8 @@ export class Domain {
     const clusterWide = definition.apiResource?.scope === "Cluster";
     const namespace = clusterWide ? "" : dnsLabel(definition.desired.metadata.namespace, 63, `${definition.kind}.metadata.namespace`);
     if (!clusterWide) this.#requireNamespace(namespace, `${definition.kind} ${name}`);
-    const id = dnsLabel(optionalId(rawOptions.id, "manage.id") ?? definition.id ?? this.#derivedId(definition.kind.toLowerCase(), namespace, name), 63, "manage.id");
+    const id = dnsLabel(optionalId(rawOptions.id, "manage.id") ?? definition.id ??
+      derivedObjectId(definition.kind.toLowerCase(), namespace, name, this.#state.options.namespace), 63, "manage.id");
     const prune = this.#state.options.prune && !DATA_OWNERS.has(`${definition.apiVersion}/${definition.kind}`);
     const deletionPolicy = rawOptions.deletionPolicy === undefined ? (prune ? "delete" : "orphan") : enumValue(rawOptions.deletionPolicy, ["orphan", "delete"] as const, "manage.deletionPolicy");
     const force = optionalBoolean(rawOptions.force, "manage.force") ?? this.#state.options.force ?? false;
@@ -440,7 +441,7 @@ export class Domain {
       : `${definition.apiVersion.split("/")[0]}/${definition.apiResource.plural}/${namespace}/${name}`;
     const identityOwner = this.#state.identities.get(identity);
     if (identityOwner !== undefined) throw new Error(`managed resource ${identity} is already declared as ${identityOwner}`);
-    const observedOwner = this.#state.inputIdentities.get(`v1/${definition.kind}/${namespace}/${name}`);
+    const observedOwner = this.#state.inputIdentities.get(`${definition.apiVersion}/${definition.kind}/${namespace}/${name}`);
     if (observedOwner !== undefined) throw new Error(`managed resource aliases observed input ${observedOwner}`);
     const desired = canonical(definition.desired) as unknown as ResourceDeclaration["desired"];
     if (utf8Length(JSON.stringify(desired)) > this.#state.options.budgets.maxObjectBytes) {
@@ -476,7 +477,8 @@ export class Domain {
     this.#requireNamespace(namespace, `${kind.kind} ${name}`);
     projection(raw.projection, "observe.projection");
     enumValue(raw.missing, ["block-dependent-mutations"] as const, "observe.missing");
-    const id = dnsLabel(optionalId(raw.id, "observe.id") ?? this.#derivedId(`observed-${kind.kind.toLowerCase()}`, namespace, name), 63, "observe.id");
+    const id = dnsLabel(optionalId(raw.id, "observe.id") ??
+      derivedObjectId(`observed-${kind.kind.toLowerCase()}`, namespace, name, this.#state.options.namespace), 63, "observe.id");
     const declaration = this.#addInput({
       id,
       apiVersion: "v1",
@@ -521,7 +523,7 @@ export class Domain {
     const state = resource[managedState];
     if (state.domain !== this) throw new Error("cross-domain watch is unsupported");
     const managed = state.declaration;
-    if (managed.kind !== "ConfigMap") throw new Error("only ConfigMap data can be watched in this release");
+    if (managed.apiVersion !== "v1" || managed.kind !== "ConfigMap") throw new Error("only ConfigMap data can be watched in this release");
     const id = dnsLabel(derivedId(`managed-${managed.id}`), 63, "managed input id");
     const existing = this.#state.inputs.get(id);
     if (existing !== undefined) {
@@ -547,7 +549,9 @@ export class Domain {
   [declareRollout](input: InputDeclaration, target: ManagedResource<Deployment>, options?: RolloutOptions): void {
     const targetState = target[managedState];
     if (targetState.domain !== this) throw new Error("cross-domain mutation is unsupported");
-    if (targetState.declaration.kind !== "Deployment") throw new Error("rollout target must be a managed Deployment");
+    if (targetState.declaration.apiVersion !== "apps/v1" || targetState.declaration.kind !== "Deployment") {
+      throw new Error("rollout target must be a managed Deployment");
+    }
     const raw = options === undefined ? {} : record(options, "rollout options");
     exact(raw, ["id", "source"], "rollout options");
     const id = dnsLabel(optionalId(raw.id, "rollout.id") ?? derivedId(`rollout-${input.id}-${target.id}`), 63, "rollout.id");
@@ -731,12 +735,6 @@ export class Domain {
     return declaration;
   }
 
-  /** Objects of one name in several namespaces need distinct IDs, so an ID names any namespace but the domain's own. */
-  #derivedId(prefix: string, namespace: string, name: string): string {
-    const elsewhere = namespace !== "" && namespace !== this.#state.options.namespace;
-    return derivedId(elsewhere ? `${prefix}-${namespace}-${name}` : `${prefix}-${name}`);
-  }
-
   #requireNamespace(namespace: string, context: string): void {
     if (namespace === this.#state.options.controlNamespace) {
       throw new Error(`${context} is in the control namespace ${namespace}, which holds the controller itself`);
@@ -826,13 +824,13 @@ export const defineHandler = (domain: Domain, options: {
 /** @internal Shared fixture seed completion for the SDK and source compiler. */
 export const fixtureInputData = (
   input: { readonly id: string; readonly kind: string; readonly name: string; readonly namespace: string },
-  resources: readonly { readonly kind: string; readonly namespace?: string; readonly desired: unknown }[],
+  resources: readonly { readonly apiVersion: string; readonly kind: string; readonly namespace?: string; readonly desired: unknown }[],
 ): Readonly<Record<string, string>> => {
   const keys = new Set<string>();
   if (input.kind === "Secret" || input.kind === "ConfigMap") {
     const ref = input.kind === "Secret" ? "secretKeyRef" : "configMapKeyRef";
     for (const resource of resources) {
-      if (resource.kind !== "Deployment" || resource.namespace !== input.namespace) continue;
+      if (resource.apiVersion !== "apps/v1" || resource.kind !== "Deployment" || resource.namespace !== input.namespace) continue;
       const desired = record(resource.desired, "fixture Deployment");
       const spec = record(record(record(desired.spec, "fixture Deployment.spec").template, "fixture Deployment.template").spec, "fixture Pod.spec");
       const init = spec.initContainers === undefined ? [] : array(spec.initContainers, "fixture init containers");
@@ -990,6 +988,12 @@ const dnsLabel = (value: unknown, maximum: number, context: string): string => {
 
 const derivedIdLimit = 63;
 const derivedIdHashLength = 10;
+
+/** The importer needs the same default as the authoring runtime to detect ambiguous IDs. */
+export function derivedObjectId(prefix: string, namespace: string, name: string, domainNamespace: string): string {
+  const elsewhere = namespace !== "" && namespace !== domainNamespace;
+  return derivedId(elsewhere ? `${prefix}-${namespace}-${name}` : `${prefix}-${name}`);
+}
 
 /**
  * Bound an SDK-derived ID to a DNS label. IDs that already fit are returned unchanged; others become a

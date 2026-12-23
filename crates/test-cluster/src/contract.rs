@@ -228,7 +228,7 @@ fn seeded_key(
         .ir
         .resources
         .iter()
-        .find(|r| matches(&r.name, &r.namespace, &r.kind))
+        .find(|r| r.api_version == "v1" && matches(&r.name, &r.namespace, &r.kind))
     {
         // Handler output resources have metadata only. Synthesizing data
         // here would silently take ownership from their handler.
@@ -245,13 +245,12 @@ fn seeded_key(
 }
 
 fn require_fixture_workloads(plan: &CompiledPlan, fixtures: &Value) -> Result<()> {
-    for resource in plan
-        .ir
-        .resources
-        .iter()
-        .filter(|item| matches!(item.kind.as_str(), "Deployment" | "PersistentVolumeClaim"))
+    for resource in
+        plan.ir.resources.iter().filter(|item| {
+            item.is("apps/v1", "Deployment") || item.is("v1", "PersistentVolumeClaim")
+        })
     {
-        if resource.kind == "PersistentVolumeClaim" {
+        if resource.is("v1", "PersistentVolumeClaim") {
             return input(format!(
                 "FixtureRequired: {} needs storage that the test cluster does not provide",
                 resource.id

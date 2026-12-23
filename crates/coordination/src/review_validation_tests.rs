@@ -281,6 +281,18 @@ fn review_input_and_reaction_links_are_not_inferred_from_names() -> Result<()> {
     invalid.inputs[0].mode = ReviewInputMode::Observed;
     invalid.inputs[0].managed_resource_id = None;
     assert!(invalid.validate().is_err());
+    // Same kind, name and namespace in a different API group. Only the
+    // v1 object can supply a managed input or collide with an observation.
+    invalid.resources[0].api_version = "demo.example/v1".into();
+    invalid.resources[0].identity.api_group = "demo.example".into();
+    invalid.resources[0].api_resource = Some(ReviewApiResourceMapping {
+        plural: "configmaps".into(),
+        scope: ReviewApiResourceScope::Namespaced,
+        schema_sha256: format!("sha256:{}", "a".repeat(64)),
+    });
+    invalid.validate()?;
+    invalid.inputs[0] = value.inputs[0].clone();
+    assert!(invalid.validate().is_err());
     value.reactions.push(ReviewReaction {
         id: "reaction".into(),
         op: ReviewPrimitive::Rollout,
@@ -303,6 +315,15 @@ fn review_input_and_reaction_links_are_not_inferred_from_names() -> Result<()> {
     value.inputs[0].managed_resource_id = None;
     value.inputs[0].name = "external".into();
     value.validate()?;
+    invalid = value.clone();
+    invalid.resources[0].api_version = "demo.example/v1".into();
+    invalid.resources[0].identity.api_group = "demo.example".into();
+    invalid.resources[0].api_resource = Some(ReviewApiResourceMapping {
+        plural: "deployments".into(),
+        scope: ReviewApiResourceScope::Namespaced,
+        schema_sha256: format!("sha256:{}", "a".repeat(64)),
+    });
+    assert!(invalid.validate().is_err());
     value.reactions[0].input_ids = vec!["missing".into()];
     assert!(value.validate().is_err());
     Ok(())

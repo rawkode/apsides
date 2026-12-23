@@ -12,7 +12,7 @@ const crd = "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.
 const cnpg = 'import { Cluster, type ClusterSpec } from "./.aps/crds/cnpg.ts";\n';
 const apps = 'import { Deployment } from "@apsides/kubernetes/apps/v1.ts";\n';
 const net = 'import { NetworkPolicy } from "@apsides/kubernetes/networking.k8s.io/v1.ts";\n';
-const policy = 'import { resourcePolicy, policies } from "@apsides/kubernetes";\n';
+const policy = 'import { resourcePolicy, resourcesOf, policies } from "@apsides/kubernetes";\n';
 const http = 'import { HttpService, httpService, type HttpServiceProps } from "@apsides/kubernetes";\n';
 const release = 'import values from "./editor.values.json";\n';
 const metadata = 'metadata={{ name: "test", namespace: "default" }}';
@@ -79,6 +79,9 @@ function verify(project: string) {
       ["typed-crd-policy", policy + cnpg +
         'resourcePolicy("platform/storage", Cluster, ({desired}) => { desired.spec?.storage./*cursor*/ });',
         ["size", "storageClass", "resizeInUseVolumes"]],
+      ["related-crd", policy + apps + cnpg +
+        'resourcePolicy("platform/data", Deployment, ({resources}) => { resourcesOf(resources, Cluster)[0]?.spec?.storage./*cursor*/ });',
+        ["size", "storageClass", "resizeInUseVolumes"]],
     ] as const) {
       const position = document(text);
       const result = service.getCompletionsAtPosition(probe, position, {});
@@ -101,6 +104,8 @@ function verify(project: string) {
       'resourcePolicy("platform/crd", Cluster, ({desired}) => { desired.spec?.unknownField; });').includes(2339));
     assert(diagnostics(policy + apps +
       'resourcePolicy("platform/immutable", Deployment, ({desired}) => { desired.metadata.name = "changed"; });').includes(2540));
+    assert(diagnostics(policy + apps +
+      'resourcePolicy("platform/data", Deployment, ({resources}) => { resourcesOf(resources, Deployment)[0]?.rolloutOn; });').includes(2339));
     return { status: "passed", typescript: ts.version, completions: completed, hoverDocumentation: true };
   } finally {
     service.dispose();
