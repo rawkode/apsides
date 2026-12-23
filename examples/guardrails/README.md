@@ -36,5 +36,12 @@ replica. They also include the built-in production profile.
 with one replica, an empty budget selector and non-root execution disabled.
 The variant must report all three violations with their source locations.
 
+The [separate platform rules](platform/rules.ts) disable automatic API
+credentials and check outbound isolation across all matching NetworkPolicies
+in this inventory. The example test adds an overlapping allow rule and
+checks a Deployment in a different namespace with only ingress isolation.
+Both must fail. The isolated Deployment must still pass. Check connectivity
+on a cluster with a network provider that enforces NetworkPolicy.
+
 Read [Kubernetes policy in TypeScript](../../docs/guides/policies.md) for
 reusable component rules, whole-inventory checks and independent CI enforcement.

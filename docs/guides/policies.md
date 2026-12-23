@@ -106,7 +106,7 @@ the defaults or quotas on a particular cluster.
 
 Keep the policy entry point in a separate, protected checkout. Export a
 nonempty array of policies as the default export of a TypeScript file.
-For example, this is the rule in `examples/guardrails/platform/rules.ts`.
+For example, this is one of the rules in `examples/guardrails/platform/rules.ts`.
 
 ```ts
 import { Deployment, resourcePolicy } from "@apsides/kubernetes";
@@ -201,6 +201,19 @@ also requires identical, nonempty `matchLabels`, no selector expressions and
 `minAvailable: 1`. An empty selector on a `policy/v1` budget selects *every*
 Pod in its namespace. Adjust the convention for workloads with different
 replica counts and availability requirements.
+
+The [site's independent platform rules](https://github.com/rawkode/apsides/blob/main/examples/guardrails/platform/rules.ts)
+also check [NetworkPolicy isolation](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
+The static site needs no outbound connections. The rule looks at the
+Deployment's Pod labels, selects NetworkPolicies in the same namespace
+and checks both label maps and selector expressions. A matching policy
+must explicitly cover `Egress`. Every matching policy must omit outbound
+grants. Kubernetes combines grants across policies, so adding an allow
+rule next to a deny-all rule would reopen egress.
+
+This check covers declared labels and policies in the submitted inventory.
+Labels supplied by controllers, policies from other owners and actual
+packet filtering require separate checks on the destination cluster.
 
 `definePolicy` visits each managed resource with access to the whole inventory,
 including later declarations. For example, a platform may require managed
