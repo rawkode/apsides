@@ -371,10 +371,12 @@ records are described in [resource inventory](/reference/inventory/#current-limi
   approval before signing. The approval key has no enrolled value. Complete
   protected-runner, reviewer and hosted attestation qualification. Record
   native reproducibility and engine parity separately.
-- **Fleet delivery of cluster-wide objects.** `aps fleet` refuses a deployment
-  identity that can create a `ClusterRoleBinding`, and deploying a program with
-  cluster-wide objects needs exactly that. Deliver such programs with
-  `aps deploy` until the fleet check can tell a bounded grant from an open one.
+- **Fleet delivery.** The [fleet profile](../guides/environment-delivery.md)
+  checks one application Deployment, its Service and ConfigMaps. It rejects
+  other kinds at compilation and refuses an identity with permission to
+  create a `ClusterRoleBinding` at activation. Use a separate program and
+  identity for cluster-wide objects with `aps deploy` or export a static
+  release to a [GitOps owner](../guides/gitops.md).
 - **Federation.** The [deployment workflow](../../examples/fleet/ci/README.md)
   has no activating caller in this repository. A [local exchange](../../examples/fleet/exchange/README.md)
   with a synthetic issuer and a Kubernetes TokenRequest exercises the protocol.

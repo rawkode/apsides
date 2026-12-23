@@ -7,6 +7,12 @@ Suppose EU staging needs two replicas behind an internal ingress and US staging 
 
 Apsides separates **what to deploy**, **where it may run** and **how the cluster serves it**. This exercise shows where to check each decision. It uses local test keys and synthetic identities. No cluster credentials are needed. The [production gates](../ROADMAP.md#release-gates) still apply.
 
+The fleet profile checks one application Deployment, its Service and ConfigMaps.
+Give shared namespaces, CRDs and other infrastructure their own program and
+access policy. Use [a static GitOps release](gitops.md) or `aps deploy` for
+those resources. Wait for the platform APIs to be ready before delivering
+the application. Keep the fleet identity scoped to its existing responsibilities.
+
 ## Build the target matrix
 
 Use the [local compiler prerequisites](../../README.md#local-compiler), Python 3.10 or newer, OpenSSL 3 and jq. From the repository root, use a fresh directory for each run.
