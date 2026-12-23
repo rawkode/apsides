@@ -240,7 +240,8 @@ pub fn runtime_secret(control: &str, config: &Value, kubeconfig: &Value) -> Valu
 }
 
 /// A server in the outside namespace that a correctly isolated Pod can never
-/// reach.
+/// reach. It is ready once it listens: the first probe connects only once, so a
+/// started but not yet listening server would read as an unreachable network.
 pub fn sentinel(image: &str) -> [Value; 2] {
     let labels = json!({"app": SENTINEL});
     [
@@ -249,7 +250,8 @@ pub fn sentinel(image: &str) -> [Value; 2] {
             "spec": {"replicas": 1, "selector": {"matchLabels": labels},
                 "template": {"metadata": {"labels": labels},
                     "spec": {"containers": [{"name": "server", "image": image,
-                        "imagePullPolicy": "Never"}]}}}}),
+                        "imagePullPolicy": "Never",
+                        "readinessProbe": {"tcpSocket": {"port": 8080}, "periodSeconds": 1}}]}}}}),
         json!({"apiVersion": "v1", "kind": "Service",
             "metadata": {"name": SENTINEL, "namespace": OUTSIDE},
             "spec": {"selector": labels, "ports": [{"port": 8080, "targetPort": 8080}]}}),
