@@ -152,9 +152,9 @@ cuenv task gitopsFixtures
 python3 -B compatibility/gitops_check.py --output work/rehearsal
 kubectl kustomize work/rehearsal/academy/projects/tartan/gitops > work/tartan.yaml
 jq -s 'add' compatibility/gitops/{academy,companions}.parameters.json > work/baseline.json
-target/debug/aps import --file work/tartan.yaml --id tartan --namespace tartan-rehearsal \
+target/debug/aps import --file work/tartan.yaml --id tartan --namespace tartan \
   --parameters work/baseline.json \
-  --api-resources work/rehearsal/schemas.json --directory work/tartan
+  --api-resources work/rehearsal/academy-api-resources.json --directory work/tartan
 ```
 
 The rehearsal supplies the matching ExternalSecret and HTTPRoute definitions.
@@ -335,14 +335,14 @@ export PATH="$PWD/work/api-bin:$PATH"
 cuenv task gitopsTest
 ```
 
-The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/b49e76fb8cb0672cd99a3382fa6a129a701ac013/projects)
-and [Waddle source](https://github.com/waddle-social/waddle/tree/09208bb21aaba76767b4c5cb7b3f27a190c4060e/infrastructure/waddle.cloud/gitops)
+The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/ada75f2594217b60b01e3bcd53d4215c1d9cec55/projects)
+and [Waddle source](https://github.com/waddle-social/waddle/tree/5c58b27c65dec022f21570bc214633f773ac2659/infrastructure/waddle.cloud/gitops)
 at fixed commits. These are the four inventories under test.
 
 | Inventory | Objects | What the rehearsal checks |
 | --- | ---: | --- |
 | Academy Cilium and Flux bootstrap | 47 | Eight optional nulls omitted and one CPU quantity converted to a string. Host access is flagged for review. |
-| Academy platform, configuration and Tartan | 51 | Three Kustomize roots, cluster administrator access flagged, three Tartan images and the revision updated together. |
+| Academy platform, configuration and Tartan | 52 | Three Kustomize roots, cluster administrator access flagged, three Tartan image references and the revision updated together. |
 | Waddle | 94 | Sixteen Kustomize roots, operator RBAC, image and source policy findings, server and extension digests matched to their release ConfigMap. |
 | Guardrails example | 5 | Restricted Pod accepted and a privileged variant denied by admission. |
 
@@ -352,7 +352,7 @@ against every input field after the reviewed conversions. Policy findings
 in the upstream inventories are expected and stay visible. Resolve them or
 review exceptions separately before promoting a release.
 
-The 51-object Academy and 94-object Waddle inventories also run the
+The 52-object Academy and 94-object Waddle inventories also run the
 [application profile](policies.md#check-availability-across-a-release).
 The lab compares policy decisions on the upstream YAML and compiled TSX.
 It checks backend selection, ports, scaling and disruption rules even
@@ -393,8 +393,15 @@ the path. The OCI publication adds the exact path in an outer Kustomize
 patch and compares both roots with their upstream builds. Neither the
 Apsides plan nor its release values contain the Secret payload.
 
-The lab uses 18 pinned upstream operator CRDs and Waddle's two CRDs. To prepare
-the cache, the lab runs the [OpenEBS 4.4.0](https://github.com/openebs/openebs/blob/v4.4.0/charts/Chart.yaml)
+Use the target's own CRDs. The rehearsal writes `academy-api-resources.json`
+with ten upstream definitions and `waddle-api-resources.json` with 18.
+Waddle declares two additional CRDs in its release. The two clusters
+both serve `gateway.networking.k8s.io/v1`, but [Academy installs Gateway API 1.6.3](https://github.com/rawkode-academy/rawkode-academy/blob/ada75f2594217b60b01e3bcd53d4215c1d9cec55/projects/rawkode.cloud/infrastructure.cue)
+and [Waddle ships 1.4.1](https://github.com/waddle-social/waddle/blob/5c58b27c65dec022f21570bc214633f773ac2659/infrastructure/waddle.cloud/internal/cilium/manifests/gateway-api-experimental-crds.yaml).
+Academy's HTTP 308 redirect must reconcile on the first API. A strict dry
+run against the second API must reject the status code and leave no object.
+
+To prepare the cache, the lab runs the [OpenEBS 4.4.0](https://github.com/openebs/openebs/blob/v4.4.0/charts/Chart.yaml)
 DiskPool operator's schema export in a networkless container. The operator
 image and the complete normalized v1beta3 CRD have independent digest pins.
 Once the cache is ready, `python3 -B compatibility/gitops_check.py --api --oci`
@@ -408,17 +415,19 @@ It preserves the publication boundaries of the three workflows.
 
 | Workflow | Flux CLI | What the rehearsal publishes |
 | --- | --- | --- |
-| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/b49e76fb8cb0672cd99a3382fa6a129a701ac013/.github/workflows/rawkode-cloud.yml) | 2.10.2 | 23 objects at `./` and seven at `./config` in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
-| [Tartan](https://github.com/rawkode-academy/rawkode-academy/blob/b49e76fb8cb0672cd99a3382fa6a129a701ac013/.github/workflows/tartan-container.yml) | 2.10.2 | Two 21-object releases in `rawkode-academy/tartan/gitops`, tagged with the respective source commits and aliased to `latest`. |
+| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/ada75f2594217b60b01e3bcd53d4215c1d9cec55/.github/workflows/rawkode-cloud.yml) | 2.10.2 | 23 objects at `./` and seven at `./config` in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
+| [Tartan](https://github.com/rawkode-academy/rawkode-academy/blob/ada75f2594217b60b01e3bcd53d4215c1d9cec55/.github/workflows/tartan-container.yml) | 2.10.2 | Two 22-object releases in `rawkode-academy/tartan/gitops`, tagged with the respective source commits and aliased to `latest`. |
 | Waddle Next | 2.8.5 | Two successive releases of a single ConfigMap at `waddle-social/waddle/gitops-waddle-next-server-image:latest`. |
 
 Tartan's three app image references use the same Git commit tag. The
 workflow sets `TARTAN_REVISION` to the same commit. The result must
 match a separate build of the existing Kustomize source after the workflow's
-substitutions, including the ConfigMap generated from `rehearsal.cue`
-under the key `forge.cue`. Both releases still fail the image digest rule.
-A separate synthetic baseline pins all seven images, tests that an app
-job cannot introduce companion changes, then promotes only the app.
+substitutions, including the ConfigMap generated from `forge.cue`.
+Both releases still fail the image digest rule.
+A separate synthetic baseline pins all eight image fields. Four belong
+to the engine, including its restore and import init containers, and one
+belongs to the telemetry collector. The lab tests that an app job cannot
+introduce companion changes, then promotes only the app.
 The pinned variants stay local and use test digests.
 
 The test checks every manifest's source and revision, retrieves each release
@@ -462,15 +471,21 @@ and cannot list Secrets in the workload namespace.
 
 ### Review a Tartan configuration change
 
-Between the
-[base revision](https://github.com/rawkode-academy/rawkode-academy/tree/05c31c44aaa25f3aa0496b42bbe2f1fd4ed5fe3a/projects/tartan/gitops)
-and the pinned Academy revision, [`rehearsal.cue`](https://github.com/rawkode-academy/rawkode-academy/blob/b49e76fb8cb0672cd99a3382fa6a129a701ac013/projects/tartan/gitops/rehearsal.cue#L48)
-adds `cuenv-build@v0.7.0`. Both Kustomize roots still have 21 objects.
-The content hash in the generated ConfigMap name changes, along with the
-Deployment's volume reference. After the release job supplies its image
-and revision, `aps diff --desired` must show exactly the three app
-image changes, the telemetry revision,
-the volume reference and the old and new ConfigMap. The native controller's
+Both the [base release](https://github.com/rawkode-academy/rawkode-academy/tree/43c962a101fdb3cb07b051d37004312465d73e5b/projects/tartan/gitops)
+and the pinned Academy release use the `tartan` namespace on rawkode.cloud.
+Do not roll back to the earlier rehearsal namespace or bucket. The
+[second HTTPRoute](https://github.com/rawkode-academy/rawkode-academy/blob/ada75f2594217b60b01e3bcd53d4215c1d9cec55/projects/tartan/gitops/http-route.yaml)
+keeps the issuer discovery and signing key paths on `code.rawkode.academy`
+while redirecting other requests to `code.rawkode.dev`. The lab verifies the
+route definitions without changing DNS or sending user traffic.
+
+First, `aps diff --desired` must show only the three app image fields and
+the telemetry revision. The ConfigMap and permissions must stay unchanged.
+Next the lab changes `max_concurrent` from 2 to 3 in a disposable copy of
+[`forge.cue`](https://github.com/rawkode-academy/rawkode-academy/blob/ada75f2594217b60b01e3bcd53d4215c1d9cec55/projects/tartan/gitops/forge.cue#L95).
+This synthetic release has a separate OCI source and revision. The image
+and telemetry revision stay fixed. The only desired changes are the old
+and new ConfigMap and the Deployment's volume reference. The native controller's
 named permissions for `create`, `list` and `patch` must move to the new name.
 The lab attempts to publish this change with the application's
 [image and revision parameters](../../compatibility/gitops/academy.parameters.json).
@@ -482,10 +497,12 @@ allows named patch and create because Kubernetes checks both permissions
 on a first apply. A collection POST, an unrelated patch, a Secret read
 and deletion of the engine must all return HTTP 403.
 The controller may prune only the two reviewed ConfigMaps. Each revision
-must preserve 20 stable UIDs and leave exactly 21 inventory entries.
+must preserve 21 stable UIDs and leave exactly 22 inventory entries.
 The engine StatefulSet and collector Deployment must stay on generation one.
-On promotion and rollback, Flux must remove the retired ConfigMap, create
-the required one and advance the Deployment generation exactly once.
+Flux must keep the ConfigMap UID on image promotion and rollback. On
+configuration rotation and restoration it must prune the retired ConfigMap
+and create the required one with a fresh UID. Each of the four transitions
+must advance the Deployment generation exactly once.
 
 The Tartan lab sets `wait: false` to check API convergence on a node-free
 server. It verifies every declared field, including every container image,

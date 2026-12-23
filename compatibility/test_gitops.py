@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples/fleet/lab"))
-from gitops import academy, reconcile, sources, tartan, waddle
+from gitops import academy, publication, reconcile, sources, tartan, waddle
 from gitops.reconcile import CONFIG, GROUP, NAMESPACE, OWNER, RELEASE, REPOSITORIES, SYNCS, converged
 
 REPOSITORY = REPOSITORIES + RELEASE
@@ -97,6 +97,48 @@ class AcademyInputs(unittest.TestCase):
 
 
 class TartanEvidence(unittest.TestCase):
+    def test_image_job_cannot_change_companions_or_configuration_authority(self):
+        change = {"kind": "Deployment", "name": "tartan", "change": "changed", "truncated": False,
+                  "namespace": academy.NAMESPACE, "paths": sorted(academy.IMAGE_PATHS | {academy.REVISION_PATH})}
+        permissions = {"added": [], "removed": [], "changed": []}
+        comparison = {"desired": {"baseIrDigest": "base", "headIrDigest": "head", "changes": [change]},
+                      "diff": {"permissions": permissions}}
+
+        def promote():
+            publication.review_tartan(comparison, ("old", "base"), ("old", "head"), rotate=False)
+
+        promote()
+        for edit in ({"truncated": True}, {"name": "tartan-collector"}, {"namespace": "another"},
+                     {"paths": [*change["paths"], "/spec/template/spec/volumes/1/configMap/name"]}):
+            with patch.dict(change, edit), self.assertRaises(ValueError):
+                promote()
+        with patch.dict(permissions, added=[{"resource": "secrets"}]), self.assertRaises(ValueError):
+            promote()
+        with self.assertRaises(ValueError):
+            publication.review_tartan(comparison, ("old", "base"), ("new", "head"), rotate=True)
+
+    def test_rotation_may_only_move_the_named_configmap_permissions(self):
+        def change(action, kind, name, paths):
+            return {"change": action, "kind": kind, "name": name, "namespace": academy.NAMESPACE,
+                    "truncated": False, "paths": paths}
+
+        changes = [change("added", "ConfigMap", "new", []), change("removed", "ConfigMap", "old", []),
+                   change("changed", "Deployment", "tartan", ["/spec/template/spec/volumes/1/configMap/name"])]
+        verbs = [{"verb": verb, "namesAdded": ["new"], "namesRemoved": ["old"]} for verb in ("create", "list", "patch")]
+        grant = {"apiGroup": "", "resource": "configmaps", "namespace": academy.NAMESPACE, "verbsChanged": verbs}
+        comparison = {"desired": {"baseIrDigest": "a", "headIrDigest": "b", "changes": changes},
+                      "diff": {"permissions": {"added": [], "removed": [], "changed": [grant]}}}
+
+        def rotate():
+            publication.review_tartan(comparison, ("old", "a"), ("new", "b"), rotate=True)
+
+        rotate()
+        with patch.dict(verbs[0], namesAdded=["new", "other"]), self.assertRaises(ValueError):
+            rotate()
+        changes[-1]["paths"].append(academy.REVISION_PATH)
+        with self.assertRaises(ValueError):
+            rotate()
+
     def test_defaulted_fields_must_preserve_declared_types_and_order(self):
         desired = {"spec": {"replicas": 1, "containers": [{"name": "a"}, {"name": "b"}]}}
         live = deepcopy(desired)

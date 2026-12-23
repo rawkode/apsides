@@ -97,15 +97,19 @@ def converged(server, expected, revision):
     return config["metadata"]["uid"]
 
 
-def revisions(server, directory, address, repo, source, sync, published, observe):
+def revisions(server, directory, address, repo, source, sync, published, observe, *, rotation=None):
     """Accelerate just the source poll. Kustomize must notice the artifact."""
     if not address.startswith("127.0.0.1:"):
         raise ValueError("loopback registry required")
     source["spec"].update(url=f"oci://{address}/{repo}", insecure=True)
     first, second = published
+    steps = [("initial", first), ("promote", second)]
+    if rotation is not None:
+        steps.extend([("rotate", rotation), ("restore", second)])
+    steps.append(("rollback", first))
     with controller_directory(NAMES) as binaries, controllers(
             server, directory, namespace=NAMESPACE, names=NAMES, directory=binaries) as alive:
-        for step, release in (("initial", first), ("promote", second), ("rollback", first)):
+        for step, release in steps:
             tag(address, repo, release.digest)
             source["metadata"].setdefault("annotations", {})[REQUEST] = step
             api.apply(server, REPOSITORIES + source["metadata"]["name"], source)

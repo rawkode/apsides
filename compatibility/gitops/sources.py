@@ -14,12 +14,14 @@ import yaml
 
 # Only these directories are ever materialised for review. No chart,
 # component, build script, workflow or controller from a checkout is executed.
-TARTAN_BASE = "05c31c44aaa25f3aa0496b42bbe2f1fd4ed5fe3a"
+# Both releases use the same namespace and storage. The earlier Fly.io
+# rehearsal has a different inventory and is not a rollback target.
+TARTAN_BASE = "43c962a101fdb3cb07b051d37004312465d73e5b"
 TARTAN_ROOT = "projects/tartan/gitops"
 PROJECTS = {
-    "academy": ("rawkode-academy/rawkode-academy", "b49e76fb8cb0672cd99a3382fa6a129a701ac013",
+    "academy": ("rawkode-academy/rawkode-academy", "ada75f2594217b60b01e3bcd53d4215c1d9cec55",
                 ("projects/rawkode.cloud/gitops", TARTAN_ROOT, "projects/rawkode.cloud/manifests")),
-    "waddle": ("waddle-social/waddle", "09208bb21aaba76767b4c5cb7b3f27a190c4060e",
+    "waddle": ("waddle-social/waddle", "5c58b27c65dec022f21570bc214633f773ac2659",
                ("infrastructure/waddle.cloud/gitops",)),
 }
 
@@ -33,15 +35,21 @@ SCHEMAS = {
     "external-secrets.yaml": (
         "https://raw.githubusercontent.com/external-secrets/external-secrets/helm-chart-2.15.0/deploy/crds/bundle.yaml",
         "cbde8a1443d958c8a8c3fa76db1a72182440311ba0a3c40d2e07dcb5e78ce1f7"),
-    "gateway-api.yaml": (
-        "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.4.1/experimental-install.yaml",
-        "553327e0ff32a1a2be446bf93823c8413cf9253ac6a6d5407eebd1e8d269f69e"),
     "teleport.tgz": (
         "https://charts.releases.teleport.dev/teleport-cluster-18.7.3.tgz",
         "690b91a6d6a0cea09c2c698681997b6d8d6869c4c33427243f3301e6f06faeb3"),
     "dns-chart.tgz": (
         "https://github.com/kubernetes-sigs/external-dns/releases/download/external-dns-helm-chart-1.24.0/external-dns-1.24.0.tgz",
         "ebd3e13e32fca4aabf9d07090cca8c4bf4f73bcc89e5254e5650388bdac2e34a"),
+}
+
+# rawkode.cloud's _extraManifests and Waddle's vendored Cilium CRDs
+# serve the same GVKs with different schemas, including HTTPRoute v1.
+GATEWAY_SCHEMAS = {
+    "academy": ("https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/experimental-install.yaml",
+                "72f549ff57416e2e1085c5be1718f5f86108aa75ac39b4bc27c1c7aef1497127"),
+    "waddle": ("https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.4.1/experimental-install.yaml",
+               "553327e0ff32a1a2be446bf93823c8413cf9253ac6a6d5407eebd1e8d269f69e"),
 }
 
 # OpenEBS chart 4.4.0 pins mayastor-operator-diskpool:v2.10.0. The operator
@@ -98,12 +106,14 @@ def documents(blob):
     return [v for v in yaml.load_all(blob, Loader=yaml.CSafeLoader) if v is not None]
 
 
-def definitions(cache, resources):
+def definitions(cache, resources, cluster):
     from pins import LIVE
 
     names = {(d["apiVersion"], d["kind"]) for d in resources}
-    definitions = [json.loads(verify_file(cache / "diskpool.json", DISKPOOL_SCHEMA).read_bytes())]
-    inputs = {**SCHEMAS, "flux.yaml": LIVE["flux.yaml"]}
+    definitions = []
+    if cluster == "waddle":
+        definitions.append(json.loads(verify_file(cache / "diskpool.json", DISKPOOL_SCHEMA).read_bytes()))
+    inputs = {**SCHEMAS, "flux.yaml": LIVE["flux.yaml"], f"{cluster}-gateway-api.yaml": GATEWAY_SCHEMAS[cluster]}
     for filename, (_, digest) in inputs.items():
         path = verify_file(cache / filename, digest)
         if filename.endswith(".tgz"):

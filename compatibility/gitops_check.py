@@ -15,6 +15,7 @@ from gitops import academy, api, consumer, native, oci, sources
 from gitops.publication import academy_jobs, canonical, kustomize, waddle_job
 
 ROOT = Path(__file__).resolve().parents[1]
+CLUSTERS = {"academy": ("bootstrap", "academy", "guardrails"), "waddle": ("waddle",)}
 sys.path.insert(0, str(ROOT / "examples/fleet/lab"))
 from control_plane import control_plane
 
@@ -237,7 +238,7 @@ def check(aps, root, name, bundle, discovery):
     if as_list["kind"] != "List" or as_list["apiVersion"] != "v1" or rendered != as_list["items"]:
         raise ValueError(f"{name} produced different List and YAML streams "
                          f"({len(as_list['items'])} items and {len(rendered)} documents)")
-    if len(requested) != {"academy": 51, "bootstrap": 47, "waddle": 94}[name]:
+    if len(requested) != {"academy": 52, "bootstrap": 47, "waddle": 94}[name]:
         raise ValueError(f"unexpected number of objects for {name}")
     expected = canonical(requested)
     if canonical(rendered) != expected or canonical(r["desired"] for r in ir["resources"]) != expected:
@@ -262,7 +263,7 @@ def check(aps, root, name, bundle, discovery):
         engine = {obj["kind"]: obj["spec"] for obj in rendered
                   if obj["kind"] in ("StatefulSet", "PodDisruptionBudget")
                   and obj["metadata"]["name"] == "tartan-engine"
-                  and obj["metadata"]["namespace"] == "tartan-rehearsal"}
+                  and obj["metadata"]["namespace"] == academy.NAMESPACE}
         if (engine["StatefulSet"]["replicas"] != 3 or engine["PodDisruptionBudget"]["maxUnavailable"] != 1
                 or engine["StatefulSet"]["selector"] != engine["PodDisruptionBudget"]["selector"]):
             raise ValueError("Tartan disruption allowance changed")
@@ -294,20 +295,40 @@ def check(aps, root, name, bundle, discovery):
     return api.Release(name, rendered, native.Plan(ir, verified["irDigest"]), roles, updated, revision)
 
 
+def reject_incompatible_redirect(server, projects):
+    """The Waddle fixture serves HTTPRoute v1 but does not support Academy's 308 redirect."""
+    [route] = [obj for project in projects if project.name == "academy" for obj in project.objects
+               if obj["kind"] == "HTTPRoute" and obj["metadata"]["name"] == "tartan-old-address"]
+    path = "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/lab-redirect"
+    candidate = {**route, "metadata": {"namespace": "default", "name": "lab-redirect"}}
+    failure = server.request(path + "?fieldManager=schema-check&fieldValidation=Strict&dryRun=All",
+                             "PATCH", candidate, content_type="application/apply-patch+yaml", expect=(422,))
+    field = "spec.rules[1].filters[0].requestRedirect.statusCode"
+    if (route["spec"]["rules"][1]["filters"][0]["requestRedirect"]["statusCode"] != 308
+            or not any(cause.get("field") == field and cause.get("reason") == "FieldValueNotSupported"
+                       for cause in failure["details"]["causes"])):
+        raise ValueError("expected Gateway API 1.4.1 to reject a 308 redirect")
+    server.request(path, expect=(404,))
+
+
 def rehearse(projects, definitions):
     binary = native.build()
     # Separate inventories own different GatewayClasses named "cilium".
     # Preserve the real cluster boundary and fail on duplicate ownership
     # *within* a cluster. Only the CNI bootstrap needs host privileges.
-    for cluster, names in (("academy", ["bootstrap", "academy", "guardrails"]), ("waddle", ["waddle"])):
+    for cluster, names in CLUSTERS.items():
         selected = [p for p in projects if p.name in names]
         if sorted(names) != sorted(p.name for p in selected):
             raise ValueError(f"incomplete inventory for {cluster}")
         # CEL compilation for operator CRDs can take several seconds. Wait
         # for the original response instead of resending a timed-out write.
-        users = names + (["path-provider"] if "academy" in names else [])
+        users = [*names, "path-provider"] if cluster == "academy" else names
         with control_plane(users=users, network_bootstrap="bootstrap" in names, request_timeout=30) as server:
-            print(json.dumps({"cluster": cluster, **api.verify(server, selected, definitions, binary)}), flush=True)
+            result = api.verify(server, selected, definitions[cluster], binary)
+            if cluster == "waddle":
+                reject_incompatible_redirect(server, projects)
+                result["incompatibleRedirect"] = "denied"
+            print(json.dumps({"cluster": cluster, **result}), flush=True)
 
 
 def main():
@@ -332,17 +353,23 @@ def main():
         else:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="apsides-gitops-")))
         bundles = list(sources.projects(args.cache, Path(kubectl).resolve(), root))
-        objects = [doc for _, bundle in bundles for text in bundle.values() for doc in sources.documents(text)]
-        definitions = sources.definitions(args.cache, objects)
-        discovery = root / "schemas.json"
-        discovery.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": definitions}))
-        projects = [check(args.aps, root, name, bundle, discovery) for name, bundle in bundles]
+        definitions = {}
+        discovery = {}
+        for cluster, names in CLUSTERS.items():
+            objects = [doc for name, bundle in bundles if name in names
+                       for text in bundle.values() for doc in sources.documents(text)]
+            definitions[cluster] = sources.definitions(args.cache, objects, cluster)
+            path = root / f"{cluster}-api-resources.json"
+            path.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": definitions[cluster]}))
+            discovery.update(dict.fromkeys(names, path))
+        projects = [check(args.aps, root, name, bundle, discovery[name]) for name, bundle in bundles]
         if args.oci:
             [waddle] = [project for project in projects if project.name == "waddle"]
-            releases = oci.verify(args.cache, root, controller_project=waddle if args.controllers else None)
+            releases = oci.verify(args.cache, root, definitions, controller_project=waddle if args.controllers else None)
             if args.api:
                 with control_plane(users=["publisher", "consumer"], request_timeout=30) as server:
-                    consumer.verify(server, args.cache, root, definitions, waddle, dict(bundles)["waddle"], releases)
+                    consumer.verify(server, args.cache, root, definitions["waddle"], waddle,
+                                    dict(bundles)["waddle"], releases)
         if args.api:
             projects.append(guardrails(args.aps, root))
             rehearse(projects, definitions)
