@@ -22,6 +22,9 @@ fn read(path: &Path) -> Result<String> {
 fn driver(mode: &str, directory: Option<&Path>, input: &impl serde::Serialize) -> Result<()> {
     let mut command = bun::script("manifests.ts")?;
     command.arg(mode);
+    if mode == "yaml" {
+        command.stdout(std::process::Stdio::inherit());
+    }
     if let Some(path) = directory {
         command.arg(path);
     }

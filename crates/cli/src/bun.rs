@@ -18,6 +18,10 @@ pub fn script(entry: &str) -> Result<Command> {
     }
     let mut command = Command::new("bun");
     command
+        // Bun can enable O_NONBLOCK even when it writes nothing. An
+        // inherited pipe shares those flags with our JSON reporter, so
+        // reserve it for scripts that own the entire command output.
+        .stdout(Stdio::null())
         .current_dir(root)
         .env_clear()
         .env("PATH", env::var_os("PATH").unwrap_or_default())
