@@ -9,15 +9,21 @@ import yaml
 
 from contracts import reviewed_values, sources
 from lab import Hold, canonical, digest, documents, guestbook_values, lab, podinfo_values, require, run, select
-from native import compile_native, normalize
-from pins import ARGO, FLUX, KUBE, OFFLINE, PODINFO, TENANTS, pinned
+from native import compile_native, compile_reviewed, normalize, review_chart
+from pins import ARGO, FLUX, KUBE, OFFLINE, PODINFO, SCHEMA_SOURCES, TENANTS, pinned
 
 UNTESTED = ("sync", "upgrade", "drift", "conflict", "restart", "rollback", "teardown")
 REJECTED = "rejected by design"
 PROFILES = {"stg-eu": ("staging", 2), "stg-us": ("staging", 3), "production": ("production", 6)}
+PODINFO_NULLS = [(4, "/spec/template/spec/containers/0/resources/limits")]
+PROMETHEUS_NULLS = [
+    (n, f"/spec/template/spec/containers/0/{probe}/httpGet/httpHeaders")
+    for n in (19, 20) for probe in ("livenessProbe", "readinessProbe")
+] + [(22, "/spec/strategy/rollingUpdate")]
 
 
-def test_render(rows, name, render, *, stable=True, namespace="compat-import", aps=None, output=None):
+def test_render(rows, name, render, *, stable=True, namespace="compat-import", aps=None, output=None,
+                schemas=None, omitted=(), podinfo=False, rejection=None):
     """Assert the expected boundary. Never accept a tool failure as an importer rejection."""
     row = {"fixture": name, "render": "failed", "import": "untested",
            **dict.fromkeys(UNTESTED, "untested")}
@@ -30,17 +36,24 @@ def test_render(rows, name, render, *, stable=True, namespace="compat-import", a
         row.update(render=REJECTED, reason="unequal canonical renders")
         return
     row["render"] = "passed"
-    if aps is not None:
-        row["irDigest"] = compile_native(aps, one, namespace, output)
-        row["import"] = "passed"
-    else:
+    if rejection:
         try:
             normalize(one, namespace)
         except Hold as error:
+            require(str(error).endswith(": " + rejection), f"unexpected rejection of {name}")
             row["import"] = REJECTED
             row["reason"] = str(error)
         else:
             raise Hold("negative fixture became representable, review the import contract")
+    else:
+        require(aps is not None and output is not None, "missing compiler or native output")
+        if schemas or omitted or podinfo:
+            expected, changes = review_chart(one, podinfo=podinfo, omitted=omitted)
+            row["irDigest"] = compile_reviewed(aps, one, expected, namespace, output, schemas=schemas, changes=changes)
+            row["normalizations"] = changes
+        else:
+            row["irDigest"] = compile_native(aps, one, namespace, output)
+        row["import"] = "passed"
     # Never publish raw rendered documents or hashes of Secret-bearing releases.
     if "Secret" not in row["kinds"]:
         row["manifestDigest"] = digest(one)
@@ -105,13 +118,13 @@ def argo_checks(l, rows, aps, output):
     rows.append({"fixture": "argo/apps upstream", "render": "failed",
                  "reason": "missing destination on an application entry", "import": "untested",
                  **dict.fromkeys(UNTESTED, "untested")})
-    app, = test_render(rows, "argo/apps isolated + explicit destination", lambda: [l.argo_application()])
+    app, = test_render(rows, "argo/apps isolated + explicit destination", lambda: [l.argo_application()],
+                       rejection="deletion lifecycle")
     require(app["spec"]["source"]["targetRevision"] == ARGO, "wrong app revision")
     test_render(rows, "argo/helm-guestbook upstream", lambda: l.render(l.argo / GUESTBOOK, GUESTBOOK),
-                namespace=GUESTBOOK)
-    require(rows[-1]["reason"].endswith("mutable reference"), "mutable guestbook image not rejected")
-    test_render(rows, "argo/helm-hooks upstream", lambda: documents((l.argo / "helm-hooks/manifests.yaml").read_bytes()))
-    require("hook" in rows[-1]["reason"], "hook not detected")
+                namespace=GUESTBOOK, rejection="mutable reference")
+    test_render(rows, "argo/helm-hooks upstream", lambda: documents((l.argo / "helm-hooks/manifests.yaml").read_bytes()),
+                rejection="hook needs its release owner")
     # Independent positive controls. Never carve a successful subset out of the failed release.
     for app_id in ("app-a", "app-b"):
         path = l.argo / "lightweight" / app_id / "configmap.yaml"
@@ -120,12 +133,27 @@ def argo_checks(l, rows, aps, output):
     guestbook_profiles(l, rows, aps, output)
 
 
-def flux_checks(l, rows):
+def partner_schemas(root):
+    """Use only served types from the exact, digest-verified controller distributions."""
+    kinds = {"GitRepository", "HelmRelease", "HelmRepository", "Kustomization", "HTTPRoute"}
+    crds = [obj for name in SCHEMA_SOURCES for obj in documents((root / name).read_bytes())
+            if obj.get("kind") == "CustomResourceDefinition" and obj["spec"]["names"]["kind"] in kinds]
+    require(len(crds) == len(kinds) and {c["spec"]["names"]["kind"] for c in crds} == kinds,
+            "incomplete partner schemas")
+    path = root / "partner-schemas.json"
+    path.write_text(canonical({"apiVersion": "v1", "kind": "List", "items": crds}))
+    return path
+
+
+def flux_checks(l, rows, aps, output):
+    api = partner_schemas(l.root)
     for environment in ("staging", "production"):
         releases = test_render(rows, "flux/apps/" + environment,
-                               lambda: l.kustomize(l.flux / "apps" / environment))
+                               lambda: l.kustomize(l.flux / "apps" / environment),
+                               namespace="podinfo", aps=aps, output=output / ("flux-" + environment), schemas=api)
         test_render(rows, "flux-multi-tenancy/tenants/" + environment,
-                    lambda: l.kustomize(l.tenants / "tenants" / environment))
+                    lambda: l.kustomize(l.tenants / "tenants" / environment),
+                    namespace="apps", aps=aps, output=output / ("tenants-" + environment), schemas=api)
         values = select(releases, "HelmRelease")["spec"]["values"]
         test_render(rows, "flux/podinfo " + environment + " upstream values",
                     lambda: l.render(l.root / "podinfo.tgz", "podinfo", values), stable=False)
@@ -135,7 +163,8 @@ def flux_checks(l, rows):
         overlay = podinfo_values(release, profile, replicas)
         docs = test_render(rows, "flux/podinfo " + profile + " runtime only",
                            lambda: l.render(l.root / "podinfo.tgz", "podinfo", overlay, skip_tests=True),
-                           namespace="podinfo")
+                           namespace="podinfo", aps=aps, output=output / ("podinfo-" + profile),
+                           schemas=api, omitted=PODINFO_NULLS, podinfo=True)
         route = select(docs, "HTTPRoute")
         deployment = select(docs, "Deployment", "podinfo")
         select(docs, "Deployment", "podinfo-redis")
@@ -143,9 +172,13 @@ def flux_checks(l, rows):
                 route["spec"]["hostnames"] == [f"podinfo.{profile}.example.test"], "overlay mismatch")
         rows[-1].update(profile=profile, valuesDigest=digest(overlay), chart=PODINFO,
                         excluded="Helm test hooks only. Full release remains rejected.")
-    for operator in ("cert-manager", "external-secrets", "prometheus", "grafana", "ingress-nginx"):
+    test_render(rows, "prometheus defaults", lambda: l.render(l.root / "prometheus.tgz", "prometheus"),
+                namespace="prometheus", aps=aps, output=output / "prometheus", omitted=PROMETHEUS_NULLS)
+    for operator, rejection in (("cert-manager", "hook needs its release owner"),
+                                ("external-secrets", "managed Secret"), ("grafana", None),
+                                ("ingress-nginx", "hook needs its release owner")):
         test_render(rows, operator + " defaults", lambda: l.render(l.root / (operator + ".tgz"), operator),
-                    stable=operator != "grafana")
+                    stable=operator != "grafana", rejection=rejection)
 
 
 def field_checks(l, rows, aps, output):
@@ -192,7 +225,7 @@ def qualify(cache, output, aps):
             report["kubectl"] = json.loads(run([l.kubectl, "version", "--client", "-ojson"], env=l.env))
             # Ephemeral native artifacts are re-created on every run. Persist only reviewed observations.
             argo_checks(l, rows, aps, l.root / "imports")
-            flux_checks(l, rows)
+            flux_checks(l, rows, aps, l.root / "imports")
             field_checks(l, rows, aps, l.root / "imports")
             report["checksPassed"] = True
     finally:

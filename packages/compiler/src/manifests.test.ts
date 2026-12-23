@@ -36,6 +36,14 @@ try {
   await reject([config, config], /duplicate REST identity/);
   await reject([{...config, metadata: {generateName: "test-"}}], /fixed metadata.name/);
   await reject([{...config, metadata: {...metadata, uid: "live"}}], /desired metadata/);
+  for (const field of ["finalizers", "ownerReferences"]) {
+    await reject([{...config, metadata: {...metadata, [field]: ["controller.example/preserve"]}}],
+      new RegExp("metadata\\." + field + ".*deletion lifecycle"));
+  }
+  for (const hook of ["helm.sh/hook", "argocd.argoproj.io/hook"]) {
+    await reject([config, {...config, metadata: {name: "migration", annotations: {[hook]: "pre-install"}}}],
+      /object 2 .*Keep the hook with its release owner/);
+  }
   await reject([{...config, kind: "Secret"}], /refusing to import Secret/);
   await reject([{...config, status: {}}], /reserved/);
   await reject([{...custom, force: true}], /reserved/);

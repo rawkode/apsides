@@ -34,7 +34,10 @@ a Kubernetes `v1/List`. It fills a missing namespace on namespaced objects from
 from the API catalog, served CRDs or discovery. The importer checks the complete
 desired object set against compiled IR before publishing the project. It
 rejects duplicate REST identities, transient names, live status, unsupported
-metadata, Secret payloads, YAML aliases and unsafe numeric values. Write
+metadata, Secret payloads, YAML aliases and unsafe numeric values.
+Keep resources with `metadata.finalizers` or `metadata.ownerReferences` under
+their current owner. Import refuses Helm and Argo CD hook annotations because
+their owners control hook order, execution and cleanup. Write
 ambiguous strings like `"on"` in quotes. Review inputs for private values in
 other fields, including ConfigMaps, annotations, chart values and custom resources.
 

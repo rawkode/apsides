@@ -44,13 +44,18 @@ OFFLINE = {
     "ingress-nginx.tgz": ("https://github.com/kubernetes/ingress-nginx/releases/download/helm-chart-4.13.3/ingress-nginx-4.13.3.tgz",
                           "616437d8121bd8b558bd3651c00ded094649235f714f0a6980fbb76bf5ba59b0"),
 }
-LIVE = {
-    "argocd.yaml": ("https://raw.githubusercontent.com/argoproj/argo-cd/v3.3.8/manifests/install.yaml",
-                    "75390e0cc232195d6d1a9614631f2beb0baa23ef227db380351ea235904a1f0d"),
+SCHEMA_SOURCES = {
     "flux.yaml": ("https://github.com/fluxcd/flux2/releases/download/v2.8.5/install.yaml",
                   "0dbac9ec9765afb4c7127194458ed53cae8f5a2652568b9b3239293d4cbf54d5"),
     "envoy.yaml": ("https://github.com/envoyproxy/gateway/releases/download/v1.8.1/install.yaml",
                    "d1bf4e4854c4f701cd8dc676d0a110a43b6c64cefee15fdf5c305ecdf8bcce5b"),
+}
+# The offline import tests use the served Flux and Gateway API schemas.
+OFFLINE = OFFLINE | SCHEMA_SOURCES
+LIVE = {
+    **SCHEMA_SOURCES,
+    "argocd.yaml": ("https://raw.githubusercontent.com/argoproj/argo-cd/v3.3.8/manifests/install.yaml",
+                    "75390e0cc232195d6d1a9614631f2beb0baa23ef227db380351ea235904a1f0d"),
 }
 IMAGES = {
     "docker.io/openebs/mayastor-operator-diskpool:v2.10.0": "e39d11762a20b08db61e8e73ab4935b90fe4c5a662fd88070ee057d4bf4f8ebd",
