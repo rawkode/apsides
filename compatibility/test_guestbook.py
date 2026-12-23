@@ -20,6 +20,9 @@ from fleet_drills import check_guestbook
 class GuestbookTests(unittest.TestCase):
     def test_failed_round_trip_never_publishes_a_partial_release(self):
         def drop_one(argv, **_):
+            if argv[1] == "import":
+                return b'{"normalizations":[]}'
+            self.assertEqual(argv[1], "compile")
             folder = Path(argv[-1])
             folder.mkdir()
             (folder / "ir.json").write_text(json.dumps({

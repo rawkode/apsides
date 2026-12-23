@@ -31,18 +31,33 @@ python3 compatibility/native.py --input "$ARGO/lightweight/app-a/configmap.yaml"
 
 Use this only for non-sensitive configuration. The input must already be the intended render. Supplying one render to this import command cannot establish determinism. The fixture runner independently compares two canonical renders, preserving document and array order, and verifies input pins before use.
 
-Only ConfigMap, Deployment and Service are eligible. The sole implicit field is the declared destination namespace. The adapter constructs a locked TSX program and calls the real `aps compile`. Every emitted desired object must equal its complete input. The adapter publishes a fresh artifact only after comparing all objects together and checking for unexpected effects. It does not grant permission to deploy. Unsupported hooks, Secret resources, cluster objects, transient names, cross-namespace entries, duplicate identities and unknown or unrepresentable fields block the release. A compiler failure never counts as a successful negative test.
+This standalone review policy accepts ConfigMaps, Deployments and Services
+in one destination namespace. It requires a digest on each Deployment
+container. It rejects hooks, managed Secrets, ambiguous names, extra fields
+and cross-namespace entries before compilation. For other resource kinds,
+see the [general import guide](../docs/guides/gitops.md).
+
+Both this command and the wider chart corpus run `aps import`, `aps compile`
+and `aps render`. They compare the complete desired objects and the static
+Kubernetes List with an independent expectation. A failed tool invocation
+fails the experiment. A passing import conveys no deployment authority.
 
 ## Observed offline boundaries
 
-Local run on Linux x86-64, Helm 3.17.3, kubectl 1.34.3 and Kustomize 5.7.1. The 28 cases comprise 23 successful renders or reads, four unstable render rejections and one expected upstream error. Eight imports passed, 14 were rejected by design and six were untested. The two control-chart versions change the Helm capabilities input only. No Kubernetes 1.33 cluster was tested.
+The 28 cases use Linux x86-64, Helm 3.17.3, kubectl 1.34.3 and
+Kustomize 5.7.1. The expected results are 23 stable renders or reads,
+four unstable renders and one upstream error. The lab requires 16 complete
+round trips and six policy rejections. Six cases have no import attempt.
+The Kubernetes versions supplied to Helm select chart capabilities.
+A Kubernetes 1.33 cluster is unnecessary for these tests.
 
-| Source | Observed result |
+| Source | Required result |
 |---|---|
-| Argo examples | The unmodified parent chart fails at `.destination.namespace`. Selecting only the original Guestbook entry and supplying a destination renders one Application with the commit pinned. The upstream Guestbook default uses a mutable image. Its three digest-pinned profiles preserve the full Deployment and Service, including revision history and both HTTP probes. The hooks fixture fails on its first hook. Each complete lightweight app imports independently. |
-| Flux Helm example | Both unmodified Kustomize overlays resolve. Podinfo 6.17.0 with their values has randomly named Helm test Pods. The explicitly separate runtime render uses `--skip-tests`, reviewed hosts, counts and image digests. It includes Redis and HTTPRoute. The full release remains unstable, and the runtime subset also fails native import. |
-| Additional coverage | Both Flux multi-tenancy tenant overlays render. cert-manager, Prometheus, External Secrets and legacy ingress-nginx defaults repeat. Unsupported objects block import. Grafana defaults differ between runs. These are offline results only. |
-| Local controls | Two local compiler round trips cover capability-dependent outputs. A third preserves the chart’s intentional omission of `replicas`. A random control fails repeatability. |
+| Argo examples | The unmodified parent chart fails at `.destination.namespace`. Selecting Guestbook with a destination yields a pinned Application with an Argo CD deletion finalizer. The lab leaves it with Argo CD. It also rejects hooks and the default mutable Guestbook image. Both lightweight apps and three pinned Guestbook profiles round-trip. |
+| Flux | Staging and production Kustomize builds round-trip for both the application and multi-tenancy repositories. The lab uses actual Flux 2.8.5 CRDs. Retain the source's version ranges when comparing manifests and separately check release policy. |
+| Podinfo | Helm test Pods have random names, so the complete chart fails repeatability. A separate `--skip-tests` render uses pinned images, reviewed hosts and counts. Each of three profiles round-trips all six objects, including Redis and HTTPRoute with the Envoy Gateway 1.8.1 CRD. Only the three implicit Redis namespaces and one optional null resource limit may change. |
+| Other charts | All 23 default Prometheus objects round-trip with five reviewed optional null omissions. Its mutable image tags still require review. cert-manager and ingress-nginx use Helm hooks. External Secrets contains a Secret. Grafana defaults differ between runs. |
+| Local controls | Two round trips cover capability-dependent output. A third preserves the intentional omission of `replicas`. A random control fails repeatability. |
 
 The fast suite covers A1 stale health and revisions, A2 source identity, A3 competing local Git commits, B2 strict substitutions, B3 missing keys and precedence, B4 digest mismatch, B5 field omission, B6 scoped normalization, C5 error suppression, and negative ownership and parsing cases. The B3 model is limited to public map values and literal top-level target paths. The approved override also runs through Helm. These are failure-contract tests. They do not reproduce every upstream bug, cover distributed merge queues or qualify a live HPA handoff.
 

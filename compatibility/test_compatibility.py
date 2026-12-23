@@ -15,13 +15,50 @@ from contracts import (argo_synced, compare_review, flux_config_digest, flux_syn
 from fetch import verify
 from lab import Hold, documents, run
 from live import approved, route_ready
-from native import compile_native, normalize, source
+from native import compile_native, compile_reviewed, normalize, review_chart
 from pins import ARGO, PODINFO
+from qualify import REJECTED, test_render
 
 CM = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "sample"}, "data": {"a": "b"}}
 
 
 class ImportTests(unittest.TestCase):
+    def test_negative_fixture_requires_its_specific_reason(self):
+        rows = []
+        secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "unsafe"}}
+        test_render(rows, "secret", lambda: [secret], rejection="managed Secret")
+        self.assertEqual(rows[-1]["import"], REJECTED)
+        self.assertNotIn("manifestDigest", rows[-1])
+        with self.assertRaisesRegex(Hold, "unexpected rejection"):
+            test_render(rows, "wrong reason", lambda: [secret], rejection="mutable reference")
+        with self.assertRaisesRegex(Hold, "missing compiler"):
+            test_render(rows, "missing tools", lambda: [secret])
+        with self.assertRaisesRegex(Hold, "became representable"):
+            test_render(rows, "valid", lambda: [CM], rejection="managed Secret")
+
+    def test_chart_review_is_exact_and_preserves_the_original(self):
+        docs = [dict(CM, spec={"items": [{"optional": None, "value": 0}]})]
+        path = "/spec/items/0/optional"
+        expected, changes = review_chart(docs, omitted=[(1, path)])
+        self.assertIn("optional", docs[0]["spec"]["items"][0])
+        self.assertEqual(expected[0]["spec"]["items"], [{"value": 0}])
+        self.assertEqual(changes, [{"action": "omit-optional-null", "object": 1, "path": path}])
+        with self.assertRaisesRegex(Hold, "optional null"):
+            review_chart(docs, omitted=[(1, "/spec/items/0/value")])
+        with self.assertRaisesRegex(Hold, "destination"):
+            review_chart(docs, podinfo=True)
+
+    def test_partner_lifecycle_blocks_the_whole_set_before_compilation(self):
+        for fields, reason in (({"finalizers": ["owner.test/hold"]}, "deletion lifecycle"),
+                               ({"annotations": {"argocd.argoproj.io/hook": "Sync"}}, "hook"),
+                               ({"annotations": {"helm.sh/hook": "test"}}, "hook")):
+            docs = [CM, dict(CM, metadata={"name": "other", **fields})]
+            with tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / "candidate"
+                with self.assertRaisesRegex(Hold, reason):
+                    compile_reviewed("unused", docs, docs, "compat", output)
+                self.assertFalse(output.exists())
+
     def test_whole_release_or_nothing(self):
         for invalid in (
             {**CM, "metadata": {"name": "other", "namespace": "foo"}},
@@ -69,7 +106,7 @@ class ImportTests(unittest.TestCase):
         obj = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "scaled"},
                "spec": {"template": {"spec": {"containers": [
                    {"image": "registry.test/x@sha256:" + "0" * 64, "name": "one"}]}}}}
-        self.assertNotIn("replicas", source([obj], "compat"))
+        self.assertNotIn("replicas", normalize([obj], "compat")[0]["spec"])
 
 
 class PolicyTests(unittest.TestCase):

@@ -1,5 +1,6 @@
 """All-or-nothing build-time import of a conservative set of reviewed, public manifests."""
 import hashlib
+from copy import deepcopy
 import json
 import os
 import re
@@ -12,15 +13,30 @@ SUPPORTED = {"ConfigMap": "v1", "Deployment": "apps/v1", "Service": "v1"}
 NAME = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?")
 
 
+def check_ownership(docs):
+    """Keep credentials and lifecycle actions with their release owner."""
+    for index, doc in enumerate(docs, start=1):
+        path = f"document {index}"
+        require(doc.get("kind") != "Secret", f"{path}/kind: managed Secret")
+        md = doc.get("metadata")
+        require(isinstance(md, dict), f"{path}/metadata")
+        require(not {"finalizers", "ownerReferences"}.intersection(md), f"{path}/metadata: deletion lifecycle")
+        annotations = md.get("annotations")
+        if annotations is not None:
+            require(isinstance(annotations, dict), f"{path}/metadata/annotations")
+            require(not {"helm.sh/hook", "argocd.argoproj.io/hook"}.intersection(annotations),
+                    f"{path}/metadata/annotations: hook needs its release owner")
+
+
 def normalize(docs, namespace):
     """The only normalization is the explicit Helm destination namespace."""
     require(docs and NAME.fullmatch(namespace), "empty release or invalid namespace")
+    check_ownership(docs)
     result = []
     seen = set()
     for index, doc in enumerate(docs, start=1):
         path = f"document {index}"
         md = doc.get("metadata")
-        require(isinstance(md, dict), f"{path}/metadata")
         kind = doc.get("kind")
         annotations = md.get("annotations", {})
         require(isinstance(annotations, dict), f"{path}/metadata/annotations")
@@ -28,7 +44,6 @@ def normalize(docs, namespace):
             require(not key.startswith(("helm.sh/", "argocd.argoproj.io/", "apsides.dev/",
                                         "kustomize.toolkit.fluxcd.io/")),
                     f"{path}/metadata/annotations: ownership or hook")
-        require(kind != "Secret", f"{path}/kind: managed Secret")
         require(kind in SUPPORTED and doc["apiVersion"] == SUPPORTED[kind], f"{path}/kind: unsupported GVK")
         field = "data" if kind == "ConfigMap" else "spec"
         require(set(doc) <= {"apiVersion", "kind", "metadata", field}, f"{path}: unsupported field")
@@ -46,49 +61,66 @@ def normalize(docs, namespace):
     return result
 
 
-def source(docs, namespace):
-    # Only the kind from SUPPORTED and fixed property names are TSX syntax.
-    # Input values are always JSON literals. Never splice template strings or YAML into code.
-    normalized = normalize(docs, namespace)
-    lines = ['import { Controller, Deployment, ConfigMap, Service } from "@apsides/kubernetes";',
-             'export default (<Controller id="compat-import" namespace="' + namespace + '"',
-             ' controlNamespace="apsides-system" clusterBinding="compatibility-lab"',
-             ' policyRef="platform/compatibility" enforcement="api-bound"',
-             ' budgets={{maxResources:64,maxInputs:16,maxReactions:16,maxObjectBytes:262144,',
-             ' maxQueueDepth:128,maxConcurrentRequests:1}}>']
-    for doc in normalized:
-        kind = doc["kind"]
-        uid = digest([kind, namespace, doc["metadata"]["name"]])[:24]
-        props = " ".join(key + "={" + canonical(doc[key]) + "}" for key in ("metadata", "data", "spec")
-                         if key in doc)
-        lines.append(f'<{kind} id="obj-{uid}" deletionPolicy="orphan" {props} />')
-    lines.append("</Controller>);")
-    return "\n".join(lines) + "\n"
-
-
 def compile_native(aps, docs, namespace, output):
-    """No partial artifact is published. A compiler failure is a failed experiment."""
-    program = source(docs, namespace).encode()
+    """Apply the standalone public-input policy before starting a compiler."""
+    return compile_reviewed(aps, docs, normalize(docs, namespace), namespace, output)
+
+
+def review_chart(docs, *, podinfo=False, omitted=()):
+    """Predict only the reviewed changes to these particular pinned charts."""
+    expected = deepcopy(docs)
+    if podinfo:
+        missing = [(o["kind"], o["metadata"]["name"]) for o in docs if "namespace" not in o["metadata"]]
+        require(missing == [(kind, "podinfo-redis") for kind in ("ConfigMap", "Service", "Deployment")],
+                "unexpected Podinfo destination")
+        for obj in expected:
+            obj["metadata"].setdefault("namespace", "podinfo")
+    changes = []
+    for number, path in omitted:
+        obj = expected[number - 1]
+        *parents, key = path.removeprefix("/").split("/")
+        for field in parents:
+            obj = obj[int(field)] if isinstance(obj, list) else obj[field]
+        require(key in obj and obj[key] is None, "only a reviewed optional null may be omitted")
+        del obj[key]
+        changes.append({"object": number, "path": path, "action": "omit-optional-null"})
+    return expected, changes
+
+
+def compile_reviewed(aps, docs, expected, namespace, output, *, schemas=None, changes=()):
+    """Run the public CLI and check every complete object against an independent expectation."""
+    require(docs and expected and len(docs) == len(expected), "incomplete import expectation")
+    check_ownership(docs)
     output.parent.mkdir(parents=True, exist_ok=True)
-    require(not output.exists(), "expected fresh native output")
+    require(not output.exists() and not output.is_symlink(), "expected fresh native output")
     with TemporaryDirectory(dir=output.parent) as private:
         root = Path(private)
-        entry = root / "program.tsx"
-        entry.write_bytes(program)
-        lock = {"schemaVersion": "apsides.dev/source-lock/v1", "entry": entry.name,
-                "inputs": [{"path": entry.name, "sha256": hashlib.sha256(program).hexdigest()}]}
-        (root / "apsides.lock.json").write_text(json.dumps(lock, sort_keys=True, indent=2) + "\n")
-        artifact = root / "compiled"
-        env = {key: os.environ[key] for key in
-               ("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME") if key in os.environ}
-        env.update(CARGO_NET_OFFLINE="true", KUBECONFIG=os.devnull)
-        run([aps, "compile", "--source", entry, "--output", artifact], env=env, timeout=300)
+        project, artifact = root / "project", root / "compiled"
+        env = {key: os.environ[key] for key in ("PATH", "CARGO_HOME", "RUSTUP_HOME") if key in os.environ}
+        env.update(HOME=str(root.resolve()), CARGO_NET_OFFLINE="true", KUBECONFIG=os.devnull)
+
+        def cli(*args, data=b""):
+            return run([aps, *args], data=data, env=env, timeout=300)
+
+        stream = canonical({"apiVersion": "v1", "kind": "List", "items": docs}).encode()
+        options = ["--api-resources", schemas] if schemas else []
+        if changes:
+            options.append("--normalize")
+        receipt = json.loads(cli("import", "--id", "compat-import", "--namespace", namespace,
+                                 "--cluster-binding", "compatibility-lab", "--policy-ref", "platform/compatibility",
+                                 "--directory", project, *options, data=stream))
+        require(sorted(map(canonical, receipt["normalizations"])) == sorted(map(canonical, changes)),
+                "unreviewed import normalization")
+        cli("compile", "--source", project / "program.tsx", "--output", artifact)
         ir = json.loads((artifact / "ir.json").read_text())
         require(not ir["testOnly"] and not any(ir[key] for key in ("inputs", "outputs", "handlers", "reactions")),
                 "unexpected native effects")
-        requested = sorted(map(canonical, normalize(docs, namespace)))
+        requested = sorted(map(canonical, expected))
         observed = sorted(canonical(resource["desired"]) for resource in ir["resources"])
         require(observed == requested, "native import lost or added semantics")
+        rendered = json.loads(cli("render", "--artifact", artifact, "--format", "json"))
+        require(rendered["kind"] == "List" and sorted(map(canonical, rendered["items"])) == requested,
+                "static render lost or added semantics")
         artifact.rename(output)
         return digest(ir)
 

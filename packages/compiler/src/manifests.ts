@@ -224,8 +224,19 @@ export async function importProject(directory: string, request: Request) {
     if (mapping.scope === "Namespaced" && metadata.namespace === undefined) metadata.namespace = request.domain.namespace;
     if ((mapping.scope === "Cluster" && metadata.namespace !== undefined) ||
         (mapping.scope === "Namespaced" && typeof metadata.namespace !== "string")) return fail(`invalid namespace for ${key}`);
+    if ("finalizers" in metadata || "ownerReferences" in metadata) {
+      const field = "finalizers" in metadata ? "finalizers" : "ownerReferences";
+      return fail(`object ${index + 1} (${key}) declares metadata.${field}. Keep its deletion lifecycle with the existing owner`);
+    }
     if (Object.keys(metadata).some(field => !["name", "namespace", "labels", "annotations"].includes(field))) {
-      return fail(`${key} requires desired metadata only (name, namespace, labels, annotations)`);
+      return fail(`object ${index + 1} (${key}) requires desired metadata only (name, namespace, labels, annotations)`);
+    }
+    if (object(metadata.annotations)) {
+      for (const hook of ["helm.sh/hook", "argocd.argoproj.io/hook"]) {
+        if (Object.hasOwn(metadata.annotations, hook)) {
+          return fail(`object ${index + 1} (${key}) declares ${hook}. Keep the hook with its release owner`);
+        }
+      }
     }
     if (key === "v1/Secret" && ("data" in resource || "stringData" in resource)) return fail("refusing to import Secret values");
     if (Object.keys(resource).some(field => ["id", "status", "key", "children", "force", "deletionPolicy", "rolloutOn", "ref"].includes(field))) {
