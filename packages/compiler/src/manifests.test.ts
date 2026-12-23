@@ -45,6 +45,33 @@ try {
   await reject([custom], /conflicting REST mappings/, {...api,
     resources: [...api.resources, {...api.resources[0], name: "persons"}]});
   await reject([{...custom, "details/>": 3}], /attribute name/);
+  // A chart may use YAML null on an optional field, and a JSON number
+  // where the API stores a Quantity string. Preserve arbitrary maps, CRDs,
+  // mandatory fields and misspellings for subsequent validation.
+  const job = {apiVersion: "batch/v1", kind: "Job", metadata: {...metadata, annotations: null},
+    spec: {template: {spec: {priorityClassName: null, containers: [{name: null, volumeMouts: null,
+      volumeMounts: null, resources: {limits: {cpu: 1, memory: "32Mi"}}}]}}}};
+  const chart = [job, {...custom, details: {priorityClassName: null, cpu: 1}},
+    {...config, data: {priorityClassName: null}}];
+  for (const normalize of [false, true]) {
+    const dir = join(root, normalize ? "normalized" : "unmodified");
+    await mkdir(dir);
+    await importProject(dir, {domain, manifests: yamlStream(chart), discovery: JSON.stringify(api), normalize});
+    const desired = JSON.parse(await readFile(join(dir, "desired.json"), "utf8"));
+    const changes = JSON.parse(await readFile(join(dir, "normalizations.json"), "utf8"));
+    assert.deepEqual(changes, normalize ? [
+      {object: 1, path: "/metadata/annotations", action: "omit-optional-null"},
+      {object: 1, path: "/spec/template/spec/priorityClassName", action: "omit-optional-null"},
+      {object: 1, path: "/spec/template/spec/containers/0/volumeMounts", action: "omit-optional-null"},
+      {object: 1, path: "/spec/template/spec/containers/0/resources/limits/cpu", action: "stringify-quantity"},
+    ] : []);
+    assert.deepEqual(desired[1].details, {priorityClassName: null, cpu: 1});
+    assert.deepEqual(desired[2].data, {priorityClassName: null});
+    const container = desired[0].spec.template.spec.containers[0];
+    assert.equal(container.name, null);
+    assert.equal(container.volumeMouts, null);
+    assert.equal(container.resources.limits.cpu, normalize ? "1" : 1);
+  }
   const list = {apiVersion: "v1", kind: "List", items: [config, custom]};
   await importProject(root, {domain, manifests: JSON.stringify(list), discovery: JSON.stringify(api)});
   const output = join(root, "compiled");

@@ -296,7 +296,9 @@ const assertTrustedJsxRuntime = (code: string, logical: string): void => {
 
 const check = async (bun: string, request: CheckRequest): Promise<void> => {
   const path = fileURLToPath(new URL("typecheck.ts", import.meta.url));
-  await runBun(bun, [path], JSON.stringify(request));
+  // Large generated chart literals can take longer to check on a shared CI
+  // runner. This child parses data only. Evaluation keeps its own deadlines.
+  await runBun(bun, [path], JSON.stringify(request), 120_000);
 };
 
 const texts = (snapshots: Map<string, Snapshot>): [string, string][] =>
@@ -704,7 +706,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       // Author code and tool diagnostics may contain private source or values.
       // Keep the opt-in output short and quote controls and workflow commands.
       if (diagnostics && error instanceof Error) {
-        const detail = error.message.slice(0, 4096).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, "?");
+        const detail = error.message.slice(0, 4096)
+          .replace(/^bun failed \(\d+\): (?:isolated evaluation failed: Error: )?/, "")
+          .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, "?");
         for (const line of detail.split("\n").slice(0, 40)) console.error("apsides | " + line);
       }
       console.error("apsides: source compilation failed");

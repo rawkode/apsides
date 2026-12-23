@@ -7,9 +7,8 @@ use compiler_core::{CompiledPlan, InputMode};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{self, BufWriter, Read as _, Write as _},
+    io::{self, Read as _},
     path::Path,
-    process::Stdio,
 };
 
 const LIMIT: u64 = 8 * 1024 * 1024;
@@ -26,16 +25,10 @@ fn driver(mode: &str, directory: Option<&Path>, input: &impl serde::Serialize) -
     if let Some(path) = directory {
         command.arg(path);
     }
-    let mut child = command.stdin(Stdio::piped()).spawn()?;
-    let write = (|| -> Result<()> {
-        let mut pipe = BufWriter::new(child.stdin.take().ok_or("missing manifest pipe")?);
-        serde_json::to_writer(&mut pipe, input)?;
-        Ok(pipe.flush()?)
-    })();
-    if !child.wait()?.success() {
+    if !bun::with_json(&mut command, input)?.success() {
         return Err("manifest processing failed".into());
     }
-    write
+    Ok(())
 }
 
 fn same_objects(expected: &[Value], plan: &CompiledPlan) -> bool {
@@ -105,24 +98,28 @@ pub fn import(arguments: &cli::Import) -> Result<()> {
     };
     let discovery = arguments.api_resources.as_deref().map(read).transpose()?;
     let input = json!({
-        "manifests": manifests, "discovery": discovery,
+        "manifests": manifests, "discovery": discovery, "normalize": arguments.normalize,
         "domain": {
             "id": arguments.id, "namespace": arguments.namespace, "controlNamespace": arguments.control_namespace,
             "clusterBinding": arguments.cluster_binding, "policyRef": arguments.policy_ref
         }
     });
-    let plan = init::create(&directory, |stage| {
+    let (plan, changes) = init::create(&directory, |stage| {
         driver("import", Some(stage), &input)?;
-        let validated = compile::plan(&stage.join("program.tsx"), false)?;
+        let validated = compile::plan(&stage.join("program.tsx"), arguments.diagnostics)?;
         let desired: Vec<Value> = serde_json::from_str(&read(&stage.join("desired.json"))?)?;
+        let changes: Vec<Value> = serde_json::from_str(&read(&stage.join("normalizations.json"))?)?;
+        if !arguments.normalize && !changes.is_empty() {
+            return Err("unexpected import normalizations".into());
+        }
         if !same_objects(&desired, &validated) {
             return Err("import changed the desired objects, refusing to publish".into());
         }
-        Ok(validated)
+        Ok((validated, changes))
     })?;
     report::emit(&json!({
         "status": "imported", "directory": directory, "entry": "program.tsx",
-        "resources": plan.ir.resources.len(), "irDigest": plan.ir_digest,
+        "resources": plan.ir.resources.len(), "irDigest": plan.ir_digest, "normalizations": changes,
         "sourceLock": "apsides.lock.json", "productionReady": false
     }))
 }

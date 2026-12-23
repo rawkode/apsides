@@ -103,7 +103,7 @@ fn stage_with_diagnostics(source: &Path, output: &Path, diagnostics: bool) -> Re
         return Err(if diagnostics {
             "Oxc/Bun source compilation failed"
         } else {
-            "Oxc/Bun source compilation failed. Run aps check --source <program.tsx> --diagnostics locally for details"
+            "Oxc/Bun source compilation failed. Use --diagnostics locally with aps check --source or aps import for details"
         }.into());
     }
     Ok(stage)
