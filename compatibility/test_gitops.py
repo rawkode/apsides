@@ -129,10 +129,19 @@ class TartanEvidence(unittest.TestCase):
         comparison = {"desired": {"baseIrDigest": "a", "headIrDigest": "b", "changes": changes},
                       "diff": {"permissions": {"added": [], "removed": [], "changed": [grant]}}}
 
-        def rotate():
-            publication.review_tartan(comparison, ("old", "a"), ("new", "b"), rotate=True)
+        def rotate(*, promote=False):
+            publication.review_tartan(comparison, ("old", "a"), ("new", "b"), rotate=True, promote=promote)
 
         rotate()
+        with self.assertRaises(ValueError):
+            rotate(promote=True)
+        combined = sorted(academy.IMAGE_PATHS | {academy.REVISION_PATH, *changes[-1]["paths"]})
+        with patch.dict(changes[-1], paths=combined):
+            rotate(promote=True)
+            with self.assertRaises(ValueError):
+                rotate()
+            with patch.dict(changes[-1], paths=combined + ["/spec/replicas"]), self.assertRaises(ValueError):
+                rotate(promote=True)
         with patch.dict(verbs[0], namesAdded=["new", "other"]), self.assertRaises(ValueError):
             rotate()
         changes[-1]["paths"].append(academy.REVISION_PATH)

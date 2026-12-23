@@ -107,13 +107,8 @@ def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_lat
 
     published = {}
     for root, sha, tag in releases:
-        if sha is None:
-            # Never attribute a locally modified configuration to an upstream commit.
-            source = "https://example.invalid/apsides/config-fixture"
-            revision = "fixture@sha256:" + hashlib.sha256((root / "resources.yaml").read_bytes()).hexdigest()
-        else:
-            source = "https://github.com/" + sources.PROJECTS[project][0]
-            revision = "main@sha1:" + sha
+        source = "https://github.com/" + sources.PROJECTS[project][0]
+        revision = "main@sha1:" + sha
         target = image + ":" + tag
         result = json.loads(run("push", "artifact", target, "--path", root.resolve(),
                                 "--revision", revision, "--source", source, "--output", "json"))
@@ -181,9 +176,8 @@ def verify(cache, root, definitions, *, controller_project=None):
                       "rawkode-academy/rawkode-academy/cloud-platform",
                       [(root / "cloud-platform-publication", sha, sha)], subtrees=(".", "config"))
             repo = "rawkode-academy/tartan/gitops"
-            builds = [(root / "tartan-base-release-root", sources.TARTAN_BASE, sources.TARTAN_BASE),
-                      (root / "tartan-release-root", sha, sha),
-                      (root / "tartan-config-release-root", None, "config-fixture")]
+            builds = [(root / f"{name}-release-root", commit, commit)
+                      for name, commit in sources.TARTAN_RELEASES]
             recovered = roundtrip(academy, directory, env, address, "academy", repo, builds, tag_latest=True)
             if controller_project is not None:
                 from . import tartan

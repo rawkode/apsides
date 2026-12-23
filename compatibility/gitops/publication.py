@@ -3,7 +3,6 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 
@@ -46,7 +45,7 @@ def kustomize(run, artifact, digest, expected, *, policy=None, promotion=None, r
     return stage
 
 
-def review_tartan(comparison, before, after, *, rotate):
+def review_tartan(comparison, before, after, *, rotate, promote=True):
     """Keep app promotion and changes to the configuration authority separate."""
     old, base = before
     new, head = after
@@ -57,20 +56,30 @@ def review_tartan(comparison, before, after, *, rotate):
             any(obj["namespace"] != academy.NAMESPACE or obj["truncated"] for obj in delta["changes"])):
         raise ValueError("incomplete Tartan comparison")
     permissions = []
+    paths = academy.IMAGE_PATHS | {academy.REVISION_PATH} if promote else set()
     if rotate:
-        reference = ["/spec/template/spec/volumes/1/configMap/name"]
-        if old == new or changes != [("added", "ConfigMap", new, []), ("changed", "Deployment", "tartan", reference),
+        paths.add("/spec/template/spec/volumes/1/configMap/name")
+        if old == new or changes != [("added", "ConfigMap", new, []), ("changed", "Deployment", "tartan", sorted(paths)),
                                      ("removed", "ConfigMap", old, [])]:
             raise ValueError("unexpected Tartan configuration diff")
         verbs = [{"verb": verb, "namesAdded": [new], "namesRemoved": [old]} for verb in ("create", "list", "patch")]
         permissions.append({"apiGroup": "", "resource": "configmaps", "namespace": academy.NAMESPACE,
                             "verbsChanged": verbs})
     else:
-        paths = sorted(academy.IMAGE_PATHS | {academy.REVISION_PATH})
-        if old != new or changes != [("changed", "Deployment", "tartan", paths)]:
+        if old != new or changes != [("changed", "Deployment", "tartan", sorted(paths))]:
             raise ValueError("unexpected Tartan image promotion")
     if comparison["diff"]["permissions"] != {"added": [], "removed": [], "changed": permissions}:
         raise ValueError("unexpected Tartan permissions diff")
+
+
+def compare_tartan(run, base, candidate, *, rotate=False, promote=True):
+    def identity(artifact):
+        resources = json.loads((artifact / "ir.json").read_bytes())["resources"]
+        [config] = [r["name"] for r in resources if r["kind"] == "ConfigMap" and r["name"].startswith("tartan-config-")]
+        return config, json.loads((artifact / "manifest.json").read_bytes())["irDigest"]
+
+    comparison = json.loads(run("diff", "--base", base, "--head", candidate, "--desired", "--format", "json"))
+    review_tartan(comparison, identity(base), identity(candidate), rotate=rotate, promote=promote)
 
 
 def cloud_publication(root, bundles, stages):
@@ -192,30 +201,33 @@ def pinned_tartan(run, root, stream, discovery):
         prior = artifact
 
 
+def review_configuration(run, root, source, parameters):
+    """Compile the new configuration with the previously reviewed app values."""
+    previous = root / "tartan-app-release"
+    review = root / "tartan-config-review"
+    values = source.with_name("release.values.json")
+    values.write_bytes((root / "tartan-app-job/release.values.json").read_bytes())
+    run("lock", "--source", source, "--refresh", "--values-only")
+    run("compile", "--source", source, "--output", review)
+    reject_promotion(run, previous, review, parameters, root / "tartan-unreviewed-config",
+                     "promotion changed the plan without changing locked values")
+    compare_tartan(run, previous, review, rotate=True, promote=False)
+    return review
+
+
 def academy_jobs(run, root, bundles, discovery):
     """Keep the two publication jobs and all three pruning boundaries."""
     head = sources.PROJECTS["academy"][1]
-    previous = root / "academy-base" / sources.TARTAN_ROOT
-    current = root / "academy" / sources.TARTAN_ROOT
-    # Both upstream releases use the same configuration. Exercise an
-    # independent config-only change in a disposable copy of the new root.
-    rotated = root / "tartan-config-fixture"
-    shutil.copytree(current, rotated)
-    forge = rotated / "forge.cue"
-    text, edits = re.subn(r"(?m)^([ \t]*max_concurrent:[ \t]+)2$", r"\g<1>3", forge.read_text())
-    if edits != 1:
-        raise ValueError("expected the reviewed Tartan concurrency setting")
-    forge.write_text(text)
-    roots = {"tartan-base": previous, "tartan": current, "tartan-config": rotated}
+    roots = {name: root / name / sources.TARTAN_ROOT for name, _ in sources.TARTAN_RELEASES[:-1]}
+    roots["tartan"] = root / "academy" / sources.TARTAN_ROOT
     app_parameters = Path(__file__).with_name("academy.parameters.json")
-    builds = {}
     stages = {}
-    for name, stream, count, sha in (("cloud-platform", academy.platform(bundles["rawkode.cloud"]), 23, head),
-                                     ("cloud-config", bundles["config"], 7, head),
-                                     ("tartan-base", None, academy.TARTAN_OBJECTS, sources.TARTAN_BASE),
-                                     ("tartan", bundles["tartan"], academy.TARTAN_OBJECTS, head),
-                                     ("tartan-config", None, academy.TARTAN_OBJECTS, head)):
+    jobs = [("cloud-platform", academy.platform(bundles["rawkode.cloud"]), 23, head),
+            ("cloud-config", bundles["config"], 7, head)]
+    jobs.extend((name, bundles.get(name), academy.TARTAN_OBJECTS, sha) for name, sha in sources.TARTAN_RELEASES)
+    for name, stream, count, sha in jobs:
         tartan = name in roots
+        approved = None
         if stream is None:
             stream = sources.render_root(shutil.which("kubectl"), roots[name], root)
         project = root / f"{name}-job"
@@ -240,6 +252,10 @@ def academy_jobs(run, root, bundles, discovery):
             deployment.write_text(template.replace(image + "latest", image + sha)
                                   .replace("value: latest", "value: " + sha))
             stream = sources.render_root(shutil.which("kubectl"), copy, root)
+            if name == "tartan-app":
+                approved = root / "tartan-base-release"
+            elif name == "tartan":
+                approved = review_configuration(run, root, source, app_parameters)
             values.write_text(json.dumps({"TARTAN_IMAGE": image + sha, "TARTAN_REVISION": sha}) + "\n")
             run("lock", "--source", source, "--refresh", "--values-only")
         expected = sources.documents(stream)
@@ -248,12 +264,16 @@ def academy_jobs(run, root, bundles, discovery):
         artifact = root / f"{name}-release"
         digest = json.loads(run("compile", "--source", source, "--output", artifact))["irDigest"]
         if tartan:
-            [config] = [o["metadata"]["name"] for o in expected if o["kind"] == "ConfigMap"
-                        and o["metadata"]["name"].startswith("tartan-config-")]
             [app] = [r for r in json.loads((artifact / "ir.json").read_bytes())["resources"]
                      if r["kind"] == "Deployment" and r["desired"]["metadata"]["name"] == "tartan"]
             academy.check_release(app["desired"], image + sha, sha)
-            builds[name] = (config, digest)
+            if name == "tartan":
+                reject_promotion(run, root / "tartan-app-release", artifact, app_parameters,
+                                 root / "tartan-unreviewed-combined",
+                                 "promotion must preserve the reviewed program, resources and permissions")
+                compare_tartan(run, root / "tartan-app-release", artifact, rotate=True)
+            if approved:
+                compare_tartan(run, approved, artifact)
             # A Git commit tag still allows a registry writer to replace
             # an image. Demonstrating parity must not relax this policy.
             try:
@@ -279,25 +299,12 @@ def academy_jobs(run, root, bundles, discovery):
                 raise ValueError("render published a Tartan release despite its unpinned images")
         elif digest != imported["irDigest"]:
             raise ValueError("the cloud platform import was not reproducible")
-        promotion = (root / "tartan-base-release", app_parameters) if name == "tartan" else None
+        promotion = (approved, app_parameters) if approved else None
         stage = kustomize(run, artifact, digest, expected, promotion=promotion)
         stages[name] = stage
-        print(json.dumps({"academyRelease": name, "commit": sha, "syntheticConfig": name == "tartan-config",
-                          "irDigest": digest, "fluxRoot": stage.name,
+        print(json.dumps({"academyRelease": name, "commit": sha, "irDigest": digest, "fluxRoot": stage.name,
                           "objects": count}), flush=True)
     cloud_publication(root, bundles, stages)
-    for base, candidate in (("tartan-base", "tartan"), ("tartan", "tartan-config")):
-        comparison = json.loads(run("diff", "--base", root / f"{base}-release", "--head", root / f"{candidate}-release",
-                                    "--desired", "--format", "json"))
-        review_tartan(comparison, builds[base], builds[candidate], rotate=candidate == "tartan-config")
-    # The source-only edit leaves release.values.json untouched. Bundling
-    # the same edit with an approved app update must still fail the gate.
-    reject_promotion(run, root / "tartan-release", root / "tartan-config-release", app_parameters,
-                     root / "tartan-unreviewed-config",
-                     "promotion changed the plan without changing locked values")
-    reject_promotion(run, root / "tartan-base-release", root / "tartan-config-release", app_parameters,
-                     root / "tartan-unreviewed-combined",
-                     "promotion must preserve the reviewed program, resources and permissions")
     pinned_tartan(run, root, bundles["tartan"], discovery)
 
 

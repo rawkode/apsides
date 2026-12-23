@@ -335,7 +335,7 @@ export PATH="$PWD/work/api-bin:$PATH"
 cuenv task gitopsTest
 ```
 
-The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/ada75f2594217b60b01e3bcd53d4215c1d9cec55/projects)
+The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/caea1c4dee7262c97cfab31d3121e34ef07fe78c/projects)
 and [Waddle source](https://github.com/waddle-social/waddle/tree/5c58b27c65dec022f21570bc214633f773ac2659/infrastructure/waddle.cloud/gitops)
 at fixed commits. These are the four inventories under test.
 
@@ -396,7 +396,7 @@ Apsides plan nor its release values contain the Secret payload.
 Use the target's own CRDs. The rehearsal writes `academy-api-resources.json`
 with ten upstream definitions and `waddle-api-resources.json` with 18.
 Waddle declares two additional CRDs in its release. The two clusters
-both serve `gateway.networking.k8s.io/v1`, but [Academy installs Gateway API 1.6.3](https://github.com/rawkode-academy/rawkode-academy/blob/ada75f2594217b60b01e3bcd53d4215c1d9cec55/projects/rawkode.cloud/infrastructure.cue)
+both serve `gateway.networking.k8s.io/v1`, but [Academy installs Gateway API 1.6.3](https://github.com/rawkode-academy/rawkode-academy/blob/caea1c4dee7262c97cfab31d3121e34ef07fe78c/projects/rawkode.cloud/infrastructure.cue)
 and [Waddle ships 1.4.1](https://github.com/waddle-social/waddle/blob/5c58b27c65dec022f21570bc214633f773ac2659/infrastructure/waddle.cloud/internal/cilium/manifests/gateway-api-experimental-crds.yaml).
 Academy's HTTP 308 redirect must reconcile on the first API. A strict dry
 run against the second API must reject the status code and leave no object.
@@ -415,15 +415,15 @@ It preserves the publication boundaries of the three workflows.
 
 | Workflow | Flux CLI | What the rehearsal publishes |
 | --- | --- | --- |
-| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/ada75f2594217b60b01e3bcd53d4215c1d9cec55/.github/workflows/rawkode-cloud.yml) | 2.10.2 | 23 objects at `./` and seven at `./config` in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
-| [Tartan](https://github.com/rawkode-academy/rawkode-academy/blob/ada75f2594217b60b01e3bcd53d4215c1d9cec55/.github/workflows/tartan-container.yml) | 2.10.2 | Two 22-object releases in `rawkode-academy/tartan/gitops`, tagged with the respective source commits and aliased to `latest`. |
+| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/caea1c4dee7262c97cfab31d3121e34ef07fe78c/.github/workflows/rawkode-cloud.yml) | 2.10.2 | 23 objects at `./` and seven at `./config` in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
+| [Tartan](https://github.com/rawkode-academy/rawkode-academy/blob/caea1c4dee7262c97cfab31d3121e34ef07fe78c/.github/workflows/tartan-container.yml) | 2.10.2 | Three 22-object releases in `rawkode-academy/tartan/gitops`, tagged with the respective source commits and aliased to `latest`. |
 | Waddle Next | 2.8.5 | Two successive releases of a single ConfigMap at `waddle-social/waddle/gitops-waddle-next-server-image:latest`. |
 
 Tartan's three app image references use the same Git commit tag. The
 workflow sets `TARTAN_REVISION` to the same commit. The result must
 match a separate build of the existing Kustomize source after the workflow's
 substitutions, including the ConfigMap generated from `forge.cue`.
-Both releases still fail the image digest rule.
+All three releases still fail the image digest rule.
 A separate synthetic baseline pins all eight image fields. Four belong
 to the engine, including its restore and import init containers, and one
 belongs to the telemetry collector. The lab checks that the app job cannot
@@ -472,29 +472,36 @@ and cannot list Secrets in the workload namespace.
 
 ### Review a Tartan configuration change
 
-Both the [base release](https://github.com/rawkode-academy/rawkode-academy/tree/43c962a101fdb3cb07b051d37004312465d73e5b/projects/tartan/gitops)
-and the pinned Academy release use the `tartan` namespace on rawkode.cloud.
+All three releases use the `tartan` namespace on rawkode.cloud.
 Do not roll back to the earlier rehearsal namespace or bucket. The
-[second HTTPRoute](https://github.com/rawkode-academy/rawkode-academy/blob/ada75f2594217b60b01e3bcd53d4215c1d9cec55/projects/tartan/gitops/http-route.yaml)
+[second HTTPRoute](https://github.com/rawkode-academy/rawkode-academy/blob/caea1c4dee7262c97cfab31d3121e34ef07fe78c/projects/tartan/gitops/http-route.yaml)
 keeps the issuer discovery and signing key paths on `code.rawkode.academy`
 while redirecting other requests to `code.rawkode.dev`. The lab verifies the
 route definitions without changing DNS or sending user traffic.
 
-First, `aps diff --desired` must show only the three app image fields and
-the telemetry revision. The ConfigMap and permissions must stay unchanged.
-Next the lab changes `max_concurrent` from 2 to 3 in a disposable copy of
-[`forge.cue`](https://github.com/rawkode-academy/rawkode-academy/blob/ada75f2594217b60b01e3bcd53d4215c1d9cec55/projects/tartan/gitops/forge.cue#L95).
-This synthetic release has a separate OCI source and revision. The image
-and telemetry revision stay fixed. The only desired changes are the old
-and new ConfigMap and the Deployment's volume reference. The native controller's
-named permissions for `create`, `list` and `patch` must move to the new name.
-The lab tries to publish the configuration alone and then alongside an
-image update, using only the application's
+Compare the [base release](https://github.com/rawkode-academy/rawkode-academy/tree/43c962a101fdb3cb07b051d37004312465d73e5b/projects/tartan/gitops)
+with the [app update](https://github.com/rawkode-academy/rawkode-academy/tree/ada75f2594217b60b01e3bcd53d4215c1d9cec55/projects/tartan/gitops).
+`aps diff --desired` must show only the three app image fields and the
+telemetry revision. The ConfigMap and permissions must stay unchanged.
+
+The third release changes the CI allowlist in
+[`forge.cue`](https://github.com/rawkode-academy/rawkode-academy/blob/caea1c4dee7262c97cfab31d3121e34ef07fe78c/projects/tartan/gitops/forge.cue#L97)
+from repository paths to a stable repository ID. Kustomize generates a
+new ConfigMap name. The app job can update only its
 [image and revision parameters](../../compatibility/gitops/academy.parameters.json).
-The first attempt changes the plan without changing locked values.
-The combined update also changes the approved resources and permissions.
-Both must fail and leave no output directory. Review the new configuration
-and permissions before approving a new baseline.
+
+1. Compile the new source with the previous app values. The app job must
+   reject this configuration change because the locked values did not change.
+2. Try the complete third release against the previous baseline. It must
+   also fail because the resources and permissions changed. Neither attempt
+   may create an output directory.
+3. Review the configuration separately. The only desired changes must be
+   the old and new ConfigMaps and the Deployment's volume reference. The
+   native controller's named permissions for `create`, `list` and `patch`
+   must move to the new name.
+4. Use that reviewed plan as the baseline. The app job can now promote
+   the image and revision. The lab publishes the three upstream versions
+   to the local registry. The intermediate review plan stays private.
 
 On a separate private API, the lab supplies a Flux owner for the Tartan root. Its Role
 allows named patch and create because Kubernetes checks both permissions
@@ -529,7 +536,7 @@ and verifies their data. The Waddle ConfigMap precedes the consuming
 WaddleServer in both directions.
 
 Flux reconciles the Waddle release and its consumer on one private server
-and the two Tartan revisions on another. Operators, Helm charts and
+and the three Tartan revisions on another. Operators, Helm charts and
 applications stay inactive. No live credentials, physical disks or DNS
 changes are needed. Preserve the original reconciliation boundaries
 and verify readiness, storage and traffic separately before a cutover.
