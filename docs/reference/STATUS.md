@@ -17,8 +17,9 @@ its jobs complete on the candidate under review.
   input pins, synthetic values and local API checks.
 - Controllers can opt into [TypeScript policy](../guides/policies.md) for
   built-ins, CRDs and cross-resource checks. `aps lint --artifact` independently
-  verifies the artifact and applies a built-in profile. These checks do not
-  observe admission mutations or authorize a deployment.
+  verifies the artifact and applies a built-in profile. Add `--rules` to
+  evaluate a separately locked platform policy against the verified data.
+  These checks do not observe admission mutations or authorize a deployment.
 - `aps init` creates a starter project with a local SDK and TypeScript configuration.
   `aps crds fetch` generates ignored, importable types from a pinned CRD source.
   `cuenv task authoringEditorCheck` verifies a fresh CloudNativePG import through

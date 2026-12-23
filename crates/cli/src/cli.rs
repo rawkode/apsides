@@ -211,7 +211,7 @@ pub enum RenderFormat {
 
 #[derive(Args, Debug)]
 pub struct Lock {
-    /// Authoring entry point.
+    /// TSX program or TypeScript policy entry point.
     #[arg(long, default_value = "program.tsx")]
     pub source: PathBuf,
     /// Additional modules to lock.
@@ -262,12 +262,18 @@ pub struct Lint {
     /// Locked TSX project. Defaults to program.tsx.
     #[arg(long, conflicts_with = "artifact")]
     pub source: Option<PathBuf>,
-    /// Verified compilation. No source or author code is evaluated.
+    /// Verified compilation. The application code is never evaluated.
     #[arg(long)]
     pub artifact: Option<PathBuf>,
     /// A built-in rule set owned by the checking environment.
     #[arg(long, default_value = "production", value_parser = ["security", "reliability", "gitops", "production"])]
     pub profile: String,
+    /// Add platform policies from a separately locked TypeScript file.
+    #[arg(long)]
+    pub rules: Option<PathBuf>,
+    /// Include local diagnostics. These can contain private source or object values.
+    #[arg(long)]
+    pub diagnostics: bool,
 }
 
 #[derive(Args, Debug)]

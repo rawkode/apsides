@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { compileApsides } from "./compiler.ts";
+import { compileApsides, evaluateRuleFile } from "./compiler.ts";
 
 const digest = (value: string): string => createHash("sha256").update(value).digest("hex");
 const root = await mkdtemp(join(tmpdir(), "apsides-tsx-tests-"));
@@ -62,6 +62,30 @@ try {
   assert.ok(ir.resources.every((resource: { source: { file: string } }) => resource.source.file === "api.tsx"));
   assert.equal(ir.inputs.find((input: { mode: string }) => input.mode === "observed")?.source.file, "program.tsx", "hooks inherit the custom component JSX invocation source");
   assert.ok(ir.reactions.every((reaction: { source: { file: string } }) => reaction.source.file === "api.tsx"));
+
+  // The platform has its own snapshot. Only data, never the component
+  // implementation, crosses from the application into its compartment.
+  const platform = await fixture({
+    "rules.ts": `import { Deployment, resourcePolicy } from "@apsides/kubernetes";
+import { minimum } from "./limits.ts";
+export default [resourcePolicy("platform/replicas", Deployment, ({ desired, resources, deny }) => {
+  if (!Object.isFrozen(desired.spec) || !Object.isFrozen(resources)) throw new Error("mutable input");
+  if ("Bun" in globalThis || "process" in globalThis) throw new Error("host access");
+  if ((desired.spec?.replicas ?? 1) < minimum) deny("spec.replicas", "too few replicas");
+})];`,
+    "limits.ts": "export const minimum = 2;",
+  }, "rules.ts");
+  const verdict = await evaluateRuleFile(platform.sourcePath, ir);
+  assert.deepEqual(verdict.policies, ["platform/replicas"]);
+  assert.deepEqual(verdict.findings.map(item => [item.source.file, item.path]), [["api.tsx", "spec.replicas"]]);
+  assert.equal(verdict.lockDigest, "sha256:" + digest(await readFile(join(dirname(platform.sourcePath), "apsides.lock.json"), "utf8")));
+  assert.match(verdict.bundleDigest, /^sha256:[a-f0-9]{64}$/);
+  await writeFile(join(dirname(platform.sourcePath), "limits.ts"), "export const minimum = 1;");
+  await assert.rejects(evaluateRuleFile(platform.sourcePath, ir), /source lock digest mismatch/);
+  const invalidRules = await fixture({ "rules.ts": "export default [{}];" }, "rules.ts");
+  await assert.rejects(evaluateRuleFile(invalidRules.sourcePath, ir), /platform policies: TS2322.*KubernetesPolicy/);
+  const emptyRules = await fixture({ "rules.ts": "export default [];" }, "rules.ts");
+  await assert.rejects(evaluateRuleFile(emptyRules.sourcePath, ir), /nonempty array/);
 
   const declarationMap = JSON.parse(await readFile(join(first.output, "source-map.json"), "utf8"));
   for (const declaration of declarationMap.declarations) {

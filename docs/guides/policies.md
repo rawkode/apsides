@@ -16,7 +16,8 @@ cuenv task install
 cuenv task build
 target/debug/aps compile --source examples/guardrails/program.tsx --output work/site
 target/debug/aps verify --artifact work/site
-target/debug/aps lint --artifact work/site --profile production
+target/debug/aps lint --artifact work/site --profile production \
+  --rules examples/guardrails/platform/rules.ts
 target/debug/aps render --artifact work/site > work/site.yaml
 ```
 
@@ -46,6 +47,40 @@ deployment permission or production qualification. The rules see declared
 objects before admission, defaulting and mutation. A HelmRelease can select a
 pinned chart while the chart still renders an unpinned image. Check the
 rendered release as well.
+
+## Enforce a platform team's rules
+
+Keep the policy entry point in a separate, protected checkout. Export a
+nonempty array of policies as the default export of a TypeScript file.
+For example, this is the rule in `examples/guardrails/platform/rules.ts`.
+
+```ts
+import { Deployment, resourcePolicy } from "@apsides/kubernetes";
+
+export default [
+  resourcePolicy("platform/no-automatic-token", Deployment, ({ desired, deny }) => {
+    if (desired.spec?.template.spec?.automountServiceAccountToken !== false) {
+      deny("spec.template.spec.automountServiceAccountToken", "disable automatic API credentials");
+    }
+  }),
+];
+```
+
+Create a source lock in the policy directory with
+`aps lock --source platform/rules.ts`. Include local helpers and generated
+CRD modules with `--modules`. Review and commit the policy and its lock.
+Run `aps lint --artifact work/site --profile production --rules platform/rules.ts`
+with those protected inputs. The selected built-in checks always run.
+Repeated IDs, invalid exports, asynchronous rules and stale locks fail the
+check. Use `--diagnostics` for local debugging only.
+
+The compiler checks the policy types and builds two independent, closed
+bundles. Each evaluation gets a fresh isolated runtime and the same hardened
+inventory. The report includes `platform.lockDigest` and
+`platform.bundleDigest` along with `irDigest`. Match the lock digest to the
+protected revision and reject a missing platform receipt. A reviewer can
+then identify both the release and the checks that ran. Keep messages free
+of object values. The policy can see the full declared inventory.
 
 ## Write a typed resource rule
 
