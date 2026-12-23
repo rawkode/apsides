@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileApsides } from "./compiler.ts";
-import { importProject, objects, yamlStream } from "./manifests.ts";
+import { importProject, objects, prepareProject, yamlStream } from "./manifests.ts";
+import { refreshSourceLock } from "./source-lock.ts";
 
 const values = { mapped: "on", when: "2027-01-01", quantity: "1e3", time: "1:30", "yes": "no", numeric: "001" };
 assert.deepEqual(objects(yamlStream([values])), [values]);
@@ -55,6 +56,37 @@ try {
   assert.deepEqual(person.desired, custom);
   assert.equal(person.apiResource.plural, "people");
   assert.equal(person.apiResource.scope, "Cluster");
+
+  const crd = {
+    apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition",
+    metadata: {name: "people.demo.dev"},
+    spec: {group: "demo.dev", scope: "Cluster", names: {kind: "Person", plural: "people"},
+      versions: [{name: "v2", served: true, storage: true, schema: {openAPIV3Schema: {
+        type: "object", properties: {details: {type: "object", properties: {contact: {type: "string"}}}},
+      }}}]},
+  };
+  const project = join(root, "typed");
+  const clean = join(root, "clean");
+  await mkdir(project);
+  await mkdir(clean);
+  const discovery = JSON.stringify(crd);
+  await importProject(project, {domain, discovery, manifests: JSON.stringify(custom)});
+  const module = ".aps/crds/demo.dev/v2/Person.ts";
+  const path = join(project, "apsides.lock.json");
+  const lock = await readFile(path, "utf8");
+  await assert.rejects(prepareProject(clean, {lock}), /original CRDs/);
+  await assert.rejects(prepareProject(clean, {lock, discovery: discovery.replace("string", "number")}), /digest differs/);
+  await prepareProject(clean, {lock, discovery});
+  assert.deepEqual(await readFile(join(project, module)), await readFile(join(clean, module)));
+  const entry = join(project, "program.tsx");
+  await writeFile(entry, (await readFile(entry, "utf8")) + "\n");
+  await refreshSourceLock(entry);
+  const updated = JSON.parse(await readFile(path, "utf8"));
+  assert.deepEqual(updated.inputs[0], JSON.parse(lock).inputs[0]);
+  assert.notEqual(updated.inputs[1].sha256, JSON.parse(lock).inputs[1].sha256);
+  await rename(path, path + ".original");
+  await symlink(path + ".original", path);
+  await assert.rejects(refreshSourceLock(entry), /invalid source lock/);
 } finally {
   await rm(root, {recursive: true, force: true});
 }

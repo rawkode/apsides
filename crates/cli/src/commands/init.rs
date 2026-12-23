@@ -109,6 +109,10 @@ fn write_stage(stage: &Path) -> Result<()> {
     for (name, contents) in PROJECT_FILES {
         fs::write(stage.join(name), contents)?;
     }
+    write_sdk(stage)
+}
+
+pub(super) fn write_sdk(stage: &Path) -> Result<()> {
     let sdk = stage.join(".aps/sdk");
     fs::create_dir_all(&sdk)?;
     for (name, contents) in SDK_FILES {

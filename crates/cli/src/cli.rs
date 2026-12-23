@@ -102,6 +102,8 @@ pub enum Command {
     },
     /// Create a TypeScript authoring project.
     Init(Init),
+    /// Restore the ignored editor SDK and imported CRD types after a checkout.
+    Prepare(Prepare),
     /// Turn rendered YAML or JSON into a locked TypeScript project.
     Import(Import),
     /// Emit validated static manifests for a GitOps owner or kubectl.
@@ -140,6 +142,16 @@ pub struct Init {
     /// Directory to initialize.
     #[arg(long, default_value = ".")]
     pub directory: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct Prepare {
+    /// Existing project with a source lock.
+    #[arg(long, default_value = ".")]
+    pub directory: PathBuf,
+    /// Original definitions for imported CRD types, including inline CRDs.
+    #[arg(long)]
+    pub api_resources: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -197,6 +209,9 @@ pub struct Lock {
     /// Additional modules to lock.
     #[arg(long, value_delimiter = ',', value_parser = NonEmptyStringValueParser::new())]
     pub modules: Vec<String>,
+    /// Keep the previous lock's module list and update its reviewed digests.
+    #[arg(long, conflicts_with = "modules")]
+    pub refresh: bool,
 }
 
 #[derive(Subcommand, Debug)]

@@ -66,8 +66,28 @@ CRD as a declaration is distinct from supplying one for typing. Only declared
 CRDs appear in the output. Install prerequisites and wait for CRD establishment
 before applying dependent objects.
 
-After editing TSX, review and refresh the source lock, including every local
-module. Use `aps check --source program.tsx --diagnostics` in a private
+## Reproduce the authoring project
+
+Commit the reviewed TSX, source lock, TypeScript configuration and ignore
+rules. Keep the SDK and generated CRD modules under `.aps/` out of Git.
+Store the original CRD definitions with the project's pinned inputs. Include
+any CRDs declared inline in the release. Preserve their property order.
+Run the following inside a fresh checkout with `aps` on your path.
+
+```sh
+aps prepare --api-resources ../inputs/crds.yaml
+aps check --source program.tsx
+```
+
+For a project without imported CRDs use `aps prepare` alone. This step restores
+the editor SDK and checks generated types against the source lock. It leaves
+existing files untouched on a mismatch. For separately authored components
+from `aps crds fetch`, rerun their original generation steps.
+
+After editing TSX, `aps lock --refresh` updates the hashes of the same reviewed
+modules. If the dependency list changes, specify all local modules explicitly
+with `aps lock --modules path/to/one.ts,path/to/two.ts`. Include generated CRD
+modules. Use `aps check --source program.tsx --diagnostics` in a private
 terminal for TypeScript messages with file, line and column. These messages can
 include source text. CI can use the default redacted output.
 

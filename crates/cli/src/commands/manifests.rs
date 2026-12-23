@@ -6,6 +6,7 @@ use crate::{Result, artifact, bun, cli, report};
 use compiler_core::{CompiledPlan, InputMode};
 use serde_json::{Value, json};
 use std::{
+    fs,
     io::{self, BufWriter, Read as _, Write as _},
     path::Path,
     process::Stdio,
@@ -46,6 +47,46 @@ fn same_objects(expected: &[Value], plan: &CompiledPlan) -> bool {
             .resources
             .iter()
             .all(|r| expected.contains(&r.desired))
+}
+
+/// # Errors
+/// Requires a locked project and its matching definitions. An existing SDK
+/// must already match. Never delete local edits or overwrite other modules.
+pub fn prepare(arguments: &cli::Prepare) -> Result<()> {
+    let directory = init::destination(&arguments.directory)?;
+    let lock = read(&directory.join("apsides.lock.json"))?;
+    let discovery = arguments.api_resources.as_deref().map(read).transpose()?;
+    let stage = tempfile::tempdir_in(&directory)?;
+    init::write_sdk(stage.path())?;
+    driver(
+        "prepare",
+        Some(stage.path()),
+        &json!({ "lock": lock, "discovery": discovery }),
+    )?;
+    let generated = stage.path().join(".aps");
+    let destination = directory.join(".aps");
+    let files = packaging::fs::file_manifest(&generated)?;
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.is_dir() => {
+            let current = packaging::fs::file_manifest(&destination)?;
+            if files
+                .iter()
+                .any(|(path, digest)| current.get(path) != Some(digest))
+            {
+                return Err(
+                    "generated files differ. Move the existing .aps directory aside and retry"
+                        .into(),
+                );
+            }
+        }
+        Ok(_) => return Err("expected .aps to be a real directory".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(generated, destination)?,
+        Err(e) => return Err(e.into()),
+    }
+    report::emit(&json!({
+        "status": "prepared", "directory": directory,
+        "generatedModules": files.len(),
+    }))
 }
 
 /// # Errors
