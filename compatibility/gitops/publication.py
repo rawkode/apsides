@@ -14,16 +14,25 @@ def canonical(objects):
     return sorted(json.dumps(obj, separators=(",", ":"), sort_keys=True) for obj in objects)
 
 
-def kustomize(run, artifact, digest, expected, *, policy=None):
+def kustomize(run, artifact, digest, expected, *, policy=None, promotion=None):
     """Round-trip the complete owner boundary, including the Kustomize build."""
     stage = artifact.with_name(artifact.name + "-root")
     gate = ["--profile", policy["profile"]] if policy else []
+    comparison = None
+    if promotion:
+        base, parameters = promotion
+        gate.extend(["--base", base, "--parameters", parameters])
+        comparison = {
+            "baseIrDigest": json.loads((base / "manifest.json").read_bytes())["irDigest"],
+            "parametersDigest": "sha256:" + hashlib.sha256(parameters.read_bytes()).hexdigest(),
+        }
     receipt = json.loads(run("render", "--artifact", artifact, "--directory", stage,
                              "--expect-ir-digest", digest, *gate))
     files = {p.name: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.iterdir()}
     if (set(files) != {"resources.yaml", "kustomization.yaml"} or receipt["files"] != files or
             receipt["irDigest"] != digest or receipt["resources"] != len(expected) or
-            receipt["status"] != "rendered" or receipt.get("policy") != policy):
+            receipt["status"] != "rendered" or receipt.get("policy") != policy or
+            receipt.get("promotion") != comparison):
         raise ValueError(f"unexpected Kustomize root or receipt for {artifact.name}")
     documents = sources.documents(sources.render_root(shutil.which("kubectl"), stage, stage.parent))
     if canonical(documents) != canonical(expected):
@@ -159,7 +168,8 @@ def waddle_job(run, root, rendered, updated):
         lint = json.loads(run("lint", "--artifact", artifact, "--profile", "gitops"))
         if lint["irDigest"] != digest or lint["status"] != "passed":
             raise ValueError("Waddle release failed the GitOps profile")
-        stage = kustomize(run, artifact, digest, [config], policy=lint)
+        promotion = (root / "waddle-next-release-1", example / "publication.parameters.json")
+        stage = kustomize(run, artifact, digest, [config], policy=lint, promotion=promotion)
         print(json.dumps({"waddleRelease": revision, "irDigest": digest, "fluxRoot": stage.name}), flush=True)
     # A typo, placeholder or abbreviated commit must never enter the stage.
     # Always restore the valid checkout saved by --output.

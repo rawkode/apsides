@@ -85,7 +85,44 @@ def candidate(run, checkout, artifact, name, rendered, original_digest):
             len(delta["changes"]) != len(expected) or
             {(c["kind"], c["name"]): set(c["paths"]) for c in delta["changes"]} != expected):
         raise ValueError(f"unexpected {name} release diff")
-    updated = json.loads(run("render", "--artifact", output, "--format", "json"))["items"]
+    parameters = ROOT / f"compatibility/gitops/{name}.parameters.json"
+    promotion = ("render", "--base", artifact, "--artifact", output, "--expect-ir-digest", revision["irDigest"])
+    published = run(*promotion, "--parameters", parameters, "--format", "json")
+    # Only the gated path invokes Bun before Rust prints the List. A child
+    # changing the pipe to nonblocking mode used to truncate that response.
+    if published != run("render", "--artifact", output, "--format", "json"):
+        raise ValueError("promotion changed the rendered bytes")
+    updated = json.loads(published)["items"]
+    # Omit one changed field from the platform-owned map. For Waddle this
+    # includes a key inside the normally redacted release ConfigMap.
+    narrower = json.loads(parameters.read_bytes())
+    if name == "academy":
+        narrower["TARTAN_IMAGE"].pop()
+    else:
+        del narrower["WADDLE_NEXT_SERVER_GIT_SHA"]
+    incomplete = artifact.with_name(name + "-incomplete.json")
+    incomplete.write_text(json.dumps(narrower))
+    blocked = artifact.with_name(name + "-unexpected")
+
+    def denied(reason, *args):
+        try:
+            run(*args, "--directory", blocked, capture_error=True)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 1 or reason not in error.stderr or error.stdout or blocked.exists():
+                raise
+        else:
+            raise ValueError("an unapproved change reached publication")
+
+    denied("promotion changed an unselected field", *promotion, "--parameters", incomplete)
+    rollback = ("render", "--base", output, "--artifact", artifact, "--parameters", parameters,
+                "--expect-ir-digest", original_digest)
+    if name == "academy":
+        # The historical Tartan tag would reintroduce a mutable image.
+        denied("no additional indirect risks", *rollback)
+    else:
+        restored = json.loads(run(*rollback, "--format", "json"))["items"]
+        if canonical(restored) != canonical(rendered):
+            raise ValueError("rollback did not restore the reviewed inventory")
     if source.read_bytes() != source_bytes or canonical(updated) != canonical(desired):
         raise ValueError(f"{name} candidate changed unrelated fields")
     changed = [obj for obj in updated if (obj["kind"], obj["metadata"]["name"]) in expected]
@@ -142,12 +179,12 @@ def lint_inventory(aps, stream, discovery, normalize, imported, lint):
 
 
 def check(aps, root, name, bundle, discovery):
-    def run(*args, data=None):
+    def run(*args, data=None, capture_error=False):
         # A blocked GitOps reader must never cause a repeated or truncated
         # chunk. Linux lets us exercise this with a one-page output pipe.
         pipe = 4096 if sys.platform == "linux" and args[0] == "render" else -1
         return subprocess.run([aps, *args], input=data, check=True, timeout=300, text=True, pipesize=pipe,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE if args[0] == "check" else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE if capture_error or args[0] == "check" else None,
                               env={**os.environ, "KUBECONFIG": os.devnull}).stdout
 
     project = root / (name + "-project")

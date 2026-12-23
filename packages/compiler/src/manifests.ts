@@ -363,8 +363,9 @@ if (import.meta.main) {
     const input = JSON.parse(await Bun.stdin.text());
     if (mode === "import" && directory) await importProject(directory, input);
     else if (mode === "prepare" && directory) await prepareProject(directory, input);
+    else if (mode === "promotion") Parameters.checkPromotion(input.parameters, input.base, input.head);
     else if (mode === "yaml") await writeOutput(yamlStream(input));
-    else fail("expected import, prepare or yaml");
+    else fail("expected import, prepare, promotion or yaml");
   } catch (error) {
     console.error("aps: " + (error instanceof InputError ? error.message : "manifest processing failed"));
     process.exitCode = 1;
