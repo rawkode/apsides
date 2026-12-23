@@ -3,7 +3,7 @@
   "inputs": [
     {
       "path": "handlers/sync-flags.ts",
-      "sha256": "53918bcc7b985495ff11a7105d68d33717d0b0d25fe006f286ac717a97165dad"
+      "sha256": "d5245af95d79450285df22c42a9960b70bb68561b70a1794fee8a5c6a17694dd"
     },
     {
       "path": "program.tsx",

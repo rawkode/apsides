@@ -22,9 +22,9 @@
 use compiler_core::{CompiledPlan, Handler};
 use engine::test_support::{FIXTURE_HOST, HttpsFixtureServer};
 use engine::{
-    EgressPolicy, FIXTURE_ACKNOWLEDGEMENT, FixtureEgressOverride, HandlerInvocation,
-    InvocationReport, Limits, LogLevel, OutputDeclaration, OutputSink, OutputSinkError,
-    StderrLogWriter,
+    EgressPolicy, EngineError, FIXTURE_ACKNOWLEDGEMENT, FixtureEgressOverride, HandlerInvocation,
+    InvocationReport, InvokeError, Limits, LogLevel, OutputDeclaration, OutputSink,
+    OutputSinkError, StderrLogWriter,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -32,9 +32,9 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     net::{IpAddr, Ipv4Addr},
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
-    sync::{Arc, Mutex, atomic::AtomicUsize},
+    sync::{Arc, LazyLock, Mutex, atomic::AtomicUsize},
     time::Duration,
 };
 
@@ -47,11 +47,20 @@ const FLAGS_OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nC
 const FLAGS_UNAVAILABLE: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
 /// A 2xx answer that is not the documented `{"flags": {...}}` object.
 const FLAGS_MALFORMED: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 26\r\n\r\n{\"flags\":[\"new-checkout\"]}";
+/// A valid flag followed by one with a non-boolean value. Its name must stay private.
+const FLAGS_PARTIALLY_VALID: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{\"flags\":{\"a-ok\":true,\"z-private\":1234}}";
 
 struct CompiledExample {
-    _directory: tempfile::TempDir,
-    output: PathBuf,
     plan: CompiledPlan,
+    surface: serde_json::Value,
+    bundle: String,
+}
+
+/// Share only immutable compiler output. Each invocation gets a fresh isolate,
+/// TLS fixture and sink, and the compiler's temporary directory drops immediately.
+fn compiled_example() -> Result<&'static CompiledExample> {
+    static EXAMPLE: LazyLock<Result<CompiledExample>> = LazyLock::new(compile_example);
+    EXAMPLE.as_ref().map_err(|error| error.to_string().into())
 }
 
 fn compile_example() -> Result<CompiledExample> {
@@ -75,18 +84,28 @@ fn compile_example() -> Result<CompiledExample> {
         .into());
     }
     let plan = compiler_core::parse_and_validate(&fs::read_to_string(output.join("ir.json"))?)?;
+    let surface = serde_json::from_str(&fs::read_to_string(output.join("surface.json"))?)?;
+    let handler = sync_flags(&plan)?;
+    let bundle = fs::read_to_string(
+        output
+            .join("controller/src/handlers")
+            .join(format!("{}.js", handler.id)),
+    )?;
+    assert_eq!(
+        format!("{:x}", Sha256::digest(bundle.as_bytes())),
+        handler.bundle_sha256,
+        "the embedded bundle is the one the IR declares"
+    );
     Ok(CompiledExample {
-        _directory: directory,
-        output,
         plan,
+        surface,
+        bundle,
     })
 }
 
 #[test]
 fn events_example_surface_lists_its_handler_egress_output_and_rollout() -> Result {
-    let example = compile_example()?;
-    let surface: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(example.output.join("surface.json"))?)?;
+    let surface = &compiled_example()?.surface;
     assert_eq!(
         surface["handlers"],
         json!([{
@@ -150,17 +169,7 @@ fn sync_flags(plan: &CompiledPlan) -> Result<&Handler> {
 /// The embedded bundle, with its one declared origin literal pointed at the
 /// fixture server instead (see the module doc comment).
 fn fixture_bundle(example: &CompiledExample, handler: &Handler, port: u16) -> Result<String> {
-    let bundle = fs::read_to_string(
-        example
-            .output
-            .join("controller/src/handlers")
-            .join(format!("{}.js", handler.id)),
-    )?;
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bundle.as_bytes())),
-        handler.bundle_sha256,
-        "the embedded bundle is the one the IR declares"
-    );
+    let bundle = &example.bundle;
     let [egress] = handler.egress.as_slice() else {
         return Err("sync-flags declares exactly one egress host".into());
     };
@@ -180,11 +189,11 @@ fn run_sync_flags(
     response: &'static [u8],
     environment: &str,
 ) -> Result<(InvocationReport, Writes)> {
-    let example = compile_example()?;
+    let example = compiled_example()?;
     let handler = sync_flags(&example.plan)?;
     let server = HttpsFixtureServer::start(response)?;
     let port = server.addr.port();
-    let bundle = fixture_bundle(&example, handler, port)?;
+    let bundle = fixture_bundle(example, handler, port)?;
     let sink = Arc::new(RecordingSink::default());
     let sink_for_engine: Arc<dyn OutputSink> = sink.clone();
     // The shape `runtime`'s `build_event` gives every handler event.
@@ -268,40 +277,43 @@ fn events_example_handler_writes_one_key_per_flag_and_the_environment() -> Resul
     Ok(())
 }
 
-#[test]
-fn events_example_handler_writes_nothing_when_the_flag_service_fails() -> Result {
-    let (report, writes) = run_sync_flags(FLAGS_UNAVAILABLE, "production")?;
+fn assert_rejected_without_writes(response: &'static [u8], warning: &str) -> Result {
+    let (report, writes) = run_sync_flags(response, "production")?;
     let error = report
         .result
         .err()
-        .ok_or("a 503 from the flag service must fail the invocation")?;
+        .ok_or("an invalid flag service response must fail the invocation")?;
     assert!(
-        error.to_string().contains("flag service answered HTTP 503"),
+        matches!(error, InvokeError::Engine(EngineError::Rejected)),
         "unexpected failure: {error}"
     );
     assert!(writes.is_empty(), "a failed invocation wrote {writes:?}");
-    assert!(
-        report.logs.iter().any(|line| line.level == LogLevel::Warn
-            && line.message == "flag service answered HTTP 503 for production"),
-        "missing the handler's warning: {:?}",
-        report.logs
-    );
+    // Only the explicit, bounded diagnostic may cross the isolate boundary.
+    let [line] = report.logs.as_slice() else {
+        return Err(format!("expected a single warning, got {:?}", report.logs).into());
+    };
+    assert_eq!(line.level, LogLevel::Warn);
+    assert_eq!(line.message, warning);
     Ok(())
 }
 
 #[test]
+fn events_example_handler_writes_nothing_when_the_flag_service_fails() -> Result {
+    assert_rejected_without_writes(
+        FLAGS_UNAVAILABLE,
+        "flag service answered HTTP 503 for production",
+    )
+}
+
+#[test]
 fn events_example_handler_writes_nothing_for_a_malformed_flag_document() -> Result {
-    let (report, writes) = run_sync_flags(FLAGS_MALFORMED, "production")?;
-    let error = report
-        .result
-        .err()
-        .ok_or("a malformed flag document must fail the invocation")?;
-    assert!(
-        error
-            .to_string()
-            .contains("flag service response has no flags object"),
-        "unexpected failure: {error}"
-    );
-    assert!(writes.is_empty(), "a failed invocation wrote {writes:?}");
-    Ok(())
+    assert_rejected_without_writes(FLAGS_MALFORMED, "invalid flag document for production")
+}
+
+#[test]
+fn events_example_rejects_the_entire_document_without_logging_a_bad_flag_name() -> Result {
+    assert_rejected_without_writes(
+        FLAGS_PARTIALLY_VALID,
+        "invalid flag document for production",
+    )
 }
