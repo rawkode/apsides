@@ -6,7 +6,33 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples/fleet/lab"))
-from gitops.reconcile import CONFIG, GROUP, NAMESPACE, OWNER, RELEASE, REPOSITORY, SYNC, converged
+from gitops import tartan
+from gitops.reconcile import CONFIG, GROUP, NAMESPACE, OWNER, RELEASE, REPOSITORIES, SYNCS, converged
+
+REPOSITORY = REPOSITORIES + RELEASE
+SYNC = SYNCS + OWNER
+
+
+class TartanEvidence(unittest.TestCase):
+    def test_defaulted_fields_must_preserve_declared_types_and_order(self):
+        desired = {"spec": {"replicas": 1, "containers": [{"name": "a"}, {"name": "b"}]}}
+        live = deepcopy(desired)
+        live["spec"]["containers"][0]["imagePullPolicy"] = "Always"
+        self.assertTrue(tartan.includes(live, desired))
+        with patch.dict(live["spec"], replicas=True):
+            self.assertFalse(tartan.includes(live, desired))
+        live["spec"]["containers"].reverse()
+        self.assertFalse(tartan.includes(live, desired))
+
+    def test_config_rotation_must_reach_the_pod_template(self):
+        name = "tartan-config-test"
+        config = {"kind": "ConfigMap", "metadata": {"name": name}, "data": {"forge.cue": "package forge"}}
+        volume = {"configMap": {"name": name}}
+        deployment = {"kind": "Deployment", "spec": {"template": {"spec": {"volumes": [volume]}}}}
+        self.assertEqual(tartan.config_name([config, deployment]), name)
+        volume["configMap"]["name"] = "tartan-config-previous"
+        with self.assertRaisesRegex(ValueError, "does not use"):
+            tartan.config_name([config, deployment])
 
 
 class ReleaseEvidence(unittest.TestCase):

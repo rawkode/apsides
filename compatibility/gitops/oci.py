@@ -154,11 +154,17 @@ def verify(cache, root, *, controller_project=None):
         with registry(cache, directory, env) as address:
             sha = sources.PROJECTS["academy"][1]
             academy = tool(cache, directory, "academy-flux")
-            for name, repo in (("cloud-platform", "rawkode-academy/rawkode-academy/cloud-platform"),
-                               ("tartan", "rawkode-academy/tartan/gitops")):
-                stage = root / f"{name}-release-root"
-                roundtrip(academy, directory, env, address, "academy", repo, [(stage, sha, sha)],
-                          tag_latest=name == "tartan")
+            roundtrip(academy, directory, env, address, "academy",
+                      "rawkode-academy/rawkode-academy/cloud-platform",
+                      [(root / "cloud-platform-release-root", sha, sha)])
+            repo = "rawkode-academy/tartan/gitops"
+            builds = [(root / "tartan-base-release-root", sources.TARTAN_BASE, sources.TARTAN_BASE),
+                      (root / "tartan-release-root", sha, sha)]
+            recovered = roundtrip(academy, directory, env, address, "academy", repo, builds, tag_latest=True)
+            if controller_project is not None:
+                from . import tartan
+                definitions = json.loads((root / "schemas.json").read_bytes())["items"]
+                tartan.exercise(cache, directory, address, repo, definitions, recovered)
             releases = []
             for version in (1, 2):
                 stage = root / f"waddle-next-release-{version}-root"

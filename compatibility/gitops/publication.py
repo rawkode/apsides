@@ -29,23 +29,48 @@ def kustomize(run, artifact, digest, expected):
     return stage
 
 
+def review_rotation(comparison, before, after):
+    """A Kustomize config rotation is both a workload and an authority change."""
+    old, base = before
+    new, head = after
+    delta = comparison["desired"]
+    paths = ["/spec/template/spec/containers/0/image", "/spec/template/spec/initContainers/0/image",
+             "/spec/template/spec/volumes/1/configMap/name"]
+    changes = sorted((obj["change"], obj["kind"], obj["name"], obj["paths"])
+                     for obj in delta["changes"])
+    if (old == new or delta["baseIrDigest"] != base or delta["headIrDigest"] != head
+            or any(obj["namespace"] != "tartan" or obj["truncated"] for obj in delta["changes"])
+            or changes != [("added", "ConfigMap", new, []), ("changed", "Deployment", "tartan", paths),
+                           ("removed", "ConfigMap", old, [])]):
+        raise ValueError("unexpected Tartan configuration diff")
+    verbs = [{"verb": verb, "namesAdded": [new], "namesRemoved": [old]} for verb in ("create", "list", "patch")]
+    changed = {"apiGroup": "", "resource": "configmaps", "namespace": "tartan", "verbsChanged": verbs}
+    if comparison["diff"]["permissions"] != {"added": [], "removed": [], "changed": [changed]}:
+        raise ValueError("unexpected Tartan permissions diff")
+
+
 def academy_jobs(run, root, bundles, discovery):
     """Keep the two independent Academy publication and pruning boundaries."""
-    sha = sources.PROJECTS["academy"][1]
-    for name, key, count in (("cloud-platform", "rawkode.cloud", 5), ("tartan", "tartan", 7)):
+    head = sources.PROJECTS["academy"][1]
+    previous = root / "academy-base" / sources.TARTAN_ROOT
+    old = sources.render_root(shutil.which("kubectl"), previous, root)
+    builds = []
+    for name, stream, count, sha in (("cloud-platform", bundles["rawkode.cloud"], 5, head),
+                                     ("tartan-base", old, 7, sources.TARTAN_BASE),
+                                     ("tartan", bundles["tartan"], 7, head)):
+        tartan = name != "cloud-platform"
         project = root / f"{name}-job"
         source = project / "program.tsx"
-        stream = bundles[key]
-        options = ["--parameters", Path(__file__).with_name("academy.parameters.json")] if name == "tartan" else []
-        imported = json.loads(run("import", "--id", name, "--directory", project,
+        options = ["--parameters", Path(__file__).with_name("academy.parameters.json")] if tartan else []
+        imported = json.loads(run("import", "--id", "tartan" if tartan else name, "--directory", project,
                                   "--api-resources", discovery, *options, data=stream))
         if imported["normalizations"]:
             raise ValueError(f"unexpected {name} changes")
-        if name == "tartan":
+        if tartan:
             # Independently reproduce the existing image replacement before
             # Kustomize (including forge.cue's generated ConfigMap name).
-            original = root / "academy/projects/tartan/gitops"
-            copy = root / "tartan-workflow"
+            original = previous if sha == sources.TARTAN_BASE else root / "academy" / sources.TARTAN_ROOT
+            copy = root / f"{name}-workflow"
             shutil.copytree(original, copy)
             deployment = copy / "deployment.yaml"
             image = "ghcr.io/rawkode-academy/tartan:"
@@ -62,7 +87,9 @@ def academy_jobs(run, root, bundles, discovery):
             raise ValueError(f"unexpected {name} inventory")
         artifact = root / f"{name}-release"
         digest = json.loads(run("compile", "--source", source, "--output", artifact))["irDigest"]
-        if name == "tartan":
+        if tartan:
+            [config] = [o["metadata"]["name"] for o in expected if o["kind"] == "ConfigMap"]
+            builds.append((config, digest))
             # A Git commit tag still allows a registry writer to replace
             # an image. Demonstrating parity must not relax this policy.
             try:
@@ -78,8 +105,11 @@ def academy_jobs(run, root, bundles, discovery):
         elif digest != imported["irDigest"]:
             raise ValueError("the cloud platform import was not reproducible")
         stage = kustomize(run, artifact, digest, expected)
-        print(json.dumps({"academyRelease": name, "irDigest": digest, "fluxRoot": stage.name,
+        print(json.dumps({"academyRelease": name, "commit": sha, "irDigest": digest, "fluxRoot": stage.name,
                           "objects": count}), flush=True)
+    comparison = json.loads(run("diff", "--base", root / "tartan-base-release", "--head", root / "tartan-release",
+                                "--desired", "--format", "json"))
+    review_rotation(comparison, *builds)
 
 
 def waddle_job(run, root, rendered, updated):

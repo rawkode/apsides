@@ -220,7 +220,7 @@ def main():
     parser.add_argument("--api", action="store_true", help="Start private etcd and kube-apiserver")
     parser.add_argument("--oci", action="store_true", help="Test Flux publication to a local registry (Linux amd64)")
     parser.add_argument("--controllers", action="store_true",
-                        help="Reconcile Waddle's release with pinned Flux controllers (requires --api --oci)")
+                        help="Reconcile Tartan and Waddle with pinned Flux controllers (requires --api --oci)")
     parser.add_argument("--output", type=Path, help="Keep review projects and artifacts in a fresh directory")
     args = parser.parse_args()
     if args.controllers and not (args.oci and args.api):

@@ -22,7 +22,9 @@ bootstrap, both Academy roots and 16 Waddle roots at pinned commits.
 The [Waddle release example](examples/waddle-next/README.md) turns five
 locked values into a Kustomize root for Flux and tests both revisions
 through a local OCI registry. Flux's source and Kustomize controllers
-apply the release ConfigMap, promote it and roll it back.
+apply the release ConfigMap, promote it and roll it back. They also exercise
+two real Tartan revisions, including the generated configuration change,
+pruning and rollback.
 [Choose a workflow](docs/guides/tool-choices.md) for an existing chart,
 overlay or infrastructure project.
 

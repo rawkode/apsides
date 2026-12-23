@@ -214,7 +214,7 @@ export PATH="$PWD/work/api-bin:$PATH"
 cuenv task gitopsTest
 ```
 
-The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/7c1a68bea467dacc9905ae83bd2863ea7b5a6f7a/projects)
+The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/797c477bd57e44d2d2658780a4f7c4ee99dc748d/projects)
 and [Waddle source](https://github.com/waddle-social/waddle/tree/09208bb21aaba76767b4c5cb7b3f27a190c4060e/infrastructure/waddle.cloud/gitops)
 at fixed commits. These are the four inventories under test.
 
@@ -269,8 +269,8 @@ It preserves the publication boundaries of the three workflows.
 
 | Workflow | Flux CLI | What the rehearsal publishes |
 | --- | --- | --- |
-| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/7c1a68bea467dacc9905ae83bd2863ea7b5a6f7a/.github/workflows/rawkode-cloud.yml) | 2.10.2 | Five objects in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
-| Tartan | 2.10.2 | Seven objects in `rawkode-academy/tartan/gitops`, tagged with the source commit and aliased to `latest`. |
+| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/797c477bd57e44d2d2658780a4f7c4ee99dc748d/.github/workflows/rawkode-cloud.yml) | 2.10.2 | Five objects in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
+| [Tartan](https://github.com/rawkode-academy/rawkode-academy/blob/797c477bd57e44d2d2658780a4f7c4ee99dc748d/.github/workflows/tartan-container.yml) | 2.10.2 | Two seven-object releases in `rawkode-academy/tartan/gitops`, tagged with the respective source commits and aliased to `latest`. |
 | Waddle Next | 2.8.5 | Two successive releases of a single ConfigMap at `waddle-social/waddle/gitops-waddle-next-server-image:latest`. |
 
 Tartan's two image references use the same Git commit tag. The result must
@@ -301,7 +301,28 @@ controllers must report the expected digest and a current Ready condition.
 The inventory must contain only the release ConfigMap and its UID must
 survive promotion and rollback.
 
-The controller test extracts verified executables from pinned Docker
+A separate private API exercises a Tartan configuration change. Between the
+[base revision](https://github.com/rawkode-academy/rawkode-academy/tree/7c1a68bea467dacc9905ae83bd2863ea7b5a6f7a/projects/tartan/gitops)
+and the pinned Academy revision, `forge.cue` changed. Kustomize hashes its
+contents into the ConfigMap name and changes the Deployment's volume
+reference. `aps diff --desired` must show exactly the two image changes,
+the volume reference and the old and new ConfigMap. The native controller's
+named permissions for `create`, `list` and `patch` must move to the new name.
+Review this permission change before approving the release.
+
+The lab supplies a Flux owner for the complete Tartan root.
+The controller may prune only the two reviewed ConfigMaps. Each revision
+must preserve the six stable UIDs and leave exactly seven inventory entries.
+On promotion and rollback, Flux must remove the retired ConfigMap, create
+the required one and advance the Deployment generation exactly once.
+
+The Tartan lab sets `wait: false` to check API convergence on a node-free
+server. It verifies every declared field, including both container images,
+the configuration data and its volume reference. It cannot verify persistent
+volume binding, secret materialization or application readiness. Keep workload
+health checks in the deployment environment.
+
+The controller tests extract verified executables from pinned Docker
 images. Set `APSIDES_FLUX_BIN` to a directory of pinned binaries to reuse
 an offline copy. Each executable is checked against its SHA-256 digest.
 
@@ -313,8 +334,9 @@ checks their identities and generations, restores the previous objects
 and verifies their data. The Waddle ConfigMap precedes the consuming
 WaddleServer in both directions.
 
-The Flux controllers reconcile the release ConfigMap only. The operator,
-Helm charts and applications stay inactive. No live credentials, physical disks
+Flux reconciles the Waddle release ConfigMap and the two Tartan inventories
+on separate servers. Operators, Helm charts and applications stay inactive.
+No live credentials, physical disks
 or DNS changes are needed. Preserve the original reconciliation boundaries
 and verify readiness, storage and traffic separately before a cutover.
 

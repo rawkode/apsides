@@ -47,11 +47,8 @@ its jobs complete on the candidate under review.
   the original distribution for comparison. The source checkout remains readable.
 - Any built-in or custom resource type can be managed, including cluster-wide
   objects, roles, CRDs, webhooks and Secrets without values. `aps compile`
-  writes `rbac.json`, the roles that hold what the compiled program needs. The
-  academy's Tartan, External Secrets, Cilium and access-role manifests (100
-  objects) were applied to a real v1.34.3 API server by an identity holding
-  only those roles, which could not widen a managed role or write other
-  objects. On a kind cluster running v1.34.3, a deployed controller applied a
+  writes `rbac.json`, the roles that hold what the compiled program needs.
+  On a kind cluster running v1.34.3, a deployed controller applied a
   program with a CRD and its object, a ClusterRole and its binding, a
   PriorityClass and objects in two namespaces. After an upgrade, the new
   controller deleted the ones the program had dropped and kept the rest.
@@ -278,6 +275,18 @@ its jobs complete on the candidate under review.
   effective authority.
 
 ## Verified boundaries
+
+The [GitOps rehearsal](../guides/gitops.md) runs the native reconciler on
+two separate Kubernetes 1.34.3 APIs under generated RBAC. It checks 59
+Academy objects, five additional objects for the restricted site and 94
+Waddle objects. The Waddle installer needs permissions it delegates to the
+operator. It can create other ConfigMaps. The separate image release
+publisher is restricted to one named ConfigMap.
+
+The Flux tests use disposable APIs and a loopback registry. They check
+Waddle image promotion and rollback, downstream substitutions, and the
+generated ConfigMap change across two Tartan revisions. They do not run
+workloads or contact the live clusters.
 
 The [acceptance suite](ACCEPTANCE.md) is configured in CI to deploy signed
 releases of the CNPG examples and a handler program with the public
