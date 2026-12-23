@@ -114,8 +114,9 @@ For an [example run with disposable Kubernetes APIs](docs/guides/typescript-auth
 use `cuenv task examplesApi`. To test the pinned [Academy and Waddle
 inventories](docs/guides/gitops.md#academy-and-waddle-rehearsal), run
 `cuenv task gitopsTest`. These tasks use the local API tools and Python fixtures.
-`cuenv task sitesKind` checks the guardrails example and both starters on a
-new disposable kind cluster. It requests every replica over HTTP and tests
+`cuenv task sitesKind` checks both starters, the guardrails example and
+[StatefulSet, DaemonSet, Job and CronJob examples](examples/workloads/README.md)
+on a new disposable kind cluster. It checks HTTP, batch completion, replay,
 scaling, drift repair and rollback. See the
 [cluster prerequisites](docs/guides/typescript-authoring.md#test-the-sites-on-kind).
 

@@ -370,7 +370,9 @@ to verify the guardrails example, the GitOps starter and a replica-count edit
 through compilation, independent policy checks and Kustomize. It also
 compiles the default starter twice and checks that changing `LOG_LEVEL`
 affects only the desired ConfigMap, keeping the same access rules and
-rollout binding. This step needs a built CLI and uses no cluster.
+rollout binding. It also checks the nine resources in `examples/workloads`,
+including the shared batch template and the schedule's concurrency policy.
+This step needs a built CLI and uses no cluster.
 
 For the workload test use a disposable Linux x86-64 runner with local
 Docker, kind 0.31.0 and registry access for the pinned nginx image.
@@ -392,7 +394,15 @@ a temporary ServiceAccount. Each reconciliation starts a fresh native
 process. A restart and a ConfigMap drift repair must preserve both Pod UIDs.
 Changing the desired value must roll both Pods exactly once. Replaying the
 change must preserve those Pods, and rolling back must restore the original
-revision. The test removes the cluster on exit. Port forwarding cannot
+revision.
+
+The workload example uses the same HTTP Pod template with a StatefulSet
+and a DaemonSet. The test checks the two stable Pod names, the node-local
+replica, the headless and local Services and their ready endpoints.
+It runs the standalone Job and starts one Job from the suspended CronJob
+with `kubectl create job --from=cronjob/daily-check`. Both must complete
+successfully. Reapplying the same manifests must preserve the servers
+and both completed Jobs. The test removes the cluster on exit. Port forwarding cannot
 establish NetworkPolicy enforcement or external ingress reachability.
 
 ## Hooks declare inputs
