@@ -71,6 +71,12 @@ tasks: {
 		command: "bun"
 		args: ["run", "examples"]
 	}
+	exampleFixtures: {command: "python3", args: ["compatibility/fetch.py", "--cache", "work/examples-api", "--examples"]}
+	examplesApi: {
+		dependsOn: [build, install, exampleFixtures]
+		command: "bun"
+		args: ["run", "examples", "--api"]
+	}
 	// Compiles the CNPG initial and upgraded examples and exercises `aps
 	// diff` between them: a clean diff (no policy) exits 0, and a policy
 	// requiring `permissions.added` exits 1. Needs network to fetch the

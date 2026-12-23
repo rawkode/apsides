@@ -5,13 +5,16 @@ import time
 from typing import NamedTuple
 from urllib.parse import quote
 
+from . import native
+
 
 class Release(NamedTuple):
     name: str
     objects: list
-    ir: dict
+    plan: native.Plan
     roles: list
     updated: list
+    revision: native.Plan | None = None
 
 
 def group_path(version):
@@ -42,25 +45,43 @@ def apply(api, target, obj, user="lab-admin", *, denied=False):
                        content_type="application/apply-patch+yaml")
 
 
-def establish(api, definitions, user="lab-admin"):
+def establish(api, definitions, *, installed=False):
     for obj in definitions:
         name = obj["metadata"]["name"]
         target = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/" + name
-        apply(api, target, obj, user)
+        if not installed:
+            apply(api, target, obj)
         deadline = time.monotonic() + 30
         while not any(c["type"] == "Established" and c["status"] == "True"
                       for c in (api.request(target).get("status", {}).get("conditions") or [])):
             if time.monotonic() > deadline:
                 raise RuntimeError(f"CRD did not become ready: {name}")
             time.sleep(.1)
+        # Discovery and the Established condition can precede readiness
+        # of the storage backing LIST. Wait without retrying any writes.
+        spec = obj["spec"]
+        for version in spec["versions"]:
+            if not version["served"]:
+                continue
+            endpoint = f'/apis/{spec["group"]}/{version["name"]}/{spec["names"]["plural"]}'
+            while True:
+                result = api.request(endpoint + "?limit=1", expect=(200, 404, 429, 503))
+                if isinstance(result, dict) and "items" in result:
+                    break
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"CRD storage did not become ready: {endpoint}")
+                time.sleep(.1)
 
 
-def bind_controller(api, project):
+def bind_controller(api, project, *, bootstrap):
     """Install the compiler output verbatim and bind only this lab principal."""
     rbac = "rbac.authorization.k8s.io"
+    ns = project.plan.ir["domain"]["controlNamespace"]
     for role in project.roles:
         name = role["metadata"]["name"]
         namespace = role["metadata"].get("namespace")
+        if (namespace in (None, ns)) != bootstrap:
+            continue
         base = f"/apis/{rbac}/v1"
         metadata = {"name": name}
         if namespace:
@@ -74,34 +95,37 @@ def bind_controller(api, project):
                    "roleRef": {"kind": kind, "name": name, "apiGroup": rbac},
                    "subjects": [{"kind": "User", "name": project.name, "apiGroup": rbac}]}
         apply(api, f"{base}/{kind.lower()}bindings/{name}", binding)
-    # Wait for the RBAC watch cache, without silently retrying failed applies.
-    ns = project.ir["domain"]["controlNamespace"]
-    probe = {"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
-             "spec": {"resourceAttributes": {"namespace": ns, "group": "",
-                                             "resource": "configmaps", "verb": "get",
-                                             "name": "apsides-activation-" + project.name}}}
-    deadline = time.monotonic() + 30
-    while not api.request("/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", "POST",
-                          probe, user=project.name)["status"]["allowed"]:
-        if time.monotonic() >= deadline:
-            raise RuntimeError("controller RBAC did not become ready for " + project.name)
-        time.sleep(.1)
-    outsider = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "unowned"}}
-    apply(api, "/api/v1/namespaces/unowned", outsider, project.name, denied=True)
+        # Wait for each binding to reach the authorization cache. Do not
+        # retry failed writes under a different identity.
+        rule = role["rules"][0]
+        attrs = {"namespace": namespace or "", "group": rule["apiGroups"][0],
+                 "resource": rule["resources"][0], "name": rule.get("resourceNames", [""])[0],
+                 "verb": "list" if "list" in rule["verbs"] else rule["verbs"][0]}
+        probe = {"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
+                 "spec": {"resourceAttributes": attrs}}
+        deadline = time.monotonic() + 30
+        while not api.request("/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", "POST",
+                              probe, user=project.name)["status"]["allowed"]:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"{project.name} RBAC did not become ready for {attrs}")
+            time.sleep(.1)
+    if not bootstrap:
+        outsider = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "unowned"}}
+        apply(api, "/api/v1/namespaces/unowned", outsider, project.name, denied=True)
 
 
-def exercise_updates(api, projects, resources):
+def exercise_updates(api, projects, resources, binary):
     """Use synthetic revisions to verify API effects. No images are fetched."""
     def target(obj):
         return path(obj, resources[(obj["apiVersion"], obj["kind"])])
 
-    def revision(obj, user, desired):
+    def revision(obj, user, desired, plan):
         key = "data" if obj["kind"] == "ConfigMap" else "spec"
         current = api.request(target(obj))
-        result = apply(api, target(obj), desired, user)
+        native.apply(binary, api, user, plan, [desired])
         observed = api.request(target(obj))
         if (observed["metadata"]["uid"] != current["metadata"]["uid"] or
-                observed[key] == current[key] or observed[key] != result[key]):
+                observed[key] == current[key]):
             raise ValueError(f"revision was lost or replaced {target(obj)}")
         if key == "spec" and observed["metadata"]["generation"] != current["metadata"]["generation"] + 1:
             raise ValueError("expected one new generation")
@@ -114,13 +138,13 @@ def exercise_updates(api, projects, resources):
         ordered = sorted(project.updated, key=lambda o: o["kind"] != "ConfigMap")
         originals = {target(o): api.request(target(o)) for o in ordered}
         for obj in ordered:
-            revision(previous[target(obj)], project.name, obj)
+            revision(previous[target(obj)], project.name, obj, project.revision)
         if project.name == "waddle":
             record, cr = (api.request(target(o)) for o in ordered)
             check_coordinates(record, cr)
         for obj in ordered:
             prior = previous[target(obj)]
-            revision(prior, project.name, prior)
+            revision(prior, project.name, prior, project.plan)
             key = "data" if prior["kind"] == "ConfigMap" else "spec"
             if api.request(target(obj))[key] != originals[target(obj)][key]:
                 raise ValueError(f"rollback lost fields in {target(obj)}")
@@ -168,7 +192,7 @@ def verify_waddle(api, objects, resources):
         raise ValueError("expected rejection of Waddle's placeholder digest")
 
 
-def verify(api, projects, crds):
+def verify(api, projects, crds, binary):
     """Caller must supply the private lab server, never an ambient kubeconfig."""
     if api.request("/api/v1/nodes")["items"]:
         raise RuntimeError("network bootstrap lab requires a node-free API")
@@ -178,16 +202,24 @@ def verify(api, projects, crds):
     crds = [d for d in crds if (d["spec"]["group"], d["spec"]["names"]["kind"]) in used]
     # No Flux controller runs here. It cannot prune a production inventory,
     # reach an external source or install a Helm chart.
+    owned = {obj["metadata"]["name"] for obj in objects if obj["kind"] == "Namespace"}
     wanted = {obj["metadata"]["namespace"] for obj in objects if "namespace" in obj["metadata"]}
-    wanted.update(obj["metadata"]["name"] for obj in objects if obj["kind"] == "Namespace")
-    wanted.update(p.ir["domain"]["controlNamespace"] for p in projects)
-    for name in sorted(wanted - {"default", "kube-system", "kube-public"}):
+    wanted.update(p.plan.ir["domain"]["controlNamespace"] for p in projects)
+    for name in sorted(wanted - owned - {"default", "kube-system", "kube-public"}):
         apply(api, "/api/v1/namespaces/" + name,
               {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": name}})
     establish(api, crds)
+    # A controller must create its own namespaces before an administrator
+    # can bind the namespaced grants. Seeding them as admin masks ownership
+    # bugs and can cause a real preflight to reject the first release.
+    foundations = {"Namespace", "CustomResourceDefinition"}
     for project in projects:
-        bind_controller(api, project)
-        establish(api, [obj for obj in project.objects if obj["kind"] == "CustomResourceDefinition"], project.name)
+        bind_controller(api, project, bootstrap=True)
+        initial = [obj for obj in project.objects if obj["kind"] in foundations]
+        native.apply(binary, api, project.name, project.plan, initial)
+        establish(api, [o for o in initial if o["kind"] == "CustomResourceDefinition"], installed=True)
+    for project in projects:
+        bind_controller(api, project, bootstrap=False)
     resources = discovery(api, objects)
     evidence = {}
     if "waddle" in users:
@@ -195,32 +227,35 @@ def verify(api, projects, crds):
         evidence.update(placeholderDigest="rejected", diskPoolSchema="mayastor-operator-diskpool:v2.10.0")
     targets = set()
     for project in projects:
-        for resource in project.ir["resources"]:
+        for resource in project.plan.ir["resources"]:
             identity = (resource["apiVersion"], resource["kind"])
             descriptor = resource.get("apiResource")
             mapping = resources[identity]
             if descriptor and (descriptor["plural"] != mapping["name"] or
                                (descriptor["scope"] == "Namespaced") != mapping["namespaced"]):
                 raise ValueError(f"incorrect API mapping for {identity}")
-        for obj in sorted(project.objects, key=lambda o: o["kind"] in ("RoleBinding", "ClusterRoleBinding")):
-            mapping = resources[(obj["apiVersion"], obj["kind"])]
-            target = path(obj, mapping)
-            if target in targets:
-                raise ValueError(f"two owners at {target}")
-            targets.add(target)
-            first = apply(api, target, obj, project.name)
-            again = apply(api, target, obj, project.name)
+        ordered = sorted(project.objects, key=lambda o: o["kind"] in ("RoleBinding", "ClusterRoleBinding"))
+        paths = [path(obj, resources[(obj["apiVersion"], obj["kind"])]) for obj in ordered]
+        if len(set(paths)) != len(paths) or targets.intersection(paths):
+            raise ValueError(f"duplicate ownership in {project.name}")
+        targets.update(paths)
+        native.apply(binary, api, project.name, project.plan,
+                     [o for o in ordered if o["kind"] not in foundations])
+        first = {target: api.request(target) for target in paths}
+        native.apply(binary, api, project.name, project.plan, ordered)
+        for target, prior in first.items():
             observed = api.request(target)
-            if any(v["metadata"]["uid"] != first["metadata"]["uid"] or
-                   v["metadata"].get("generation") != first["metadata"].get("generation") or
-                   v.get("spec") != first.get("spec") or v.get("data") != first.get("data")
-                   for v in [again, observed]):
+            for key in ("uid", "generation", "resourceVersion"):
+                if observed["metadata"].get(key) != prior["metadata"].get(key):
+                    raise ValueError(f"unexpected {key} change on reapply of {target}")
+            if any(observed.get(key) != prior.get(key) for key in ("spec", "data")):
                 raise ValueError(f"unstable API readback for {target}")
     if "guardrails" in users:
         restricted_pod(api, objects)
         evidence.update(restrictedPod="accepted", privilegedVariant="rejected")
-    exercise_updates(api, projects, resources)
+    exercise_updates(api, projects, resources, binary)
     return {"server": api.request("/version")["gitVersion"], "strictApplyAndReadback": len(targets),
+            "nativeOwnershipAndNoOp": len(targets),
             "apiUpdateAndRollback": [p.name for p in projects if p.updated],
             "controllerIdentities": users, "unownedNamespacesDenied": len(projects),
             "operatorSchemas": len(crds),

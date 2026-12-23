@@ -9,8 +9,11 @@ import "./example-types.ts";
 const root = resolve(import.meta.dir, "..");
 process.chdir(root);
 const aps = resolve(process.env.APSIDES_CLI ?? "target/debug/aps");
-const [flag, output, ...extra] = process.argv.slice(2);
-assert(!flag || (flag === "--output" && output && !extra.length), "expected [--output FRESH_DIRECTORY]");
+const args = process.argv.slice(2);
+const api = args[0] === "--api";
+if (api) args.shift();
+const [flag, output, ...extra] = args;
+assert(!flag || (flag === "--output" && output && !extra.length), "expected [--api] [--output FRESH_DIRECTORY]");
 mkdirSync("work", {recursive: true});
 const work = output ? resolve(output) : mkdtempSync(join(root, "work/examples-"));
 if (output) mkdirSync(work);
@@ -137,8 +140,12 @@ try {
   catalog.sources.application.lockDigest = sha("examples/fleet/signals/apsides.lock.json");
   const catalogPath = join(directory, "signals.json");
   writeFileSync(catalogPath, JSON.stringify(catalog));
-  const plan = cli("fleet", "resolve", "--catalog", catalogPath, "--platform", join(directory, "platform.json"),
-    "--snapshots", join(directory, "snapshots"));
+  // Resolving the next catalog requires fresh evidence even if the seven
+  // preceding builds took longer than the observation window.
+  const capture = join(directory, "signal-environment");
+  execFileSync("python3", ["examples/fleet/demo.py", "--fixtures-only", "--output", capture]);
+  const plan = cli("fleet", "resolve", "--catalog", catalogPath, "--platform", join(capture, "platform.json"),
+    "--snapshots", join(capture, "snapshots"));
   const planPath = join(directory, "signal-plan.json");
   writeFileSync(planPath, JSON.stringify(plan));
   const signal = join(directory, "signals");
@@ -149,6 +156,7 @@ try {
     clusterRequired: reports.reduce((n, r) => n + r.clusterRequired, 0) };
   writeFileSync(join(work, "examples.json"), JSON.stringify({ ...report, results: reports }, null, 2) + "\n");
   console.log(JSON.stringify(report));
+  if (api) execFileSync("python3", ["-B", "compatibility/example_check.py", "--artifacts", work], {stdio: "inherit"});
 } finally {
   if (!output) rmSync(work, {recursive: true, force: true});
 }

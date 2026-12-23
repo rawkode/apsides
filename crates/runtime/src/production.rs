@@ -1930,6 +1930,7 @@ fn condition_for(resource: &Resource, error: &RuntimeError) -> RuntimeCondition 
     let reason = match error {
         RuntimeError::Platform(platform::Error::Inactive) => "activation-not-active",
         RuntimeError::Platform(_) => "authority-verification-failed",
+        RuntimeError::OwnershipConflict { .. } => "ownership-conflict",
         RuntimeError::Kubernetes(message) if message.contains("conflict") => {
             "field-or-version-conflict"
         }
