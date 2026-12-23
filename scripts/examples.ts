@@ -136,11 +136,13 @@ function check(program: string, artifact: string, digest: string) {
     }
     const source = join(project, "program.tsx");
     writeFileSync(source, readFileSync(program, "utf8")
+      .replace('site("stable-site", 8080)', 'site("stable-site", 80)')
       .replace('concurrencyPolicy: "Forbid"', 'concurrencyPolicy: "Allow"')
       .replace('activeDeadlineSeconds: 600', 'activeDeadlineSeconds: 601'));
     const denied = spawnSync(aps, ["preview", "--source", source, "--diagnostics"], {encoding: "utf8"});
     assert.equal(denied.status, 1);
     assert.equal(denied.stdout, "");
+    assert.match(denied.stderr, /\[network\/service-ports\].*spec\.ports\[0\]\.port/);
     assert.match(denied.stderr, /program\.tsx:\d+:\d+ \[platform\/scheduled-checks\].*spec\.concurrencyPolicy/);
     assert.match(denied.stderr, /\[platform\/scheduled-checks\].*spec\.jobTemplate\.spec\.activeDeadlineSeconds/);
   }

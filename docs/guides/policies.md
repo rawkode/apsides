@@ -141,6 +141,7 @@ const redundancy = resourcePolicy("platform/multiple-replicas", Deployment, ({ d
 export const rules = [
   ...policyProfiles.production,
   policies.serviceSelectors,
+  policies.servicePorts,
   requireLabels("app.kubernetes.io/name", "app.kubernetes.io/managed-by"),
   redundancy,
 ];
@@ -208,6 +209,15 @@ Select this rule only for a release that owns the namespaces. Similarly,
 `policies.serviceSelectors` checks for matching Pod or workload labels in
 the same namespace. Enable it for complete inventories. A selectorless
 Service or a Service backed by a different release needs a different review.
+
+Add `policies.servicePorts` to require a matching container port and protocol
+on **every** selected Pod or workload template. The rule resolves named and
+numeric targets on regular containers and on init containers with
+`restartPolicy: Always`. It defaults the protocol to TCP. This is stricter
+than Kubernetes, which allows a numeric target without a declared port.
+For a headless Service, it also requires the Service port to match the
+resolved container port. Clients using DNS connect directly to Pod IPs.
+Pair it with `serviceSelectors` to catch an empty set of backends.
 
 Rules run synchronously on the frozen desired plan during both isolated
 evaluations. They cannot change it. Use unique rule IDs and short messages
