@@ -252,7 +252,7 @@ pub struct Lock {
     #[arg(long, conflicts_with = "modules")]
     pub refresh: bool,
     /// With --refresh, accept changes only to already locked *.values.json files.
-    #[arg(long, requires = "refresh")]
+    #[arg(long, requires = "refresh", conflicts_with = "modules")]
     pub values_only: bool,
 }
 
@@ -281,7 +281,11 @@ pub struct CrdsFetch {
 #[derive(Args, Debug)]
 pub struct Check {
     /// Compiled IR to validate offline.
-    #[arg(long, conflicts_with = "source", required_unless_present = "source")]
+    #[arg(
+        long,
+        required_unless_present = "source",
+        conflicts_with_all = ["source", "fixture", "crds", "diagnostics"]
+    )]
     pub ir: Option<PathBuf>,
     /// Check a locked TSX source including its handler contracts.
     #[arg(long)]
@@ -309,16 +313,33 @@ pub struct Lint {
     #[arg(long, conflicts_with_all = ["source", "artifact"])]
     pub file: Option<PathBuf>,
     /// CRDs or Kubernetes `APIResourceList` documents for --file.
-    #[arg(long, requires = "file")]
+    #[arg(long, requires = "file", conflicts_with_all = ["source", "artifact"])]
     pub api_resources: Option<PathBuf>,
     /// Default namespace for namespaced objects in --file.
-    #[arg(long, requires = "file", default_value = "default")]
+    #[arg(
+        long,
+        requires = "file",
+        conflicts_with_all = ["source", "artifact"],
+        default_value = "default"
+    )]
     pub namespace: String,
     /// Allow and report the same built-in conversions as aps import --normalize.
-    #[arg(long, requires = "file")]
+    #[arg(long, requires = "file", conflicts_with_all = ["source", "artifact"])]
     pub normalize: bool,
+    /// Write the policy decision as JSON or a SARIF 2.1.0 code scanning report.
+    #[arg(long, value_enum, default_value_t = LintFormat::Json)]
+    pub format: LintFormat,
+    /// Prefix artifact source locations with this project directory for SARIF.
+    #[arg(long, requires = "artifact", conflicts_with_all = ["source", "file"])]
+    pub source_root: Option<PathBuf>,
     #[command(flatten)]
     pub policy: PolicyOptions,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LintFormat {
+    Json,
+    Sarif,
 }
 
 #[derive(Args, Debug)]
@@ -397,7 +418,11 @@ pub enum Mode {
 #[derive(Args, Debug)]
 pub struct Test {
     /// Compiled IR whose scenario plan to run.
-    #[arg(long, required_unless_present = "release", conflicts_with = "release")]
+    #[arg(
+        long,
+        required_unless_present = "release",
+        conflicts_with_all = ["release", "cluster", "fixture_image", "crds", "keep_cluster"]
+    )]
     pub ir: Option<PathBuf>,
     /// Fixture release whose scenario plan to run.
     #[arg(long)]
@@ -610,7 +635,15 @@ mod tests {
             .is_ok()
         );
         assert!(parse(&["check", "--ir", "ir.json", "--fixture"]).is_err());
+        assert!(parse(&["check", "--ir", "ir.json", "--diagnostics"]).is_err());
         assert!(parse(&["check", "--source", "p.tsx", "--crd", "a"]).is_err());
+    }
+
+    #[test]
+    fn values_only_refresh_cannot_select_new_modules() {
+        assert!(parse(&["lock", "--values-only", "--refresh"]).is_ok());
+        assert!(parse(&["lock", "--values-only"]).is_err());
+        assert!(parse(&["lock", "--values-only", "--modules", "other.ts"]).is_err());
     }
 
     #[test]
@@ -730,6 +763,19 @@ mod tests {
         assert!(
             parse(&["test", "--ir", "i", "--cluster", "--output", "o"]).is_err(),
             "raw IR has no controller image to run"
+        );
+        assert!(
+            parse(&[
+                "test",
+                "--ir",
+                "i",
+                "--cluster",
+                "--fixture-image",
+                "f.tar",
+                "--output",
+                "o"
+            ])
+            .is_err()
         );
         assert!(
             parse(&["test", "--release", "r", "--cluster", "--output", "o"]).is_err(),

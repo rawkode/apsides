@@ -25,6 +25,8 @@ its jobs complete on the candidate under review.
   built-ins, CRDs and cross-resource checks. `aps lint --artifact` independently
   verifies the artifact and applies a built-in profile. Add `--rules` to
   evaluate a separately locked platform policy against the verified data.
+  `aps lint --file` checks a YAML or JSON inventory. `--format sarif`
+  reports findings on their original manifest or TSX source lines.
   These checks do not observe admission mutations or authorize a deployment.
 - `aps init` creates a starter project with a local SDK and TypeScript configuration.
   `aps crds fetch` generates ignored, importable types from a pinned CRD source.
@@ -277,9 +279,10 @@ its jobs complete on the candidate under review.
 ## Verified boundaries
 
 The [GitOps rehearsal](../guides/gitops.md) runs the native reconciler on
-two separate Kubernetes 1.34.3 APIs under generated RBAC. It checks 59
+two separate Kubernetes 1.34.3 APIs under generated RBAC. It checks 98
 Academy objects, five additional objects for the restricted site and 94
-Waddle objects. The Waddle installer needs permissions it delegates to the
+Waddle objects. A separate identity supplies a fixed public path to a
+metadata-only Secret in the Academy lab. The Waddle installer needs permissions it delegates to the
 operator. It can create other ConfigMaps. The separate image release
 publisher is restricted to one named ConfigMap.
 
