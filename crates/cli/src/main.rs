@@ -41,6 +41,7 @@ fn dispatch(command: Command) -> Result<()> {
     match command {
         Command::Fleet { command } => commands::fleet::command(&command),
         Command::Init(arguments) => commands::init::command(&arguments),
+        Command::Prepare(arguments) => commands::manifests::prepare(&arguments),
         Command::Import(arguments) => commands::manifests::import(&arguments),
         Command::Render(arguments) => commands::manifests::render(&arguments),
         Command::Lock(arguments) => commands::lock::command(&arguments),

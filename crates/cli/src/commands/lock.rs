@@ -7,6 +7,9 @@ use crate::{Result, bun, cli};
 pub fn command(arguments: &cli::Lock) -> Result<()> {
     let mut command = bun::script("source-lock.ts")?;
     command.arg(std::path::absolute(&arguments.source)?);
+    if arguments.refresh {
+        command.arg("--refresh");
+    }
     for module in &arguments.modules {
         command.arg(std::path::absolute(module)?);
     }

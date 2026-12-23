@@ -32,7 +32,17 @@ def check(aps, root, name, bundle, discovery):
     requested = sources.documents(stream)
     imported = json.loads(run("import", "--id", name, "--directory", project,
                               "--api-resources", discovery, data=stream))
-    compiled = json.loads(run("compile", "--source", project / "program.tsx", "--output", artifact))
+    # Recreate the project from its tracked files, as it would arrive in CI.
+    checkout = root / (name + "-checkout")
+    checkout.mkdir()
+    for source in ("apsides.lock.json", "program.tsx", "tsconfig.json", ".gitignore"):
+        shutil.copyfile(project / source, checkout / source)
+    definitions = json.loads(discovery.read_text())
+    definitions["items"].extend(obj for obj in requested if obj["kind"] == "CustomResourceDefinition")
+    inputs = root / (name + "-schemas.json")
+    inputs.write_text(json.dumps(definitions))
+    run("prepare", "--directory", checkout, "--api-resources", inputs)
+    compiled = json.loads(run("compile", "--source", checkout / "program.tsx", "--output", artifact))
     verified = json.loads(run("verify", "--artifact", artifact))
     if verified["status"] != "integrity-verified" or any(
             receipt["irDigest"] != imported["irDigest"] for receipt in (compiled, verified)):

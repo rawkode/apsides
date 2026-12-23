@@ -1,10 +1,10 @@
 /** Convert local, rendered Kubernetes objects to a typed, explicit TSX project. */
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isScalar, parseAllDocuments, stringify, visit } from "yaml";
 import { generateCrdTypes } from "./crds.ts";
-import { writeSourceLock } from "./source-lock.ts";
+import { parseCanonicalLock, writeSourceLock } from "./source-lock.ts";
 
 type ObjectValue = Record<string, unknown>;
 interface Mapping {
@@ -27,7 +27,7 @@ const sha = (value: string) => "sha256:" + createHash("sha256").update(value).di
 const object = (value: unknown): value is ObjectValue => value !== null && typeof value === "object" && !Array.isArray(value);
 const isCrd = (v: ObjectValue) => v.apiVersion === "apiextensions.k8s.io/v1" && v.kind === "CustomResourceDefinition";
 const gvk = (value: ObjectValue): string => {
-  if (typeof value.apiVersion !== "string" || !/^(?:[a-z0-9.-]+\/)?[a-z0-9-]+$/.test(value.apiVersion)
+  if (typeof value.apiVersion !== "string" || !/^(?:[a-z0-9][a-z0-9.-]*\/)?[a-z0-9][a-z0-9-]*$/.test(value.apiVersion)
     || typeof value.kind !== "string" || !/^[A-Z][A-Za-z0-9]{0,62}$/.test(value.kind)) {
     return fail("expected a Kubernetes apiVersion and kind");
   }
@@ -121,6 +121,36 @@ async function mappings(definitions: ObjectValue[]) {
   return known;
 }
 
+// Derive every output path from a validated, served GVK. A source lock is
+// never an instruction to write to an arbitrary path.
+function crdPath(mapping: Mapping) {
+  return `.aps/crds/${mapping.apiVersion}/${mapping.kind}.ts`;
+}
+
+async function materialize(directory: string, mapping: Mapping, expected?: string) {
+  const types = await generateCrdTypes(mapping.crd!, mapping.kind, mapping.apiVersion.split("/")[1]);
+  if (expected !== undefined && sha(types) !== "sha256:" + expected) {
+    return fail(`CRD type digest differs from source lock for ${mapping.kind}`);
+  }
+  const file = join(directory, crdPath(mapping));
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, types, {flag: "wx"});
+  return file;
+}
+
+/** Rehydrate the imported project's ignored types from the same local CRDs. */
+export async function prepareProject(directory: string, request: { lock: string; discovery?: string }) {
+  const lock = parseCanonicalLock(request.lock);
+  const registry = await mappings(objects(request.discovery ?? ""));
+  const generated = new Map([...registry.values()].filter(m => m.crd).map(m => [crdPath(m), m]));
+  for (const input of lock.inputs) {
+    if (!input.path.startsWith(".aps/crds/") || input.path.split("/").length !== 5) continue;
+    const mapping = generated.get(input.path);
+    if (!mapping) return fail("provide the imported project’s original CRDs with --api-resources");
+    await materialize(directory, mapping, input.sha256);
+  }
+}
+
 function attribute(name: string, value: unknown, indent: number): string {
   if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) return fail("invalid TSX attribute name");
   const literal = JSON.stringify(value, null, 2).replaceAll("\n", "\n" + " ".repeat(indent));
@@ -176,12 +206,8 @@ export async function importProject(directory: string, request: Request) {
     if (mapping.module) {
       path = `@apsides/kubernetes/${mapping.module}`;
     } else if (crd) {
-      path = `./.aps/crds/${name}.ts`;
-      const types = await generateCrdTypes(crd, kind, apiVersion.split("/")[1]);
-      await mkdir(join(directory, ".aps/crds"), { recursive: true });
-      const file = join(directory, path);
-      await writeFile(file, types, {flag: "wx"});
-      modules.push(file);
+      path = "./" + crdPath(mapping);
+      modules.push(await materialize(directory, mapping));
     } else {
       const descriptor = { apiVersion, kind, apiResource: { plural, scope, schemaSha256: mapping.digest } };
       const props = [...fields].sort().map(field => `readonly ${JSON.stringify(field)}?: Json`);
@@ -214,8 +240,9 @@ if (import.meta.main) {
     const [mode, directory] = process.argv.slice(2);
     const input = JSON.parse(await Bun.stdin.text());
     if (mode === "import" && directory) await importProject(directory, input);
+    else if (mode === "prepare" && directory) await prepareProject(directory, input);
     else if (mode === "yaml") await Bun.write(Bun.stdout, yamlStream(input));
-    else fail("expected import or yaml");
+    else fail("expected import, prepare or yaml");
   } catch (error) {
     console.error("aps: " + (error instanceof InputError ? error.message : "manifest processing failed"));
     process.exitCode = 1;
