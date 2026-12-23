@@ -14,10 +14,10 @@ import yaml
 
 # Only these directories are ever materialised for review. No chart,
 # component, build script, workflow or controller from a checkout is executed.
-TARTAN_BASE = "797c477bd57e44d2d2658780a4f7c4ee99dc748d"
+TARTAN_BASE = "06c2c8f7b0e04ec6c9d3f4b4b2af882122814f42"
 TARTAN_ROOT = "projects/tartan/gitops"
 PROJECTS = {
-    "academy": ("rawkode-academy/rawkode-academy", "32890d005a20983db02192934b3cb52c63ebbc86",
+    "academy": ("rawkode-academy/rawkode-academy", "05c31c44aaa25f3aa0496b42bbe2f1fd4ed5fe3a",
                 ("projects/rawkode.cloud/gitops", TARTAN_ROOT, "projects/rawkode.cloud/manifests")),
     "waddle": ("waddle-social/waddle", "09208bb21aaba76767b4c5cb7b3f27a190c4060e",
                ("infrastructure/waddle.cloud/gitops",)),
@@ -227,7 +227,7 @@ def projects(cache, kubectl, directory):
     from pins import OFFLINE
 
     verify_file(kubectl, OFFLINE["kubectl"][1])
-    for project, count in (("academy", 2), ("waddle", 16)):
+    for project, count in (("academy", 3), ("waddle", 16)):
         _, commit, selected = PROJECTS[project]
         paths = roots(cache / project, directory / project, commit, selected)
         bundles = {(p.parent.name if p.name == "gitops" else p.name):
@@ -238,6 +238,6 @@ def projects(cache, kubectl, directory):
         if project == "academy":
             roots(cache / project, directory / "academy-base", TARTAN_BASE, [TARTAN_ROOT])
             # Keep the rendered network stack and the OCI bootstrap separate
-            # from the two application roots. cilium-values.yaml is Helm input.
+            # from the three GitOps roots. cilium-values.yaml is Helm input.
             base = directory / project / "projects/rawkode.cloud/manifests"
             yield "bootstrap", {name: (base / name).read_text() for name in ("cilium.yaml", "flux-sync.yaml")}

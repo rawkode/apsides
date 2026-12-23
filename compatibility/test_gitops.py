@@ -1,12 +1,13 @@
 """Reject stale, incomplete or overbroad release evidence without running a cluster."""
 from copy import deepcopy
+import json
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples/fleet/lab"))
-from gitops import reconcile, tartan, waddle
+from gitops import academy, reconcile, sources, tartan, waddle
 from gitops.reconcile import CONFIG, GROUP, NAMESPACE, OWNER, RELEASE, REPOSITORIES, SYNCS, converged
 
 REPOSITORY = REPOSITORIES + RELEASE
@@ -67,6 +68,34 @@ class WaddleEvidence(unittest.TestCase):
             inspect()
 
 
+class AcademyInputs(unittest.TestCase):
+    def test_only_the_exact_public_path_stays_outside_the_plan(self):
+        secret = deepcopy(academy.PATH_SECRET)
+        text = json.dumps(secret)
+        projected = sources.documents(academy.platform(text))
+        self.assertEqual(projected, [{k: v for k, v in secret.items() if k != "stringData"}])
+        for other in ({"stringData": {"path": "changed"}}, {"data": {"key": "AA=="}},
+                      {"metadata": {"namespace": "other", "name": secret["metadata"]["name"]}}):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "unexpected Secret"):
+                academy.platform(text + "\n---\n" + json.dumps({**secret, **other}))
+        for wrong in ("", text + "\n---\n" + text):
+            with self.assertRaisesRegex(ValueError, "exactly once"):
+                academy.platform(wrong)
+
+    def test_tartan_pins_each_image_and_the_telemetry_revision(self):
+        ref = academy.IMAGE + ":reviewed"
+        revision = {"name": "TARTAN_REVISION", "value": "reviewed"}
+        containers = [{"image": ref, "env": [revision]}, {"image": ref}, {"image": ref}]
+        pod = {"containers": containers[:1], "initContainers": containers[1:]}
+        app = {"metadata": {"namespace": academy.NAMESPACE}, "spec": {"template": {"spec": pod}}}
+        academy.check_release(app, ref, "reviewed")
+        for container in containers:
+            with patch.dict(container, image=academy.IMAGE + ":latest"), self.assertRaises(ValueError):
+                academy.check_release(app, ref, "reviewed")
+        with patch.dict(revision, value="stale"), self.assertRaises(ValueError):
+            academy.check_release(app, ref, "reviewed")
+
+
 class TartanEvidence(unittest.TestCase):
     def test_defaulted_fields_must_preserve_declared_types_and_order(self):
         desired = {"spec": {"replicas": 1, "containers": [{"name": "a"}, {"name": "b"}]}}
@@ -80,10 +109,15 @@ class TartanEvidence(unittest.TestCase):
 
     def test_config_rotation_must_reach_the_pod_template(self):
         name = "tartan-config-test"
-        config = {"kind": "ConfigMap", "metadata": {"name": name}, "data": {"forge.cue": "package forge"}}
+        config = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name},
+                  "data": {"forge.cue": "package forge"}}
         volume = {"configMap": {"name": name}}
-        deployment = {"kind": "Deployment", "spec": {"template": {"spec": {"volumes": [volume]}}}}
-        self.assertEqual(tartan.config_name([config, deployment]), name)
+        deployment = {"apiVersion": "apps/v1", "kind": "Deployment",
+                      "metadata": {"name": "tartan", "namespace": academy.NAMESPACE},
+                      "spec": {"template": {"spec": {"volumes": [volume]}}}}
+        unrelated = [{**config, "metadata": {"name": "tartan-env-test"}},
+                     {**deployment, "metadata": {"name": "tartan-collector", "namespace": academy.NAMESPACE}}]
+        self.assertEqual(tartan.config_name([*unrelated, config, deployment]), name)
         volume["configMap"]["name"] = "tartan-config-previous"
         with self.assertRaisesRegex(ValueError, "does not use"):
             tartan.config_name([config, deployment])

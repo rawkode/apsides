@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from . import sources
+from . import academy, sources
 
 
 def canonical(objects):
@@ -45,31 +45,111 @@ def review_rotation(comparison, before, after):
     old, base = before
     new, head = after
     delta = comparison["desired"]
-    paths = ["/spec/template/spec/containers/0/image", "/spec/template/spec/initContainers/0/image",
-             "/spec/template/spec/volumes/1/configMap/name"]
+    paths = sorted(academy.IMAGE_PATHS | {academy.REVISION_PATH, "/spec/template/spec/volumes/1/configMap/name"})
     changes = sorted((obj["change"], obj["kind"], obj["name"], obj["paths"])
                      for obj in delta["changes"])
     if (old == new or delta["baseIrDigest"] != base or delta["headIrDigest"] != head
-            or any(obj["namespace"] != "tartan" or obj["truncated"] for obj in delta["changes"])
+            or any(obj["namespace"] != academy.NAMESPACE or obj["truncated"] for obj in delta["changes"])
             or changes != [("added", "ConfigMap", new, []), ("changed", "Deployment", "tartan", paths),
                            ("removed", "ConfigMap", old, [])]):
         raise ValueError("unexpected Tartan configuration diff")
     verbs = [{"verb": verb, "namesAdded": [new], "namesRemoved": [old]} for verb in ("create", "list", "patch")]
-    changed = {"apiGroup": "", "resource": "configmaps", "namespace": "tartan", "verbsChanged": verbs}
+    changed = {"apiGroup": "", "resource": "configmaps", "namespace": academy.NAMESPACE, "verbsChanged": verbs}
     if comparison["diff"]["permissions"] != {"added": [], "removed": [], "changed": [changed]}:
         raise ValueError("unexpected Tartan permissions diff")
 
 
+def cloud_publication(root, bundles, stages):
+    """One OCI artifact with two separate Flux ownership boundaries."""
+    dest = root / "cloud-platform-publication"
+    dest.mkdir()
+    shutil.copytree(stages["cloud-platform"], dest / "platform")
+    shutil.copytree(stages["cloud-config"], dest / "config")
+    # Keep the two receipted roots intact. The reviewed outer overlay only
+    # supplies a path string to an otherwise metadata-only Secret.
+    (dest / "kustomization.yaml").write_text(json.dumps({
+        "apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization", "resources": ["platform"],
+        "patches": [{"patch": json.dumps(academy.PATH_SECRET)}],
+    }) + "\n")
+    for directory, name in ((dest, "rawkode.cloud"), (dest / "config", "config")):
+        rendered = sources.render_root(shutil.which("kubectl"), directory, root)
+        if canonical(sources.documents(rendered)) != canonical(sources.documents(bundles[name])):
+            raise ValueError(f"published cloud platform changed the {name} inventory")
+
+
+def pinned_tartan(run, root, stream, discovery):
+    """Separate a one-time image review from routine application promotions."""
+    app = Path(__file__).with_name("academy.parameters.json")
+    companions = app.with_name("companions.parameters.json")
+    baseline = root / "tartan-baseline.parameters.json"
+    baseline.write_text(json.dumps({**json.loads(app.read_bytes()), **json.loads(companions.read_bytes())}))
+    project = root / "tartan-pinned-job"
+    source = project / "program.tsx"
+    values = project / "release.values.json"
+    run("import", "--id", "tartan", "--directory", project, "--api-resources", discovery,
+        "--parameters", baseline, data=stream)
+    options = json.loads(values.read_bytes())
+    original = root / "tartan-before-pinning"
+    run("compile", "--source", source, "--output", original)
+    prior = original
+    # Synthetic pins exercise field selection and policy without downloading
+    # upstream images. No resulting artifact leaves this rehearsal.
+    def pin(image, label):
+        return image.rsplit(":", 1)[0] + "@sha256:" + hashlib.sha256(("lab:" + label).encode()).hexdigest()
+
+    options.update(TARTAN_ENGINE_IMAGE=pin(options["TARTAN_ENGINE_IMAGE"], "engine"),
+                   OTEL_COLLECTOR_IMAGE=pin(options["OTEL_COLLECTOR_IMAGE"], "collector"))
+    for stage, parameters in (("baseline", baseline), ("app", app)):
+        revision = hashlib.sha256(("lab:revision:" + stage).encode()).hexdigest()[:40]
+        options.update(TARTAN_IMAGE=pin(academy.IMAGE, stage), TARTAN_REVISION=revision)
+        values.write_text(json.dumps(options, indent=2) + "\n")
+        run("lock", "--source", source, "--refresh", "--values-only")
+        artifact = root / f"tartan-pinned-{stage}"
+        digest = json.loads(run("compile", "--source", source, "--output", artifact))["irDigest"]
+        lint = json.loads(run("lint", "--artifact", artifact, "--profile", "gitops"))
+        if lint["irDigest"] != digest or lint["status"] != "passed":
+            raise ValueError("pinned Tartan release failed GitOps policy")
+        if stage == "baseline":
+            blocked = root / "tartan-unreviewed-companions"
+            try:
+                run("render", "--base", prior, "--artifact", artifact, "--parameters", app,
+                    "--directory", blocked, capture_error=True)
+            except subprocess.CalledProcessError as error:
+                if (error.returncode != 1 or "promotion changed an unselected field" not in error.stderr
+                        or error.stdout or blocked.exists()):
+                    raise
+            else:
+                raise ValueError("application job could replace the collector or engine")
+        expected = sources.documents(stream)
+        for obj in expected:
+            if obj["kind"] not in ("Deployment", "StatefulSet"):
+                continue
+            name = obj["metadata"]["name"]
+            pod = obj["spec"]["template"]["spec"]
+            key = {"tartan": "TARTAN_IMAGE", "tartan-collector": "OTEL_COLLECTOR_IMAGE",
+                   "tartan-engine": "TARTAN_ENGINE_IMAGE"}[name]
+            for container in [*pod.get("initContainers", []), *pod["containers"]]:
+                container["image"] = options[key]
+            if name == "tartan":
+                pod["containers"][0]["env"][0]["value"] = revision
+                academy.check_release(obj, options[key], revision)
+        kustomize(run, artifact, digest, expected, policy=lint, promotion=(prior, parameters))
+        print(json.dumps({"tartanPinned": stage, "irDigest": digest, "policy": "passed"}), flush=True)
+        prior = artifact
+
+
 def academy_jobs(run, root, bundles, discovery):
-    """Keep the two independent Academy publication and pruning boundaries."""
+    """Keep the two publication jobs and all three pruning boundaries."""
     head = sources.PROJECTS["academy"][1]
     previous = root / "academy-base" / sources.TARTAN_ROOT
     old = sources.render_root(shutil.which("kubectl"), previous, root)
     builds = []
-    for name, stream, count, sha in (("cloud-platform", bundles["rawkode.cloud"], 5, head),
-                                     ("tartan-base", old, 7, sources.TARTAN_BASE),
-                                     ("tartan", bundles["tartan"], 7, head)):
-        tartan = name != "cloud-platform"
+    stages = {}
+    for name, stream, count, sha in (("cloud-platform", academy.platform(bundles["rawkode.cloud"]), 23, head),
+                                     ("cloud-config", bundles["config"], 7, head),
+                                     ("tartan-base", old, 21, sources.TARTAN_BASE),
+                                     ("tartan", bundles["tartan"], 21, head)):
+        tartan = name.startswith("tartan")
         project = root / f"{name}-job"
         source = project / "program.tsx"
         options = ["--parameters", Path(__file__).with_name("academy.parameters.json")] if tartan else []
@@ -84,14 +164,16 @@ def academy_jobs(run, root, bundles, discovery):
             copy = root / f"{name}-workflow"
             shutil.copytree(original, copy)
             deployment = copy / "deployment.yaml"
-            image = "ghcr.io/rawkode-academy/tartan:"
+            image = academy.IMAGE + ":"
             template = deployment.read_text()
             values = project / "release.values.json"
-            if template.count(image + "latest") != 2 or json.loads(values.read_bytes()) != {"TARTAN_IMAGE": image + "latest"}:
+            if (template.count(image + "latest") != 3 or template.count("value: latest") != 1 or
+                    json.loads(values.read_bytes()) != {"TARTAN_IMAGE": image + "latest", "TARTAN_REVISION": "latest"}):
                 raise ValueError("unexpected Tartan publication inputs")
-            deployment.write_text(template.replace(image + "latest", image + sha))
+            deployment.write_text(template.replace(image + "latest", image + sha)
+                                  .replace("value: latest", "value: " + sha))
             stream = sources.render_root(shutil.which("kubectl"), copy, root)
-            values.write_text(json.dumps({"TARTAN_IMAGE": image + sha}) + "\n")
+            values.write_text(json.dumps({"TARTAN_IMAGE": image + sha, "TARTAN_REVISION": sha}) + "\n")
             run("lock", "--source", source, "--refresh", "--values-only")
         expected = sources.documents(stream)
         if len(expected) != count:
@@ -99,7 +181,11 @@ def academy_jobs(run, root, bundles, discovery):
         artifact = root / f"{name}-release"
         digest = json.loads(run("compile", "--source", source, "--output", artifact))["irDigest"]
         if tartan:
-            [config] = [o["metadata"]["name"] for o in expected if o["kind"] == "ConfigMap"]
+            [config] = [o["metadata"]["name"] for o in expected if o["kind"] == "ConfigMap"
+                        and o["metadata"]["name"].startswith("tartan-config-")]
+            [app] = [r for r in json.loads((artifact / "ir.json").read_bytes())["resources"]
+                     if r["kind"] == "Deployment" and r["desired"]["metadata"]["name"] == "tartan"]
+            academy.check_release(app["desired"], image + sha, sha)
             builds.append((config, digest))
             # A Git commit tag still allows a registry writer to replace
             # an image. Demonstrating parity must not relax this policy.
@@ -107,9 +193,11 @@ def academy_jobs(run, root, bundles, discovery):
                 run("lint", "--artifact", artifact, "--profile", "gitops")
             except subprocess.CalledProcessError as error:
                 lint = json.loads(error.stdout)
-                paths = {f["path"] for f in lint["findings"] if f["policy"] == "supply-chain/images"}
+                paths = {f["path"] for f in lint["findings"]
+                         if f["policy"] == "supply-chain/images" and f["resource"] == app["id"]}
                 if (error.returncode != 1 or lint["status"] != "denied" or lint["irDigest"] != digest or
-                        paths != {f"spec.template.spec.{group}[0].image" for group in ("containers", "initContainers")}):
+                        paths != {"spec.template.spec.containers[0].image", "spec.template.spec.initContainers[0].image",
+                                  "spec.template.spec.initContainers[1].image"}):
                     raise
             else:
                 raise ValueError("a commit tag passed the digest policy")
@@ -125,11 +213,14 @@ def academy_jobs(run, root, bundles, discovery):
         elif digest != imported["irDigest"]:
             raise ValueError("the cloud platform import was not reproducible")
         stage = kustomize(run, artifact, digest, expected)
+        stages[name] = stage
         print(json.dumps({"academyRelease": name, "commit": sha, "irDigest": digest, "fluxRoot": stage.name,
                           "objects": count}), flush=True)
+    cloud_publication(root, bundles, stages)
     comparison = json.loads(run("diff", "--base", root / "tartan-base-release", "--head", root / "tartan-release",
                                 "--desired", "--format", "json"))
     review_rotation(comparison, *builds)
+    pinned_tartan(run, root, bundles["tartan"], discovery)
 
 
 def waddle_job(run, root, rendered, updated):

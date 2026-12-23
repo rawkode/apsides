@@ -11,7 +11,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from gitops import api, consumer, native, oci, sources
+from gitops import academy, api, consumer, native, oci, sources
 from gitops.publication import academy_jobs, canonical, kustomize, waddle_job
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,16 +47,17 @@ def candidate(run, checkout, artifact, name, rendered, original_digest):
     values = json.loads(data.read_bytes())
     desired = copy.deepcopy(rendered)
     if name == "academy":
-        image = "ghcr.io/rawkode-academy/tartan"
-        if values != {"TARTAN_IMAGE": image + ":latest"}:
+        if values != {"TARTAN_IMAGE": academy.IMAGE + ":latest", "TARTAN_REVISION": "latest"}:
             raise ValueError("unexpected Academy parameters")
-        values["TARTAN_IMAGE"] = image + "@sha256:" + hashlib.sha256(b"test-only:tartan").hexdigest()
+        digest = hashlib.sha256(b"test-only:tartan").hexdigest()
+        values.update(TARTAN_IMAGE=academy.IMAGE + "@sha256:" + digest, TARTAN_REVISION=digest[:40])
         [app] = [o for o in desired if o["kind"] == "Deployment" and o["metadata"]["name"] == "tartan"]
+        academy.check_release(app, academy.IMAGE + ":latest", "latest")
         pod = app["spec"]["template"]["spec"]
-        for kind in ("containers", "initContainers"):
-            pod[kind][0]["image"] = values["TARTAN_IMAGE"]
-        expected = {("Deployment", "tartan"): {"/spec/template/spec/containers/0/image",
-                                              "/spec/template/spec/initContainers/0/image"}}
+        for container in (pod["containers"][0], *pod["initContainers"]):
+            container["image"] = values["TARTAN_IMAGE"]
+        pod["containers"][0]["env"][0]["value"] = values["TARTAN_REVISION"]
+        expected = {("Deployment", "tartan"): academy.IMAGE_PATHS | {academy.REVISION_PATH}}
     else:
         [config] = [o for o in desired if o["kind"] == "ConfigMap"
                     and o["metadata"]["name"] == "waddle-next-server-image"]
@@ -118,7 +119,7 @@ def candidate(run, checkout, artifact, name, rendered, original_digest):
                 "--expect-ir-digest", original_digest)
     if name == "academy":
         # The historical Tartan tag would reintroduce a mutable image.
-        denied("no additional indirect risks", *rollback)
+        denied("promotion cannot replace a pinned container image", *rollback)
     else:
         restored = json.loads(run(*rollback, "--format", "json"))["items"]
         if canonical(restored) != canonical(rendered):
@@ -189,7 +190,21 @@ def check(aps, root, name, bundle, discovery):
 
     project = root / (name + "-project")
     artifact = root / (name + "-artifact")
-    stream = "\n---\n".join(bundle.values())
+    inputs = dict(bundle)
+    if name == "academy":
+        cloud = inputs["rawkode.cloud"]
+        inputs["rawkode.cloud"] = academy.platform(cloud)
+        blocked = root / "unfiltered-platform"
+        try:
+            run("import", "--id", "platform", "--directory", blocked, "--api-resources", discovery,
+                data=cloud, capture_error=True)
+        except subprocess.CalledProcessError as error:
+            if (error.returncode != 1 or "refusing to import Secret values" not in error.stderr
+                    or error.stdout or blocked.exists()):
+                raise
+        else:
+            raise ValueError("the platform Secret was imported with its payload")
+    stream = "\n---\n".join(inputs.values())
     requested = sources.documents(stream)
     options = ["--normalize"] if name == "bootstrap" else [
         "--parameters", ROOT / f"compatibility/gitops/{name}.parameters.json"]
@@ -222,7 +237,7 @@ def check(aps, root, name, bundle, discovery):
     if as_list["kind"] != "List" or as_list["apiVersion"] != "v1" or rendered != as_list["items"]:
         raise ValueError(f"{name} produced different List and YAML streams "
                          f"({len(as_list['items'])} items and {len(rendered)} documents)")
-    if len(requested) != {"academy": 12, "bootstrap": 47, "waddle": 94}[name]:
+    if len(requested) != {"academy": 51, "bootstrap": 47, "waddle": 94}[name]:
         raise ValueError(f"unexpected number of objects for {name}")
     expected = canonical(requested)
     if canonical(rendered) != expected or canonical(r["desired"] for r in ir["resources"]) != expected:
@@ -276,7 +291,8 @@ def rehearse(projects, definitions):
             raise ValueError(f"incomplete inventory for {cluster}")
         # CEL compilation for operator CRDs can take several seconds. Wait
         # for the original response instead of resending a timed-out write.
-        with control_plane(users=names, network_bootstrap="bootstrap" in names, request_timeout=30) as server:
+        users = names + (["path-provider"] if "academy" in names else [])
+        with control_plane(users=users, network_bootstrap="bootstrap" in names, request_timeout=30) as server:
             print(json.dumps({"cluster": cluster, **api.verify(server, selected, definitions, binary)}), flush=True)
 
 

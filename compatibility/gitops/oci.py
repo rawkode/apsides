@@ -94,7 +94,7 @@ def registry(cache, directory, env):
                 process.kill()
 
 
-def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_latest=False, subtree=None):
+def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_latest=False, subtrees=()):
     """After all pushes, recover each distinct revision by manifest digest."""
     source = "https://github.com/" + sources.PROJECTS[project][0]
     image = f"oci://{address}/{repo}"
@@ -144,18 +144,19 @@ def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_lat
         if contents != files(root):
             raise ValueError("Flux changed the Kustomize root")
         kubectl = shutil.which("kubectl")
-        if subtree is None:
+        if not subtrees:
             if set(contents) != {"resources.yaml", "kustomization.yaml"}:
                 raise ValueError("unexpected rendered release files")
-            expected = contents["resources.yaml"].decode()
-        else:
-            # Exercise the consumer with the original, unexpanded inputs.
-            expected = sources.render_root(kubectl, root / subtree, directory)
-            destination /= subtree
-        stream = sources.render_root(kubectl, destination, directory)
-        documents = sources.documents(stream)
-        if canonical(documents) != canonical(sources.documents(expected)):
-            raise ValueError("different desired objects after Flux recovery")
+        documents = []
+        # A single digest can have multiple independently pruned owners.
+        # Compare each build before aggregating the inventory for reporting.
+        for subtree in subtrees or (".",):
+            expected = (sources.render_root(kubectl, root / subtree, directory) if subtrees
+                        else contents["resources.yaml"].decode())
+            actual = sources.documents(sources.render_root(kubectl, destination / subtree, directory))
+            if canonical(actual) != canonical(sources.documents(expected)):
+                raise ValueError(f"different desired objects after Flux recovery at {subtree}")
+            documents.extend(actual)
         recovered.append(Published(digest, documents))
         print(json.dumps({"fluxRoundTrip": root.name, "digest": digest, "objects": len(documents)}), flush=True)
     return recovered
@@ -173,7 +174,7 @@ def verify(cache, root, *, controller_project=None):
             academy = tool(cache, directory, "academy-flux")
             roundtrip(academy, directory, env, address, "academy",
                       "rawkode-academy/rawkode-academy/cloud-platform",
-                      [(root / "cloud-platform-release-root", sha, sha)])
+                      [(root / "cloud-platform-publication", sha, sha)], subtrees=(".", "config"))
             repo = "rawkode-academy/tartan/gitops"
             builds = [(root / "tartan-base-release-root", sources.TARTAN_BASE, sources.TARTAN_BASE),
                       (root / "tartan-release-root", sha, sha)]
@@ -199,6 +200,6 @@ def verify(cache, root, *, controller_project=None):
                 checkout = root / "waddle/infrastructure/waddle.cloud/gitops"
                 shutil.copytree(checkout / subtree, bootstrap / subtree, symlinks=True)
                 [source] = roundtrip(flux, directory, env, address, "waddle", waddle.REPO,
-                                     [(bootstrap, sources.PROJECTS["waddle"][1], "latest")], subtree=subtree)
+                                     [(bootstrap, sources.PROJECTS["waddle"][1], "latest")], subtrees=(subtree,))
                 waddle.exercise(cache, directory, address, repo, controller_project, recovered, definitions, source)
             return [obj for revision in recovered for obj in revision.objects]

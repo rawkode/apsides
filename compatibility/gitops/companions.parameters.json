@@ -1,0 +1,34 @@
+{
+  "TARTAN_ENGINE_IMAGE": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "namespace": "tartan-rehearsal",
+      "name": "tartan-engine",
+      "path": "/spec/template/spec/containers/0/image"
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "namespace": "tartan-rehearsal",
+      "name": "tartan-engine",
+      "path": "/spec/template/spec/containers/1/image"
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "namespace": "tartan-rehearsal",
+      "name": "tartan-engine",
+      "path": "/spec/template/spec/initContainers/0/image"
+    }
+  ],
+  "OTEL_COLLECTOR_IMAGE": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "tartan-rehearsal",
+      "name": "tartan-collector",
+      "path": "/spec/template/spec/containers/0/image"
+    }
+  ]
+}

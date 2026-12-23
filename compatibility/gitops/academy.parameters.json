@@ -3,16 +3,32 @@
     {
       "apiVersion": "apps/v1",
       "kind": "Deployment",
-      "namespace": "tartan",
+      "namespace": "tartan-rehearsal",
+      "name": "tartan",
+      "path": "/spec/template/spec/containers/0/image"
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "tartan-rehearsal",
       "name": "tartan",
       "path": "/spec/template/spec/initContainers/0/image"
     },
     {
       "apiVersion": "apps/v1",
       "kind": "Deployment",
-      "namespace": "tartan",
+      "namespace": "tartan-rehearsal",
       "name": "tartan",
-      "path": "/spec/template/spec/containers/0/image"
+      "path": "/spec/template/spec/initContainers/1/image"
+    }
+  ],
+  "TARTAN_REVISION": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "namespace": "tartan-rehearsal",
+      "name": "tartan",
+      "path": "/spec/template/spec/containers/0/env/0/value"
     }
   ]
 }
