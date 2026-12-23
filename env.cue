@@ -12,6 +12,12 @@ tasks: [_]: schema.#Task & {hermetic: false}
 tasks: {
 	// Separate the pinned public downloads from the offline and loopback labs.
 	fleetFixtures: {command: "python3", args: ["compatibility/fetch.py", "--cache", "work/compatibility/cache", "--live"]}
+	gitopsFixtures: {command: "python3", args: ["compatibility/fetch.py", "--cache", "work/gitops", "--gitops"]}
+	gitopsTest: {
+		dependsOn: [build, install, gitopsFixtures]
+		command: "python3"
+		args: ["compatibility/gitops_check.py", "--api"]
+	}
 	fleetCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "fleet", "--all-targets", "--", "-D", "warnings"]}
 	fleetTest: {
 		dependsOn: [build, install]

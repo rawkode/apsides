@@ -10,7 +10,7 @@ const fixture = {
   apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition",
   spec: { group: "postgresql.cnpg.io", scope: "Namespaced", names: { kind: "Cluster", plural: "clusters" },
     versions: [{ name: "v1", served: true, storage: true, schema: { openAPIV3Schema: {
-      type: "object", properties: { spec: { type: "object", required: ["instances"],
+      title: "Cluster", type: "object", properties: { spec: { type: "object", required: ["instances"],
         properties: { instances: { type: "integer" }, storage: { type: "object", properties: { size: { type: "string" } } } },
       } },
     } } }],
@@ -20,6 +20,7 @@ const generated = await generateCrdTypes(JSON.stringify(fixture), "Cluster", "v1
 assert.match(generated, /instances: number/);
 assert.match(generated, /size\?: string/);
 assert.match(generated, /defineResource<ClusterBody, "Namespaced">/);
+assert.match(generated, /export interface ClusterBody /);
 assert.match(generated, /"plural": "clusters"/);
 const clusterWide = await generateCrdTypes(JSON.stringify({ ...fixture, spec: { ...fixture.spec, scope: "Cluster" } }), "Cluster");
 assert.match(clusterWide, /defineResource<ClusterBody, "Cluster">/);
@@ -45,6 +46,16 @@ assert.match(await generateCrdTypes(JSON.stringify(routes), "Cluster", "v1"), /n
 const unsafe = structuredClone(fixture);
 Object.assign(unsafe.spec.versions[0]?.schema.openAPIV3Schema.properties.spec ?? {}, { tsType: "arbitrary code" });
 await assert.rejects(generateCrdTypes(JSON.stringify(unsafe), "Cluster"));
+const extensions = structuredClone(fixture);
+Object.assign(extensions.spec.versions[0]!.schema.openAPIV3Schema.properties.spec.properties, {
+  selector: {type: "object", additionalProperties: {"x-kubernetes-preserve-unknown-fields": true}},
+  port: {"x-kubernetes-int-or-string": true},
+  timeout: {type: "integer", nullable: true},
+});
+const translated = await generateCrdTypes(JSON.stringify(extensions), "Cluster");
+assert.match(translated, /import\("@apsides\/kubernetes"\).Json/);
+assert.match(translated, /port\?: number \| string;/);
+assert.match(translated, /timeout\?: number \| null;/);
 
 const project = await mkdtemp(join(tmpdir(), "aps-crd-language-service-"));
 try {

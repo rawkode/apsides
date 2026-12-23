@@ -253,6 +253,14 @@ fn file_digest(root: &Path, name: &str) -> Result<String> {
 }
 
 pub fn verify(root: &Path) -> Result<Value> {
+    let (plan, stage) = verified_plan(root)?;
+    Ok(
+        json!({"status":"integrity-verified","irDigest":plan.ir_digest,"stage":stage,"productionReady":false,"provenanceVerified":false}),
+    )
+}
+
+/// Return the very plan checked against the complete artifact manifest.
+pub fn verified_plan(root: &Path) -> Result<(CompiledPlan, String)> {
     let bytes = packaging::fs::read_regular(&root.join("manifest.json"), 8 * 1024 * 1024)?;
     let manifest: Manifest =
         serde_json::from_value(compiler_core::parse_strict(std::str::from_utf8(&bytes)?)?)?;
@@ -327,9 +335,7 @@ pub fn verify(root: &Path) -> Result<Value> {
     if packaging::fs::file_manifest(&root.join("controller/src"))? != expected {
         return Err("controller sources differ from the validated plan".into());
     }
-    Ok(
-        json!({"status":"integrity-verified","irDigest":plan.ir_digest,"stage":manifest.stage,"productionReady":false,"provenanceVerified":false}),
-    )
+    Ok((plan, manifest.stage))
 }
 
 fn prepare_lock(assets: &Path, root: &Path, files: &mut BTreeMap<String, String>) -> Result<()> {

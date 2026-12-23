@@ -15,6 +15,11 @@ and replica counts. Rehearse an interrupted promotion without cluster access.
 The [environment-first roadmap](docs/ROADMAP.md) links the implementation,
 upstream GitOps examples and remaining release gates.
 
+[Bring an existing release into TSX](docs/guides/gitops.md) with `aps import`.
+Review it with `aps check` and `aps diff`, then use `aps render` for a GitOps
+owner. The isolated Kubernetes rehearsal covers both Rawkode Academy roots
+and all 16 Waddle roots at pinned commits.
+
 Try the [twelve TypeScript decisions](examples/reactive/README.md) for
 monitoring, promotion, blue-green and canary rollouts, previews and recovery.
 The [verification guide](verification/README.md) explains how to replay their
@@ -67,6 +72,7 @@ From the repository root, prepare the pinned Kubernetes API types and build the 
 cuenv task install
 cuenv task build
 cuenv task examples
+cuenv task gitopsTest     # Requires the pinned Kubernetes API tools and Python dependencies
 target/debug/aps compile --source examples/web-application/program.tsx --output work/apsides-compiled
 target/debug/aps check --ir work/apsides-compiled/ir.json
 target/debug/aps build --source examples/web-application/program.tsx --output work/apsides-native --profile apsides.build.json

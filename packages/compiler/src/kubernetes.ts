@@ -144,6 +144,13 @@ export const generateKubernetesModules = (document: OpenApi, schemaSha256: strin
   }
 
   const output = new Map<string, string>();
+  // Importing rendered manifests needs the exact served GVK and scope. Derive
+  // the catalogue from the same patch paths used for the TSX declarations.
+  const catalogue = kinds.map(({ group, version, kind, plural, scope, definition }) => ({
+    apiVersion: group ? `${group}/${version}` : version,
+    kind, plural, scope, module: `${moduleOf(definition)}.ts`,
+  })).sort((a, b) => compare(`${a.apiVersion}/${a.kind}`, `${b.apiVersion}/${b.kind}`));
+  output.set("resources.json", JSON.stringify(catalogue) + "\n");
   for (const [module, body] of bodies) {
     const shared = [...imports.get(module) ?? []].sort(([left], [right]) => compare(left, right))
       .map(([owner, names]) => `import type { ${[...names].sort(compare).join(", ")} } from "../${owner}.ts";\n`).join("");

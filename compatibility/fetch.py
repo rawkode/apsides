@@ -8,19 +8,20 @@ from pathlib import Path
 from pins import LIVE, OFFLINE
 
 
-def verify(blob, name):
-    if hashlib.sha256(blob).hexdigest() != (OFFLINE | LIVE)[name][1]:
+def verify(blob, name, pins=None):
+    if hashlib.sha256(blob).hexdigest() != (pins or OFFLINE | LIVE)[name][1]:
         raise ValueError(f"pinned digest mismatch: {name}")
     return blob
 
 
-def fetch(cache, name, url):
+def fetch(cache, name, url, pins=None):
     path = cache / name
     if path.exists():
-        verify(path.read_bytes(), name)
+        verify(path.read_bytes(), name, pins)
         return
-    with urllib.request.urlopen(url, timeout=60) as response:
-        data = verify(response.read(100 * 1024 * 1024), name)
+    request = urllib.request.Request(url, headers={"User-Agent": "Apsides compatibility laboratory/1.0"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        data = verify(response.read(100 * 1024 * 1024), name, pins)
     with tempfile.TemporaryDirectory(dir=cache) as directory:
         tmp = Path(directory) / name
         tmp.write_bytes(data)
@@ -30,9 +31,16 @@ def fetch(cache, name, url):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", required=True, type=Path)
-    parser.add_argument("--live", action="store_true", help="Include controller manifests")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true", help="Include controller manifests")
+    mode.add_argument("--gitops", action="store_true", help="Academy and Waddle source trees and API schemas only")
     args = parser.parse_args()
     args.cache.mkdir(parents=True, exist_ok=True)
-    for file, (source, _) in (OFFLINE | (LIVE if args.live else {})).items():
-        fetch(args.cache, file, source)
+    pins = OFFLINE | (LIVE if args.live else {})
+    if args.gitops:
+        from gitops.sources import SCHEMAS, fetch_projects
+        pins = SCHEMAS | {"flux.yaml": LIVE["flux.yaml"]}
+        fetch_projects(args.cache)
+    for file, (source, _) in pins.items():
+        fetch(args.cache, file, source, pins)
         print("verified", file)

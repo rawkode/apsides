@@ -1,0 +1,223 @@
+/** Convert local, rendered Kubernetes objects to a typed, explicit TSX project. */
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { isScalar, parseAllDocuments, stringify, visit } from "yaml";
+import { generateCrdTypes } from "./crds.ts";
+import { writeSourceLock } from "./source-lock.ts";
+
+type ObjectValue = Record<string, unknown>;
+interface Mapping {
+  apiVersion: string;
+  kind: string;
+  plural: string;
+  scope: "Namespaced" | "Cluster";
+  module?: string;
+  crd?: string;
+  digest?: string;
+}
+interface Request {
+  manifests: string;
+  discovery?: string;
+  domain: { id: string; namespace: string; controlNamespace: string; policyRef: string; clusterBinding: string };
+}
+class InputError extends Error {}
+const fail = (message: string): never => { throw new InputError(message); };
+const sha = (value: string) => "sha256:" + createHash("sha256").update(value).digest("hex");
+const object = (value: unknown): value is ObjectValue => value !== null && typeof value === "object" && !Array.isArray(value);
+const isCrd = (v: ObjectValue) => v.apiVersion === "apiextensions.k8s.io/v1" && v.kind === "CustomResourceDefinition";
+const gvk = (value: ObjectValue): string => {
+  if (typeof value.apiVersion !== "string" || !/^(?:[a-z0-9.-]+\/)?[a-z0-9-]+$/.test(value.apiVersion)
+    || typeof value.kind !== "string" || !/^[A-Z][A-Za-z0-9]{0,62}$/.test(value.kind)) {
+    return fail("expected a Kubernetes apiVersion and kind");
+  }
+  return `${value.apiVersion}/${value.kind}`;
+};
+
+// Never interpolate YAML text into a program. Accept only data representable
+// in the IR and reject dangerous object-literal keys rather than dropping them.
+function plain(value: unknown, depth = 0): unknown {
+  if (depth > 100) return fail("document nesting exceeds 100 levels");
+  if (Array.isArray(value)) return value.map(child => plain(child, depth + 1));
+  if (object(value)) {
+    if (Object.hasOwn(value, "__proto__")) return fail("unsupported __proto__ key");
+    return Object.fromEntries(Object.entries(value).map(([name, child]) => [name, plain(child, depth + 1)]));
+  }
+  if (typeof value === "bigint") value = Number(value);
+  if (typeof value === "number" && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))) {
+    return fail("numeric field cannot be represented exactly in TypeScript");
+  }
+  return value;
+}
+
+export function objects(text: string): ObjectValue[] {
+  if (Buffer.byteLength(text) > 8 * 1024 * 1024) return fail("manifest input exceeds 8 MiB");
+  // Kubernetes' YAML-to-JSON conversion recognizes YAML 1.1 booleans and
+  // octal integers (notably defaultMode), but leaves dates and times as text.
+  const documents = parseAllDocuments(text, {
+    intAsBigInt: true, logLevel: "silent", prettyErrors: false, schema: "yaml-1.1",
+    resolveKnownTags: false, merge: false,
+    customTags: tags => tags.filter(tag => typeof tag !== "string" && tag.format !== "TIME"
+      && /:(?:map|seq|str|bool|int|float|null)$/.test(tag.tag)),
+  });
+  const values: ObjectValue[] = [];
+  for (const doc of documents) {
+    if (doc.errors.length || doc.warnings.length) return fail("invalid YAML, duplicate key or unsupported YAML tag");
+    if (!doc.contents || (isScalar(doc.contents) && doc.contents.source === "" && doc.contents.value === null)) continue;
+    visit(doc, {
+      Alias() { return fail("YAML aliases are unsupported. Expand them before importing"); },
+      Pair(_, pair) {
+        if (!isScalar(pair.key) || typeof pair.key.value !== "string" || pair.key.value === "<<") {
+          return fail("expected string keys without merges. Quote ambiguous YAML keys");
+        }
+      },
+    });
+    const value = plain(doc.toJS({ maxAliasCount: 0 }));
+    if (!object(value)) return fail("expected a Kubernetes object");
+    if (value.apiVersion === "v1" && value.kind === "List") {
+      if (!Array.isArray(value.items) || !value.items.every(object)) return fail("expected Kubernetes List.items");
+      values.push(...value.items);
+    } else {
+      values.push(value);
+    }
+  }
+  return values;
+}
+
+/** Names and scopes are API contracts. Never pluralize a kind by convention. */
+async function mappings(definitions: ObjectValue[]) {
+  const catalogue = new URL("../../kubernetes/src/api/resources.json", import.meta.url);
+  const known = new Map<string, Mapping>();
+  function add(mapping: Mapping) {
+    const key = gvk({ apiVersion: mapping.apiVersion, kind: mapping.kind });
+    if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(mapping.plural)) return fail(`invalid REST resource for ${key}`);
+    const prev = known.get(key);
+    if (prev && (prev.plural !== mapping.plural || prev.scope !== mapping.scope ||
+      (mapping.crd && (prev.module || (prev.crd && prev.crd !== mapping.crd))))) return fail(`conflicting REST mappings for ${key}`);
+    if (!prev || mapping.crd) known.set(key, mapping);
+  }
+  for (const entry of JSON.parse(await readFile(catalogue, "utf8")) as Mapping[]) add(entry);
+  for (const doc of definitions) {
+    if (isCrd(doc)) {
+      const spec = doc.spec;
+      if (!object(spec) || !object(spec.names) || typeof spec.group !== "string" ||
+        typeof spec.names.kind !== "string" || typeof spec.names.plural !== "string" ||
+        !Array.isArray(spec.versions) || !["Cluster", "Namespaced"].includes(String(spec.scope))) return fail("invalid CRD descriptor");
+      for (const version of spec.versions) {
+        if (!object(version) || version.served !== true || typeof version.name !== "string") continue;
+        add({ apiVersion: `${spec.group}/${version.name}`, kind: spec.names.kind, plural: spec.names.plural,
+          scope: spec.scope as Mapping["scope"], crd: JSON.stringify(doc) });
+      }
+    } else if (doc.kind === "APIResourceList" && typeof doc.groupVersion === "string" && Array.isArray(doc.resources)) {
+      for (const entry of doc.resources) {
+        if (!object(entry) || typeof entry.kind !== "string" || typeof entry.name !== "string" ||
+          typeof entry.namespaced !== "boolean") return fail("invalid APIResourceList entry");
+        if (entry.name.includes("/") || (Array.isArray(entry.verbs) && !entry.verbs.includes("patch"))) continue;
+        add({ apiVersion: doc.groupVersion, kind: entry.kind, plural: entry.name, scope: entry.namespaced ? "Namespaced" : "Cluster",
+          digest: sha(JSON.stringify([doc.groupVersion, entry.kind, entry.name, entry.namespaced])) });
+      }
+    } else return fail("discovery input must contain CRDs or APIResourceList documents");
+  }
+  return known;
+}
+
+function attribute(name: string, value: unknown, indent: number): string {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) return fail("invalid TSX attribute name");
+  const literal = JSON.stringify(value, null, 2).replaceAll("\n", "\n" + " ".repeat(indent));
+  return `${" ".repeat(indent)}${name}={${literal}}`;
+}
+
+export async function importProject(directory: string, request: Request) {
+  const resources = objects(request.manifests);
+  if (!resources.length || resources.length > 256) return fail("import requires 1 to 256 objects per controller");
+  const registry = await mappings([...objects(request.discovery ?? ""), ...resources.filter(isCrd)]);
+  const used = new Map<string, { name: string; mapping: Mapping; fields: Set<string> }>();
+  const bindings = new Set(["Controller", "Json"]);
+  const identities = new Set<string>();
+  const nodes: string[] = [];
+  for (const [index, resource] of resources.entries()) {
+    const key = gvk(resource);
+    const mapping = registry.get(key);
+    if (!mapping) return fail(`missing API mapping for ${key}. Supply a served CRD or APIResourceList using --api-resources`);
+    const { apiVersion, kind, metadata, ...body } = resource;
+    if (!object(metadata) || typeof metadata.name !== "string" || !metadata.name) return fail(`object ${index + 1} needs a fixed metadata.name`);
+    if (mapping.scope === "Namespaced" && metadata.namespace === undefined) metadata.namespace = request.domain.namespace;
+    if ((mapping.scope === "Cluster" && metadata.namespace !== undefined) ||
+        (mapping.scope === "Namespaced" && typeof metadata.namespace !== "string")) return fail(`invalid namespace for ${key}`);
+    if (Object.keys(metadata).some(field => !["name", "namespace", "labels", "annotations"].includes(field))) {
+      return fail(`${key} requires desired metadata only (name, namespace, labels, annotations)`);
+    }
+    if (key === "v1/Secret" && ("data" in body || "stringData" in body)) return fail("refusing to import Secret values");
+    if (Object.keys(body).some(field => ["id", "status", "key", "children", "force", "deletionPolicy", "rolloutOn", "ref"].includes(field))) {
+      return fail(`${key} contains status or a reserved authoring field`);
+    }
+    const group = mapping.apiVersion.includes("/") ? mapping.apiVersion.split("/")[0] : "";
+    const identity = JSON.stringify([group, mapping.plural, metadata.namespace, metadata.name]);
+    if (identities.has(identity)) return fail(`duplicate REST identity at object ${index + 1}`);
+    identities.add(identity);
+    let component = used.get(key);
+    if (!component) {
+      let name = mapping.kind;
+      for (let i = 2; bindings.has(name); i++) name = mapping.kind + i;
+      bindings.add(name);
+      component = { name, mapping, fields: new Set<string>() };
+      used.set(key, component);
+    }
+    for (const field of Object.keys(body)) component.fields.add(field);
+    const props = Object.entries({ metadata, ...body }).map(([name, value]) => attribute(name, value, 6));
+    nodes.push(`    <${component.name}\n${props.join("\n")}\n    />`);
+  }
+  const imports: string[] = [];
+  const declarations: string[] = [];
+  const modules: string[] = [];
+  for (const { name, mapping, fields } of used.values()) {
+    const { apiVersion, kind, scope, plural, crd } = mapping;
+    let path: string;
+    if (mapping.module) {
+      path = `@apsides/kubernetes/${mapping.module}`;
+    } else if (crd) {
+      path = `./.aps/crds/${name}.ts`;
+      const types = await generateCrdTypes(crd, kind, apiVersion.split("/")[1]);
+      await mkdir(join(directory, ".aps/crds"), { recursive: true });
+      const file = join(directory, path);
+      await writeFile(file, types, {flag: "wx"});
+      modules.push(file);
+    } else {
+      const descriptor = { apiVersion, kind, apiResource: { plural, scope, schemaSha256: mapping.digest } };
+      const props = [...fields].sort().map(field => `readonly ${JSON.stringify(field)}?: Json`);
+      declarations.push(`const ${name} = defineResource<{ ${props.join("; ")} }, "${scope}">(${JSON.stringify(descriptor, null, 2)});`);
+      continue;
+    }
+    imports.push(`import { ${name === kind ? kind : kind + " as " + name} } from ${JSON.stringify(path)};`);
+  }
+  imports.unshift(`import { Controller${declarations.length ? ", defineResource, type Json" : ""} } from "@apsides/kubernetes";`);
+  const options = { ...request.domain, enforcement: "api-bound", budgets: {
+    maxResources: Math.max(16, resources.length), maxInputs: 16, maxReactions: 16,
+    maxObjectBytes: 1_048_576, maxQueueDepth: Math.max(32, resources.length), maxConcurrentRequests: 4,
+  }};
+  const props = Object.entries(options).map(([name, value]) => attribute(name, value, 4));
+  const source = [...imports, "", ...declarations, "", "export default (", "  <Controller", ...props, "  >",
+    ...nodes, "  </Controller>", ");", ""].join("\n");
+  if (Buffer.byteLength(source) > 1024 * 1024) return fail("import exceeds 1 MiB. Split the bundle into smaller controllers");
+  const entry = join(directory, "program.tsx");
+  await writeFile(entry, source, { flag: "wx" });
+  await writeSourceLock(entry, modules);
+  await writeFile(join(directory, "desired.json"), JSON.stringify(resources), { flag: "wx" });
+}
+
+export function yamlStream(resources: ObjectValue[]) {
+  return resources.map(resource => "---\n" + stringify(resource, { schema: "yaml-1.1", lineWidth: 0 })).join("");
+}
+
+if (import.meta.main) {
+  try {
+    const [mode, directory] = process.argv.slice(2);
+    const input = JSON.parse(await Bun.stdin.text());
+    if (mode === "import" && directory) await importProject(directory, input);
+    else if (mode === "yaml") await Bun.write(Bun.stdout, yamlStream(input));
+    else fail("expected import or yaml");
+  } catch (error) {
+    console.error("aps: " + (error instanceof InputError ? error.message : "manifest processing failed"));
+    process.exitCode = 1;
+  }
+}

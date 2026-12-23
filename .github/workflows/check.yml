@@ -159,6 +159,8 @@ jobs:
           cuenv task fleetTest
       - name: Exercise signed activation, admission, previews and API effects
         run: cuenv task fleetApiTest
+      - name: Check Academy and Waddle through TypeScript and a private Kubernetes API
+        run: cuenv task gitopsTest
       - name: Check staged traffic, cutover and rollback with pinned application images
         run: |
           docker pull --quiet docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83
