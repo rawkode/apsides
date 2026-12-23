@@ -78,7 +78,7 @@ export const buildFixtureOutputs = (ir: ProductionIr) => {
     },
     limitations: [
       "Fixture images check basic rollout and Pod readiness. Application behavior requires a separate test.",
-      "Every declared container is substituted. The generic image supports a single-container HTTP readiness probe on port 8080 at /. Other probes, commands, arguments, init containers, non-emptyDir volumes and unavailable environment keys require a compatible fixture. Service accounts, mounts and resource requirements are preserved.",
+      "Every declared container is substituted. The generic image supports a single-container HTTP readiness probe on port 8080 at / or port 3000 at /messages?select=id&limit=0. Other probes, commands, arguments, init containers, non-emptyDir volumes and unavailable environment keys require a compatible fixture. Service accounts, mounts and resource requirements are preserved.",
     ],
   };
   const catalogue = fixtureCatalogue(FIXTURE_IMAGE);
@@ -134,7 +134,7 @@ const fixtureCatalogue = (image: string) => {
     testOnly: true,
     image: { reference: image, requiredPullPolicy: "Never", sourceRecipe: "scripts/fixture-image", pinnedBase: "bash:5.2.37@sha256:3bee76a96d86d5d2d5efc7c1c570e5a7c95db22348a26944e0e546fa174e3324" },
     behaviors: [
-      { id: "long-running", mode: "running", contract: "remains running, serves HTTP GET / on port 8080 in a single-container Pod and exits cleanly on TERM or INT" },
+      { id: "long-running", mode: "running", contract: "remains running, serves GET / on port 8080 and GET /messages?select=id&limit=0 on port 3000 in a single-container Pod and exits cleanly on TERM or INT" },
       { id: "exit-success", mode: "success", contract: "exits with status 0" },
       { id: "exit-failure", mode: "failure", contract: "exits with status 23" },
       { id: "controllable-readiness", mode: "readiness", contract: "writes /tmp/apsides-ready after APSIDES_READY_AFTER_SECONDS; use an exec probe for that path" },
