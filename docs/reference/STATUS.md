@@ -10,10 +10,10 @@ its jobs complete on the candidate under review.
 
 ### Authoring, compilation, and runtime
 
-- `aps init` creates a starter project with Deno and TypeScript configuration.
+- `aps init` creates a starter project with a local SDK and TypeScript configuration.
   `aps crds fetch` generates ignored, importable types from a pinned CRD source.
   `cuenv task authoringEditorCheck` verifies a fresh CloudNativePG import through
-  Deno's language server: nested type and JSX completions, hover documentation,
+  the TypeScript language service. It checks nested type and JSX completions, hover documentation,
   zero valid-document diagnostics, and rejection of invalid fields and types.
 - `cuenv task packageCli` builds a relocatable macOS/Linux CLI prefix with
   compiler dependencies and the native build source closure: the Rust sources

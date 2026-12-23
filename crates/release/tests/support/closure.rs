@@ -60,7 +60,7 @@ pub fn inputs(padding: Vec<Value>, approved_runtime: &Value) -> TestResult<(Valu
     });
     let closure = json!({
         "schemaVersion":"apsides.dev/compiler-closure/v4",
-        "authoringCompiler":{"sdk":{"identity":"@apsides/kubernetes","sha256":"sdk"},"toolchain":{"deno":"pinned"}},
+        "authoringCompiler":{"sdk":{"identity":"@apsides/kubernetes","sha256":"sdk"},"toolchain":{"bun":"pinned"}},
         "nativeCompiler":{
             "builderImage":{"reference":format!("example.invalid/builder@{}", sha('3')),"platform":"linux/arm64"},
             "cargoLockSha256":sha('3'),

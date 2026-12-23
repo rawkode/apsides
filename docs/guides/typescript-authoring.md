@@ -206,8 +206,8 @@ resource's previous deletion policy controls whether cleanup deletes or orphans 
 
 Application components do not supply source digests, source locations or test
 fixtures. The compiler captures the locked source closure and SDK modules,
-typechecks and lowers TSX with Oxc, and evaluates the tree in isolated Deno/SES
-processes. Only validated data, fixed rollout reactions and handler
+checks types with TypeScript, lowers TSX with Oxc and evaluates the tree in
+isolated SES compartments inside QuickJS WebAssembly instances. Only validated data, fixed rollout reactions and handler
 declarations enter the native IR. Handler modules are not evaluated at build
 time: the compiler bundles each one and records its digest.
 

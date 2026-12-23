@@ -42,10 +42,10 @@ def make_prefix(root):
     (share / "Cargo.lock").write_text(
         'version=4\n[[package]]\nname="one"\nversion="2"\nsource="registry"\nchecksum="' + "a" * 64 + '"'
     )
-    (share / "deno.lock").write_bytes(gate.encoded({"version": "5", "npm": {
-        "two@1.0.0": {"integrity": "sha512-" + base64.b64encode(b"a" * 64).decode()}
+    (share / "bun.lock").write_bytes(gate.encoded({"lockfileVersion": 2, "packages": {
+        "two": ["two@1.0.0", "", {}, "sha512-" + base64.b64encode(b"a" * 64).decode()]
     }}))
-    (share / "symlink").symlink_to("deno.lock")
+    (share / "symlink").symlink_to("bun.lock")
     (root / "asset-manifest.json").write_bytes(
         gate.package_cli.manifest_bytes(gate.package_cli.asset_entries(share)))
 

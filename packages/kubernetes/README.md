@@ -23,6 +23,6 @@ Hooks run synchronously in custom components inside one `Controller`. JSX factor
 
 Oxc supplies resource and rollout JSX locations. Hook input locations identify the containing component's JSX invocation, not the hook statement itself. Source maps use paths relative to the locked source root. Locations aid diagnostics; they are not an authorization boundary.
 
-The compiler captures and verifies the complete SDK module closure and author source lock, then evaluates twice in a pinned SES Compartment hosted by Deno with denied host permissions. Native validation independently checks the resulting IR. Projection tokens cannot enter native resource fields, and observed Secret values never enter authoring evaluation. Compiler fixture generation supplies separate synthetic inputs and workload images.
+The compiler captures and verifies the complete SDK module closure and author source lock, then evaluates twice in a pinned SES Compartment inside QuickJS WebAssembly with no host bindings. Native validation independently checks the resulting IR. Projection tokens cannot enter native resource fields, and observed Secret values never enter authoring evaluation. Compiler fixture generation supplies separate synthetic inputs and workload images.
 
 The compiler renderer and validation model are internal and are not public package exports.

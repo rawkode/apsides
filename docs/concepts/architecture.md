@@ -9,7 +9,7 @@ Kubernetes operations.
 
 <div class="architecture-flow">
   <div><strong>Authoring</strong><span><code>@apsides/kubernetes</code> builds a domain, resources, observations, reactions and event handlers.</span></div>
-  <div><strong>Compiler</strong><span>Oxc, Rolldown, restricted Deno evaluation and Rust validation emit canonical IR.</span></div>
+  <div><strong>Compiler</strong><span>Bun, Oxc, Rolldown, isolated QuickJS evaluation and Rust validation emit canonical IR.</span></div>
   <div><strong>Release</strong><span>A native binary, OCI image, SBOM, compiler closure and signed provenance are bound together.</span></div>
   <div><strong>Runtime</strong><span>A generation-specific controller reconciles only its approved plan through a constrained proxy.</span></div>
 </div>

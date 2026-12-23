@@ -33,9 +33,8 @@ def run(*args, report=None, env=None):
 
 
 def reactions(work):
-    run("deno", "check", "--config", "examples/reactive/deno.json", "--no-lock",
-        *sorted(Path("examples/reactive/adapters").glob("*.ts")))
-    run("deno", "test", "--config", "examples/reactive/deno.json", "--no-lock", "examples/reactive/")
+    run("bun", "--bun", "tsc", "--project", "examples/reactive/tsconfig.json")
+    run("bun", "test", "examples/reactive/")
     run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive")
     run("cargo", "test", "--locked", "-p", "cli", "--test", "reactive_api")
     path = work / "https.json"

@@ -9,7 +9,7 @@ the database.
 From the repository root:
 
 ```sh
-cuenv task cnpgInitialTypes
+cuenv task exampleTypes
 cuenv exec -- target/debug/aps compile \
   --source examples/cnpg/initial/program.tsx \
   --output work/cnpg-initial-compiled

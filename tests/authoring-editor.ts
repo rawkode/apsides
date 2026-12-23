@@ -1,0 +1,98 @@
+// Exercise the same TypeScript language service used for TSX in an editor.
+// The project lives outside the workspace and has no installed dependencies.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import ts from "typescript";
+
+const crd = "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml";
+const cnpg = 'import { Cluster, type ClusterSpec } from "./.aps/crds/cnpg.ts";\n';
+const apps = 'import { Deployment } from "@apsides/kubernetes/apps/v1.ts";\n';
+const net = 'import { NetworkPolicy } from "@apsides/kubernetes/networking.k8s.io/v1.ts";\n';
+const metadata = 'metadata={{ name: "test", namespace: "default" }}';
+
+function verify(project: string) {
+  const config = join(project, "tsconfig.json");
+  const file = ts.readConfigFile(config, ts.sys.readFile);
+  assert.equal(file.error, undefined);
+  const parsed = ts.parseJsonConfigFileContent(file.config, ts.sys, project, undefined, config);
+  assert.deepEqual(parsed.errors, []);
+  const probe = join(project, "editor-probe.tsx");
+  let version = 0;
+  let source = "";
+  const service = ts.createLanguageService({
+    ...ts.sys,
+    getCurrentDirectory: () => project,
+    getCompilationSettings: () => parsed.options,
+    getScriptFileNames: () => [...parsed.fileNames, probe],
+    getScriptVersion: name => name === probe ? String(version) : "0",
+    getScriptSnapshot(name) {
+      const text = name === probe ? source : ts.sys.readFile(name);
+      return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
+    },
+    getDefaultLibFileName: ts.getDefaultLibFilePath,
+    useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+  });
+  function document(text: string) {
+    version++;
+    source = text.replace("/*cursor*/", "");
+    return text.indexOf("/*cursor*/");
+  }
+  function diagnostics(text: string) {
+    document(text);
+    return [...service.getSyntacticDiagnostics(probe), ...service.getSemanticDiagnostics(probe)].map(d => d.code);
+  }
+  try {
+    assert.deepEqual(service.getSemanticDiagnostics(join(project, "program.tsx")).map(d => d.code), []);
+    assert.deepEqual(diagnostics(cnpg + `const spec: ClusterSpec = { instances: 1, storage: { size: "1Gi" } };
+      export default <Cluster ${metadata} spec={spec} />;`), []);
+    const completed: Record<string, readonly string[]> = {};
+    for (const [label, text, expected] of [
+      ["spec", cnpg + "const spec: ClusterSpec = { /*cursor*/ };", ["instances", "storage", "imageName"]],
+      ["storage", cnpg + "const spec: ClusterSpec = { storage: { /*cursor*/ } };", ["size", "storageClass", "resizeInUseVolumes"]],
+      ["jsx-storage", cnpg + `const x = <Cluster ${metadata} spec={{ storage: { /*cursor*/ } }} />;`, ["size", "storageClass"]],
+      ["pod", apps + `const x = <Deployment ${metadata} spec={{template: {spec: { /*cursor*/ }}}} />;`, ["containers", "securityContext", "serviceAccountName"]],
+      ["network", net + `const x = <NetworkPolicy ${metadata} spec={{ /*cursor*/ }} />;`, ["podSelector", "egress", "ingress", "policyTypes"]],
+      ["lifecycle", apps + "const x = <Deployment /*cursor*/ />;", ["metadata", "spec", "deletionPolicy", "rolloutOn"]],
+    ] as const) {
+      const position = document(text);
+      const result = service.getCompletionsAtPosition(probe, position, {});
+      const names = new Set(result?.entries.map(entry => entry.name));
+      for (const name of expected) assert(names.has(name), `${label} missing completion for ${name}`);
+      assert(!names.has("apsDefinitelyNotAField"));
+      completed[label] = expected;
+    }
+    const position = document(cnpg + 'const x: ClusterSpec = { storage: { si/*cursor*/ze: "1Gi" } };');
+    const hover = service.getQuickInfoAtPosition(probe, position);
+    assert.match(ts.displayPartsToString(hover?.documentation), /Size of the storage/);
+    assert(diagnostics(cnpg + "const x: ClusterSpec = { apsDefinitelyNotAField: true };").includes(2353));
+    assert(diagnostics(cnpg + 'const x: ClusterSpec = { instances: "wrong" };').includes(2322));
+    assert(diagnostics(net + `const x = <NetworkPolicy ${metadata} spec={{ podSelector: {}, ingresss: [] }} />;`).some(code => [2353, 2561].includes(code)));
+    assert(diagnostics('import { Namespace } from "@apsides/kubernetes/core/v1.ts";\n' +
+      `const x = <Namespace ${metadata} />;`).includes(2322));
+    assert(diagnostics("Bun.env.HOME").length > 0);
+    return { status: "passed", typescript: ts.version, completions: completed, hoverDocumentation: true };
+  } finally {
+    service.dispose();
+  }
+}
+
+const [flag, argument, ...extra] = process.argv.slice(2);
+assert(argument && !extra.length && (flag === "--aps" || flag === "--project"), "expected --aps PATH or --project DIRECTORY");
+if (flag === "--project") {
+  console.log(JSON.stringify(verify(resolve(argument))));
+} else {
+  const root = mkdtempSync(join(tmpdir(), "aps-authoring-editor-"));
+  try {
+    const aps = resolve(argument);
+    const project = join(root, "project");
+    execFileSync(aps, ["init", "--directory", project], { timeout: 120_000 });
+    execFileSync(aps, ["crds", "fetch", "--url", crd, "--kind", "Cluster", "--version", "v1",
+      "--output", ".aps/crds/cnpg.ts"], { cwd: project, timeout: 120_000 });
+    console.log(JSON.stringify(verify(project)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}

@@ -1,10 +1,10 @@
 # Downstream acceptance simulations
 
 These tests exercise the [twelve example policies](../README.md) against small, in-memory models
-of the systems responsible for acting on each decision. Run from the repository root with Deno.
+of the systems responsible for acting on each decision. Run from the repository root with Bun.
 
 ```sh
-deno test --config examples/reactive/deno.json --no-lock examples/reactive/partners/
+bun test examples/reactive/partners/
 ```
 
 **Recorded local result** · 23 simulation tests passed. The full `examples/reactive/` suite

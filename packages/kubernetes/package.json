@@ -1,0 +1,17 @@
+{
+  "name": "@apsides/kubernetes",
+  "version": "0.1.0",
+  "exports": {
+    ".": "./src/index.ts",
+    "./jsx-runtime": "./src/jsx-runtime.ts",
+    "./jsx-dev-runtime": "./src/jsx-dev-runtime.ts",
+    "./handler": "./src/handler.ts",
+    "./*.ts": "./src/api/*.ts"
+  },
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "typecheck": "bun --bun tsc -p tsconfig.json",
+    "test": "bun run src/model.test.ts && bun run src/traversal.test.ts"
+  }
+}

@@ -14,7 +14,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DENO = "2.9.5"
+BUN = "1.5.0"
 MAX_ENTRIES = 20_000
 MAX_DEPTH = 64
 MAX_FILE_BYTES = 128 * 1024 * 1024
@@ -45,16 +45,22 @@ STATIC_SOURCES = (
     # Embeds the packaging source digests `aps build` checks against these
     # assets (crates/packaging/src/sources.rs).
     "crates/packaging/build.rs",
-    "deno.json",
-    "deno.lock",
+    "bun.lock",
+    "bunfig.toml",
+    "package.json",
+    "tsconfig.json",
     "rust-toolchain.toml",
-    "packages/compiler/deno.json",
+    "packages/compiler/package.json",
+    "packages/compiler/tsconfig.json",
     "packages/compiler/src/compiler.ts",
     "packages/compiler/src/crds.ts",
-    "packages/compiler/src/deno-child.ts",
+    "packages/compiler/src/bun-child.ts",
+    "packages/compiler/src/evaluate.ts",
+    "packages/compiler/src/typecheck.ts",
     "packages/compiler/src/fixtures.ts",
     "packages/compiler/src/source-lock.ts",
-    "packages/kubernetes/deno.json",
+    "packages/kubernetes/package.json",
+    "packages/kubernetes/tsconfig.json",
     "packages/kubernetes/src/compiler.ts",
     "packages/kubernetes/src/handler.ts",
     "packages/kubernetes/src/index.ts",
@@ -239,31 +245,17 @@ def manifest_bytes(entries: dict[str, str]) -> bytes:
 
 
 def _install_javascript(share: Path) -> None:
-    reported = _run(["deno", "--version"], cwd=share).split()
-    if len(reported) < 2 or reported[0] != "deno" or reported[1] != DENO:
-        raise PackagingError(f"source compiler host must be Deno {DENO}")
+    reported = _run(["bun", "--version"], cwd=share).strip()
+    if reported != BUN:
+        raise PackagingError(f"source compiler host must be Bun {BUN}")
+    modules = share / "node_modules"
+    if modules.is_symlink() or modules.exists():
+        raise PackagingError("dependency destination already exists or is linked")
     environment = os.environ.copy()
     environment["CI"] = "1"
     print("aps: installing pinned source compiler dependencies", flush=True)
-    _run(["deno", "install", "--frozen"], cwd=share, env=environment)
-
-
-def _freeze_javascript(share: Path) -> None:
-    """Keep the installed dependency tree immutable when the CLI is moved.
-
-    In auto mode Deno rewrites its setup cache on the first run in a new
-    prefix. That invalidates the embedded asset digest between compilation
-    and native build. Only the staged copy uses manual resolution.
-    """
-    config = share / "deno.json"
-    document = json.loads(config.read_bytes())
-    document["nodeModulesDir"] = "manual"
-    config.write_bytes((json.dumps(document, indent=2) + "\n").encode())
-    store = share / "node_modules/.deno"
-    if store.parent.is_symlink() or store.is_symlink() or not store.is_dir():
-        raise PackagingError("installed dependency store is missing or linked")
-    for name in (".setup-cache.bin", ".deno.lock"):
-        (store / name).unlink(missing_ok=True)
+    _run(["bun", "install", "--frozen-lockfile", "--ignore-scripts", "--backend=copyfile"],
+         cwd=share, env=environment)
 
 
 def rust_environment(source: Path, environment: dict[str, str]) -> dict[str, str]:
@@ -328,7 +320,6 @@ def package(output: Path, target_dir: Path, profile: str) -> None:
         share.mkdir(parents=True)
         _copy_sources(share)
         _install_javascript(share)
-        _freeze_javascript(share)
         entries = asset_entries(share)
         raw_manifest = manifest_bytes(entries)
         digest = hashlib.sha256(raw_manifest).hexdigest()

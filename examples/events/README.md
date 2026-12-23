@@ -100,8 +100,8 @@ declarations and fails the build on a type error. To check both files in an
 editor-style run:
 
 ```sh
-deno check --config examples/events/deno.json \
-  examples/events/program.tsx examples/events/handlers/sync-flags.ts
+cuenv task exampleTypes
+bun --bun tsc --project examples
 ```
 
 ## Where the handler runs

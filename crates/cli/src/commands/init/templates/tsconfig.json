@@ -2,7 +2,7 @@
   "compilerOptions": {
     "allowImportingTsExtensions": true,
     "baseUrl": ".",
-    "jsx": "react-jsx",
+    "jsx": "react-jsxdev",
     "jsxImportSource": "@apsides/kubernetes",
     "module": "ESNext",
     "moduleResolution": "Bundler",
@@ -15,7 +15,11 @@
       "@apsides/kubernetes/handler": ["./.aps/sdk/handler.ts"]
     },
     "strict": true,
-    "target": "ES2022"
+    "lib": ["ESNext"],
+    "types": [],
+    "verbatimModuleSyntax": true,
+    "noUncheckedSideEffectImports": true,
+    "target": "ESNext"
   },
   "include": ["**/*.ts", "**/*.tsx"],
   "exclude": ["node_modules", ".aps"]

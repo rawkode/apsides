@@ -9,7 +9,7 @@
 //! and the event shape `runtime`'s `build_event` constructs. Compiling here,
 //! rather than pasting a captured bundle into `runtime`'s tests, keeps the
 //! tests on the example's current source with no copy to go stale; this
-//! crate already builds `aps` and runs the Deno compiler for its other
+//! crate already builds `aps` and runs the Bun compiler for its other
 //! tests, and `engine::test_support::HttpsFixtureServer` supplies the flag
 //! service. One deviation is unavoidable: that server's certificate only
 //! names `engine::test_support::FIXTURE_HOST` and it listens on an
@@ -17,7 +17,7 @@
 //! `"https://flags.example.com"` origin literal for the fixture's, and
 //! allows exactly that host and port.
 //!
-//! The compiler runs under Deno with the repository's installed modules, as
+//! The compiler runs under Bun with the repository's installed modules, as
 //! every `aps compile` does (`cuenv task install`).
 use compiler_core::{CompiledPlan, Handler};
 use engine::test_support::{FIXTURE_HOST, HttpsFixtureServer};

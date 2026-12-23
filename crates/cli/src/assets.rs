@@ -206,11 +206,8 @@ mod verified {
             let targets = [
                 ("packages/compiler/src/compiler.ts", false),
                 ("packages/kubernetes/src/model.ts", true),
-                ("deno.lock", false),
-                (
-                    "node_modules/.deno/ses@2.3.0/node_modules/ses/package.json",
-                    true,
-                ),
+                ("bun.lock", false),
+                ("node_modules/ses/package.json", true),
                 ("crates/runtime/src/lib.rs", false),
                 ("scripts/runtime-base/reference", true),
             ];
@@ -220,8 +217,8 @@ mod verified {
                 fs::write(file, format!("{path}\n"))?;
             }
             std::os::unix::fs::symlink(
-                ".deno/ses@2.3.0/node_modules/ses",
-                assets.join("node_modules/ses"),
+                "../packages/compiler",
+                assets.join("node_modules/compiler"),
             )?;
             let assets = assets.canonicalize()?;
             let mut files = BTreeMap::new();

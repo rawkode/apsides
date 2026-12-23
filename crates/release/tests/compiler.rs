@@ -67,7 +67,7 @@ fn recomputes_complete_compiler_closure() -> TestResult {
 fn rejects_labels_disconnected_from_actual_closure() -> TestResult {
     let (mut inputs, identity) = valid_inputs()?;
     assert!(validate_compiler_closure(&inputs, &format!("sha256:{}", "f".repeat(64))).is_err());
-    inputs["toolchain"]["deno"] = json!("other");
+    inputs["toolchain"]["bun"] = json!("other");
     assert!(validate_compiler_closure(&inputs, &identity).is_err());
     Ok(())
 }

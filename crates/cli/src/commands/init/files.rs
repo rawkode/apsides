@@ -9,7 +9,6 @@
 
 pub(super) const PROJECT_FILES: &[(&str, &str)] = &[
     ("program.tsx", include_str!("templates/program.tsx")),
-    ("deno.json", include_str!("templates/deno.json")),
     ("tsconfig.json", include_str!("templates/tsconfig.json")),
     (".gitignore", ".aps/\n"),
 ];

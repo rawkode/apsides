@@ -148,9 +148,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          deno-version: v2.9.5
+          bun-version: 1.5.0
 
       - name: Prepare Rust toolchain
         run: |
@@ -170,8 +170,8 @@ jobs:
           cd /tmp/base
           cargo fetch --locked
           cargo build --locked -p cli
-          deno install --frozen
-          deno run --allow-all packages/compiler/src/kubernetes.ts
+          bun install --frozen-lockfile --ignore-scripts
+          bun run generate
 
       - name: Compile the base surface
         run: |

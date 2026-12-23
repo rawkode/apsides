@@ -31,9 +31,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          deno-version: v2.9.5
+          bun-version: 1.5.0
       - name: Install cuenv
         shell: bash
         run: |
@@ -55,6 +55,8 @@ jobs:
           cuenv task authorTest
           cuenv task authorCompilerTest
           cuenv task authorCompilerCheck
+      - name: Compile and verify all examples
+        run: cuenv task examples
       - name: Check CNPG editor completion
         run: cuenv task authoringEditorCheck
       - name: Check aps diff against the CNPG examples
@@ -127,9 +129,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          deno-version: v2.9.5
+          bun-version: 1.5.0
       - name: Install cuenv
         shell: bash
         run: |
@@ -189,9 +191,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          deno-version: v2.9.5
+          bun-version: 1.5.0
       - name: Install cuenv
         shell: bash
         run: |
@@ -268,9 +270,9 @@ jobs:
       # is written to GITHUB_ENV here instead.
       - name: Set the pinned rusty_v8 archive cache directory
         run: echo "APSIDES_RUSTY_V8_CACHE=$RUNNER_TEMP/rusty-v8-cache" >> "$GITHUB_ENV"
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          deno-version: v2.9.5
+          bun-version: 1.5.0
       - name: Install cuenv
         shell: bash
         run: |
@@ -365,9 +367,9 @@ jobs:
       # because the runner's disk is tight.
       - name: Set the shared build cache directory
         run: echo "APSIDES_BUILD_CACHE=$RUNNER_TEMP/apsides-build" >> "$GITHUB_ENV"
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          deno-version: v2.9.5
+          bun-version: 1.5.0
       - name: Install cuenv
         shell: bash
         run: |

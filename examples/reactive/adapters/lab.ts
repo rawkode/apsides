@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { deepStrictEqual, equal, ok, rejects } from "node:assert/strict";
 import { createHash, X509Certificate } from "node:crypto";
 import lock from "../apsides.lock.json" with { type: "json" };
@@ -48,7 +49,7 @@ export class Handlers {
   readonly irDigest: string;
 
   constructor(directory: string, private readonly crossCheck?: typeof compare) {
-    const read = (name: string) => Deno.readTextFileSync(directory + "/compiled/" + name);
+    const read = (name: string) => readFileSync(directory + "/compiled/" + name, "utf8");
     const bytes = read("ir.json");
     const ir = JSON.parse(bytes);
     this.irDigest = hash(bytes);
@@ -90,10 +91,7 @@ export class Handlers {
     // A key list also preserves lexical ordering for numeric-looking names.
     const invocation = "sha256:" + hash(JSON.stringify([id, input], Object.keys(input).sort()));
     this.runs.set(id, (this.runs.get(id) ?? 0) + 1);
-    const worker = new Worker(new URL("handler.worker.ts", import.meta.url).href, {
-      type: "module",
-      deno: { permissions: "none" },
-    });
+    const worker = new Worker(new URL("handler.worker.ts", import.meta.url).href);
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     try {
       const actual = await new Promise<Data | null>((resolve, reject) => {
@@ -134,52 +132,50 @@ export const status = (code: number) => new Response(null, { status: code });
 export class Lab {
   readonly handlers: Handlers;
   readonly #tls: { cert: string; key: string };
-  readonly #client: Deno.HttpClient;
-  readonly #servers: Deno.HttpServer<Deno.NetAddr>[] = [];
+  readonly #servers: Bun.Server<undefined>[] = [];
   readonly #errors: Error[] = [];
   requests = 0;
 
   constructor(directory: string, crossCheck?: typeof compare) {
     this.handlers = new Handlers(directory, crossCheck);
-    const cert = Deno.readTextFileSync(directory + "/loopback.crt");
+    const cert = readFileSync(directory + "/loopback.crt", "utf8");
     const certificate = new X509Certificate(cert);
     equal(certificate.subject, "CN=reactive-loopback.invalid");
     equal(certificate.checkIP("127.0.0.1"), "127.0.0.1");
     equal(certificate.ca, false);
-    this.#tls = { cert, key: Deno.readTextFileSync(directory + "/loopback.key") };
-    this.#client = Deno.createHttpClient({ caCerts: [cert], http2: false });
+    this.#tls = { cert, key: readFileSync(directory + "/loopback.key", "utf8") };
   }
 
   service(handle: Service): Endpoint {
     const bearer = "Bearer " + crypto.randomUUID();
-    const server = Deno.serve({
-      ...this.#tls,
+    const server = Bun.serve<undefined>({
+      tls: this.#tls,
       hostname: "127.0.0.1",
       port: 0,
-      onListen() {},
-      onError: () => {
+      error: () => {
         this.#errors.push(new Error("loopback service failed"));
         return status(500);
       },
-    }, (request) => {
-      if (request.headers.get("authorization") !== bearer) return status(403);
-      const url = new URL(request.url);
-      if (
-        url.hostname !== "127.0.0.1" || url.search ||
-        request.headers.has("transfer-encoding") || Number(request.headers.get("content-length")) !== 0
-      ) {
-        return status(400);
-      }
-      this.requests++;
-      return handle(url.pathname, request.method);
+      fetch: (request) => {
+        if (request.headers.get("authorization") !== bearer) return status(403);
+        const url = new URL(request.url);
+        if (
+          url.hostname !== "127.0.0.1" || url.search ||
+          request.headers.has("transfer-encoding") || Number(request.headers.get("content-length")) !== 0
+        ) {
+          return status(400);
+        }
+        this.requests++;
+        return handle(url.pathname, request.method);
+      },
     });
     this.#servers.push(server);
-    const origin = "https://127.0.0.1:" + server.addr.port;
+    const origin = "https://127.0.0.1:" + server.port;
     return (path, method = "GET") => {
       if (!/^\/[a-zA-Z0-9/-]*$/.test(path)) throw new Error("invalid local path");
       return fetch(origin + path, {
         method,
-        client: this.#client,
+        tls: { ca: this.#tls.cert },
         headers: { authorization: bearer },
         redirect: "error",
         signal: AbortSignal.timeout(5000),
@@ -194,14 +190,14 @@ export class Lab {
     });
     const server = this.#servers.at(-1);
     ok(server);
-    const origin = "https://127.0.0.1:" + server.addr.port;
+    const origin = "https://127.0.0.1:" + server.port;
     const options = () => ({ signal: AbortSignal.timeout(5000), redirect: "error" as const });
     // A fresh self-signed certificate must fail without the lab trust anchor.
     await rejects(
       fetch(origin, options()),
-      (e: unknown) => e instanceof TypeError && /certificate|unknownissuer/i.test(String(e.cause)),
+      (e: unknown) => e instanceof Error && /certificate|unknownissuer/i.test(e.message + String(e.cause)),
     );
-    const denied = await fetch(origin, { ...options(), client: this.#client });
+    const denied = await fetch(origin, { ...options(), tls: { ca: this.#tls.cert } });
     equal(denied.status, 403);
     equal(await read(endpoint), "ready");
     await post(endpoint, "/", 405);
@@ -209,8 +205,7 @@ export class Lab {
   }
 
   async close() {
-    await Promise.all(this.#servers.map((server) => server.shutdown()));
-    this.#client.close();
+    await Promise.all(this.#servers.map((server) => server.stop(true)));
     if (this.#errors.length) throw this.#errors[0];
   }
 }

@@ -14,7 +14,7 @@ From the repository root:
 
 ```sh
 cuenv task build
-cuenv task cnpgCleanupTypes
+cuenv task exampleTypes
 target/debug/aps lock \
   --source examples/cnpg/cleanup/program.tsx \
   --modules examples/cnpg/cleanup/.aps/crds/cnpg.ts,examples/cnpg/cleanup/.aps/crds/backup.ts

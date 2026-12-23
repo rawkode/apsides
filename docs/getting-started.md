@@ -9,8 +9,7 @@ deploy to a cluster or establish production readiness.
 ## Prerequisites
 
 - Rust and Cargo as selected by `rust-toolchain.toml`
-- Deno, which hosts the source compiler and performs its type checking and
-  permission-restricted evaluation
+- Bun 1.5.0 and cuenv 0.56.1
 - the repository's JavaScript dependencies and generated Kubernetes types, installed with `cuenv task install`
 
 The full native image build also needs podman or Docker with the pinned
@@ -22,7 +21,8 @@ dependencies, and `cargo-cyclonedx`. Those requirements are covered in [Build an
 From the repository root:
 
 ```sh
-cargo build --locked -p cli
+cuenv task install
+cuenv task build
 target/debug/aps --help
 ```
 

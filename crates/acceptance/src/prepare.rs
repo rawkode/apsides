@@ -391,7 +391,7 @@ pub(crate) fn absolute(path: &Path) -> Result<PathBuf> {
 }
 
 /// Variables `aps build` needs beyond the inherited allowlist: where Cargo,
-/// rustup and Deno keep their caches; which container engine compiles
+/// rustup keep their caches; which container engine compiles
 /// (`APSIDES_CONTAINER_ENGINE`); where the native build caches the pinned
 /// `rusty_v8` archive it fetches before the network-less compile
 /// (`APSIDES_RUSTY_V8_CACHE`; see `crates/packaging/src/rusty_v8.rs`) and
@@ -401,11 +401,10 @@ pub(crate) fn absolute(path: &Path) -> Result<PathBuf> {
 /// engine than the one holding the pinned images, and CI's cache steps
 /// (keyed to the paths this crate's caller sets) end up caching directories
 /// nothing ever writes to.
-const BUILD_ENV_NAMES: [&str; 8] = [
+const BUILD_ENV_NAMES: [&str; 7] = [
     "CARGO_HOME",
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",
-    "DENO_DIR",
     "APSIDES_CONTAINER_ENGINE",
     "APSIDES_RUSTY_V8_CACHE",
     "APSIDES_BUILD_CACHE",

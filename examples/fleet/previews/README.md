@@ -7,7 +7,7 @@ and Deployment. No PR code runs in the provisioner.
 
 ## Run the local drill
 
-Use Linux, Python 3.10+, OpenSSL 3, the repository's Rust and Deno build dependencies,
+Use Linux, Python 3.10+, OpenSSL 3, the repository's Rust and Bun build dependencies,
 `kube-apiserver` and `kubectl` v1.34.3 and etcd v3.6.5 on PATH. From the repository root run
 
 ```sh

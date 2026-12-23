@@ -59,7 +59,7 @@ Each example has a locked module, a pure decision function, [TSX wiring](../exam
 | 6 | [11. Regional failover](../examples/reactive/handlers/failover.ts) · snapshot | Tabletop only. SRE verifies quorum, fencing, drain and the full recovery deadline. A stale assessment cannot transfer writes. |
 | 6 | [12. Brigade-style workflow](../examples/reactive/handlers/workflow.ts) · occurrence | An external coordinator joins two bounded branches, retries and compensates only a known reversible effect. Ambiguity requires manual review. |
 
-The [HTTPS lab](../examples/reactive/adapters/README.md) compares decisions in isolated Deno workers and the Rust V8 engine. The [Kubernetes exercises](../examples/reactive/kubernetes/README.md) test additional API effects. The [continuous signal exercise](../examples/fleet/signals/README.md) observes controller writes and ReplicaSets across equivalent input, failure and restart. No handler receives general deployment privileges.
+The [HTTPS lab](../examples/reactive/adapters/README.md) compares decisions in isolated Bun workers and the Rust V8 engine. The [Kubernetes exercises](../examples/reactive/kubernetes/README.md) test additional API effects. The [continuous signal exercise](../examples/fleet/signals/README.md) observes controller writes and ReplicaSets across equivalent input, failure and restart. No handler receives general deployment privileges.
 
 ## Helm and GitOps compatibility
 

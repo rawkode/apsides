@@ -1,0 +1,26 @@
+{
+  "name": "@apsides/compiler",
+  "version": "0.1.0",
+  "exports": {
+    "./compiler.ts": "./src/compiler.ts",
+    "./crds.ts": "./src/crds.ts",
+    "./fixtures.ts": "./src/fixtures.ts",
+    "./source-lock.ts": "./src/source-lock.ts"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "json-schema-to-typescript": "16.0.0",
+    "oxc-transform": "0.58.0",
+    "rolldown": "1.0.0-beta.35",
+    "ses": "2.4.1",
+    "typescript": "5.8.3",
+    "yaml": "2.9.0",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0"
+  },
+  "scripts": {
+    "typecheck": "bun --bun tsc -p tsconfig.json",
+    "test": "bun run src/compiler.test.ts && bun run src/compiler-tsx.test.ts && bun run src/compiler-cli.test.ts && bun run src/bun-child.test.ts && bun run src/crds.test.ts"
+  }
+}

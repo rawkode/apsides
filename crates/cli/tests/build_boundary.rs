@@ -1,7 +1,7 @@
 //! `aps build` reports a failed native build as one stage-qualified line on
 //! stderr and writes nothing to stdout.
 //!
-//! The source compile runs under Deno with the repository's installed
+//! The source compile runs under Bun with the repository's installed
 //! modules, as every `aps compile` does (`cuenv task install`).
 use std::{path::Path, process::Command};
 

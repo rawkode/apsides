@@ -103,7 +103,7 @@ pub fn finalize(inputs: &FinalizeInputs<'_>) -> Result<String> {
     if schema != COMPILER_CLOSURE_SCHEMA {
         return Err(fail(format!(
             "the source compiler wrote compiler closure schema {schema:?}; this aps expects \
-             {COMPILER_CLOSURE_SCHEMA}. The Deno compiler and aps are out of step."
+             {COMPILER_CLOSURE_SCHEMA}. The Bun compiler and aps are out of step."
         )));
     }
     if !closure["nativeCompiler"].is_null() {
@@ -221,17 +221,17 @@ mod tests {
         })
     }
 
-    /// A source receipt as the Deno compiler writes it, with `schema` and
+    /// A source receipt as the Bun compiler writes it, with `schema` and
     /// `native` as its closure's schema and native compiler.
     fn receipt(directory: &Path, schema: &str, native: &serde_json::Value) -> TestResult {
         let closure = serde_json::json!({
             "schemaVersion": schema,
-            "authoringCompiler": {"sdk": {"identity": "@apsides/kubernetes"}, "toolchain": {"deno": "pinned"}},
+            "authoringCompiler": {"sdk": {"identity": "@apsides/kubernetes"}, "toolchain": {"bun": "pinned"}},
             "nativeCompiler": native,
         });
         let document = serde_json::json!({
             "sdk": {"identity": "@apsides/kubernetes"},
-            "toolchain": {"deno": "pinned"},
+            "toolchain": {"bun": "pinned"},
             "compilerClosure": closure,
             "compilerClosureDigest": compiler_core::digest(&closure)?,
         });
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(
             error.detail,
             "the source compiler wrote compiler closure schema \"apsides.dev/compiler-closure/v3\"; \
-             this aps expects apsides.dev/compiler-closure/v4. The Deno compiler and aps are out \
+             this aps expects apsides.dev/compiler-closure/v4. The Bun compiler and aps are out \
              of step."
         );
         receipt(

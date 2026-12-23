@@ -13,8 +13,8 @@ import snapshotTraces from "../../../verification/traces/snapshot.json" with { t
 import routingTraces from "../../../verification/traces/routing.json" with { type: "json" };
 import failoverTraces from "../../../verification/traces/failover.json" with { type: "json" };
 
-const [directory, mode] = Deno.args;
-if (!directory || Deno.args.length > 2 || (mode !== undefined && mode !== "--compare")) {
+const [directory, mode] = process.argv.slice(2);
+if (!directory || process.argv.length - 2 > 2 || (mode !== undefined && mode !== "--compare")) {
   throw new Error("expected a local fixture directory and optional --compare");
 }
 const lab = new Lab(directory, mode === "--compare" ? compare : undefined);
@@ -41,7 +41,7 @@ async function run() {
   return {
     schemaVersion: 1,
     mode: "loopback-only",
-    deno: Deno.version.deno,
+    bun: Bun.version,
     irSha256: lab.handlers.irDigest,
     verified: lab.handlers.runs.size,
     invocations: Object.fromEntries(lab.handlers.runs),

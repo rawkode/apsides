@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 // Scenarios 7–8. Simulated PR inventory, identity registry and fixed scaler.
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
 import { decide as preview } from "../handlers/preview.ts";
@@ -58,7 +59,7 @@ class Provisioner {
   }
 }
 
-Deno.test("7 · a missing page cannot retire a live preview, a full relist finds the missed close", () => {
+test("7 · a missing page cannot retire a live preview, a full relist finds the missed close", () => {
   const p = new Provisioner();
   for (let pr = 42; pr <= 142; pr++) p.current.set(pr, { lifecycle: 3, state: "open", trusted: true });
   p.volumes.add("unrelated-data");
@@ -74,7 +75,7 @@ Deno.test("7 · a missing page cannot retire a live preview, a full relist finds
   ok(p.volumes.has("unrelated-data"));
 });
 
-Deno.test("7 · replacement UID, old close, concurrent lifecycle and untrusted fork stay isolated", () => {
+test("7 · replacement UID, old close, concurrent lifecycle and untrusted fork stay isolated", () => {
   const p = new Provisioner();
   p.current.set(142, { lifecycle: 3, state: "open", trusted: true });
   equal(p.reconcile(142, 3, p.read(142, 3)), "created");
@@ -136,7 +137,7 @@ class ScaleOwner {
   }
 }
 
-Deno.test("8 · a missed warmup tick is recovered before demand, readiness lags the request", () => {
+test("8 · a missed warmup tick is recovered before demand, readiness lags the request", () => {
   const scaler = new ScaleOwner();
   const peak = Number(fixtures.capacity.input.peakStart);
   const late = peak - 240; // the first six minutes of the lead window were missed
@@ -152,7 +153,7 @@ Deno.test("8 · a missed warmup tick is recovered before demand, readiness lags 
   deepStrictEqual(scaler.writes, [5, 2]);
 });
 
-Deno.test("8 · quota and HPA handoff veto a previously computed size", () => {
+test("8 · quota and HPA handoff veto a previously computed size", () => {
   const scaler = new ScaleOwner();
   const reviewed = scaler.review();
   equal(scaler.apply(reviewed, start + 60), "hold");

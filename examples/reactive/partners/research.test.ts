@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 // Scenarios 11–12. Tabletop models only. There is no database, DNS,
 // webhook receiver, command execution or production transition here.
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
@@ -65,7 +66,7 @@ class Regions {
   }
 }
 
-Deno.test("11 · evidence age counts against the recovery deadline even while the review is fresh", () => {
+test("11 · evidence age counts against the recovery deadline even while the review is fresh", () => {
   for (const age of [150, 151, 200]) {
     const regions = new Regions();
     regions.quorum = true;
@@ -77,7 +78,7 @@ Deno.test("11 · evidence age counts against the recovery deadline even while th
   }
 });
 
-Deno.test("11 · partition, in-flight write, replayed recommendation and failback", () => {
+test("11 · partition, in-flight write, replayed recommendation and failback", () => {
   const regions = new Regions();
   const old = regions.token();
   ok(regions.begin(old));
@@ -194,7 +195,7 @@ class Checkpoint {
   }
 }
 
-Deno.test("12 · parallel checks resume after one reply, retry only failures and compensate once", async () => {
+test("12 · parallel checks resume after one reply, retry only failures and compensate once", async () => {
   const jobs = new Jobs();
   const first = new Checkpoint();
   ok(first.dispatch(jobs));
@@ -224,7 +225,7 @@ Deno.test("12 · parallel checks resume after one reply, retry only failures and
   equal(recovered.resourceOwner, "none");
 });
 
-Deno.test("12 · untrusted branches and unknown outcomes cannot cause jobs or unsafe cleanup", async () => {
+test("12 · untrusted branches and unknown outcomes cannot cause jobs or unsafe cleanup", async () => {
   const jobs = new Jobs();
   const run = new Checkpoint();
   run.authenticated = false;
@@ -243,7 +244,7 @@ Deno.test("12 · untrusted branches and unknown outcomes cannot cause jobs or un
   equal(run.resourceOwner, "run-45");
 });
 
-Deno.test("12 · successful parallel branches join only when both results are present", async () => {
+test("12 · successful parallel branches join only when both results are present", async () => {
   const run = new Checkpoint();
   const jobs = new Jobs();
   ok(run.dispatch(jobs));

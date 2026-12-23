@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 // Scenarios 1–4. Every write below affects a local object in this test.
 import { deepStrictEqual, equal, notEqual } from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -45,7 +46,7 @@ function reconcile(cluster: Workload, source: Data | undefined, pinnedUid: strin
     : "rolling";
 }
 
-Deno.test("1 · effective flags change once, survive invalid edits and converge across restart", () => {
+test("1 · effective flags change once, survive invalid edits and converge across restart", () => {
   const { input, result } = fixtures.config;
   const old = { ...input, checkout: "off" };
   const before = hash(normalize(old));
@@ -131,7 +132,7 @@ class ReleaseOwner {
   }
 }
 
-Deno.test("2 · a stopped or burning metrics feed cannot authorize an old green promotion", () => {
+test("2 · a stopped or burning metrics feed cannot authorize an old green promotion", () => {
   const owner = new ReleaseOwner();
   const green = owner.review();
   equal(owner.merge(green, Number(owner.metrics.expiresAt)), "hold");
@@ -143,7 +144,7 @@ Deno.test("2 · a stopped or burning metrics feed cannot authorize an old green 
   equal(owner.merge(owner.review(), start), "merged");
 });
 
-Deno.test("3 · a revoked digest or expired waiver stops the Git owner despite earlier approval", () => {
+test("3 · a revoked digest or expired waiver stops the Git owner despite earlier approval", () => {
   const owner = new ReleaseOwner();
   const approved = owner.review();
   owner.registry = { ...owner.registry, sequence: "18", revoked: "true" };
@@ -163,7 +164,7 @@ Deno.test("3 · a revoked digest or expired waiver stops the Git owner despite e
   equal(owner.merge(owner.review(), start), "merged");
 });
 
-Deno.test("4 · stale branch, generation and forged review leave all waves untouched", () => {
+test("4 · stale branch, generation and forged review leave all waves untouched", () => {
   const owner = new ReleaseOwner();
   const first = owner.review();
   owner.head++;
@@ -177,7 +178,7 @@ Deno.test("4 · stale branch, generation and forged review leave all waves untou
   equal(owner.commits.size, 0);
 });
 
-Deno.test("4 · wave receipts, replay after lost acknowledgement and separate production approval", () => {
+test("4 · wave receipts, replay after lost acknowledgement and separate production approval", () => {
   const owner = new ReleaseOwner();
   owner.request = { ...owner.request, requested: "staging", stgEuDigest: "none", stgUsDigest: "none" };
   const request = owner.review();

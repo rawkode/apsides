@@ -6,10 +6,10 @@
 
 mod artifact;
 mod assets;
+mod bun;
 mod cli;
 mod commands;
 mod connection;
-mod deno;
 mod ir;
 mod report;
 mod review;

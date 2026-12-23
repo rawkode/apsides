@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 // Scenarios 5–6. Simulated gateway status, synthetic request counts and
 // service probes are distinct observations. No HTTP request leaves the test.
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
@@ -127,7 +128,7 @@ class Gateway {
   }
 }
 
-Deno.test("5 · gateway acceptance alone cannot confirm cutover or rollback", () => {
+test("5 · gateway acceptance alone cannot confirm cutover or rollback", () => {
   for (const failure of ["wrong-digest", "bad-tls", "healthy"]) {
     const gateway = new Gateway(0);
     const review = gateway.greenReview();
@@ -156,7 +157,7 @@ Deno.test("5 · gateway acceptance alone cannot confirm cutover or rollback", ()
   }
 });
 
-Deno.test("5 · missing backup or stale review leaves traffic untouched", () => {
+test("5 · missing backup or stale review leaves traffic untouched", () => {
   const gateway = new Gateway(0);
   const review = gateway.greenReview();
   equal(gateway.switchGreen(review, start + 300), "hold");
@@ -166,7 +167,7 @@ Deno.test("5 · missing backup or stale review leaves traffic untouched", () => 
   deepStrictEqual(gateway.requests, []);
 });
 
-Deno.test("6 · canary waits for every traffic step, including the last one", () => {
+test("6 · canary waits for every traffic step, including the last one", () => {
   // The routing owner established 5% before starting the analysis.
   const gateway = new Gateway(5);
   let now = start;
@@ -198,7 +199,7 @@ Deno.test("6 · canary waits for every traffic step, including the last one", ()
   deepStrictEqual(gateway.requests, [25, 50, 100]);
 });
 
-Deno.test("6 · a lost acknowledgement requires a new probe and full uninterrupted dwell", () => {
+test("6 · a lost acknowledgement requires a new probe and full uninterrupted dwell", () => {
   const gateway = new Gateway(5);
   gateway.ack = 0;
   equal(gateway.advance(gateway.canaryReview(210, start + 299), 210, start + 299), "hold");
@@ -211,7 +212,7 @@ Deno.test("6 · a lost acknowledgement requires a new probe and full uninterrupt
   deepStrictEqual(gateway.requests, [25]);
 });
 
-Deno.test("6 · regression after review invalidates promotion and requires verified abort", () => {
+test("6 · regression after review invalidates promotion and requires verified abort", () => {
   const gateway = new Gateway(25);
   const now = start + 300;
   const review = gateway.canaryReview(210, now);
