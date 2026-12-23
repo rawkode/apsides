@@ -40,6 +40,12 @@ struct Fields {
     truncated: bool,
 }
 
+// A field present on both sides must be visited exactly once. Object
+// insertion order must not affect which pointers fit in a bounded report.
+fn union<'a, T: Ord>(keys: impl Iterator<Item = &'a T>) -> BTreeSet<&'a T> {
+    keys.collect()
+}
+
 impl Fields {
     fn push(&mut self, path: String) {
         // A large chart or CRD can change thousands of leaves. Retain the
@@ -64,7 +70,7 @@ impl Fields {
         }
         match (before, after) {
             (Value::Object(a), Value::Object(b)) => {
-                for name in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
+                for name in union(a.keys().chain(b.keys())) {
                     let escaped = name.replace('~', "~0").replace('/', "~1");
                     let child = format!("{path}/{escaped}");
                     match (a.get(name), b.get(name)) {
@@ -94,7 +100,7 @@ impl Fields {
 }
 
 #[derive(Serialize)]
-struct Change {
+struct ResourceDelta {
     #[serde(flatten)]
     identity: Identity,
     kind: String,
@@ -110,7 +116,7 @@ pub(super) struct Report {
     schema_version: &'static str,
     base_ir_digest: String,
     head_ir_digest: String,
-    changes: Vec<Change>,
+    changes: Vec<ResourceDelta>,
 }
 
 pub(super) fn compare(base: &CompiledPlan, head: &CompiledPlan) -> Result<Report> {
@@ -120,7 +126,7 @@ pub(super) fn compare(base: &CompiledPlan, head: &CompiledPlan) -> Result<Report
     let before = index(&base.ir.resources)?;
     let after = index(&head.ir.resources)?;
     let mut changes = Vec::new();
-    for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+    for key in union(before.keys().chain(after.keys())) {
         let mut fields = Fields::default();
         let (change, resource) = match (before.get(key), after.get(key)) {
             (None, Some(resource)) => ("added", resource),
@@ -131,7 +137,7 @@ pub(super) fn compare(base: &CompiledPlan, head: &CompiledPlan) -> Result<Report
             }
             _ => continue,
         };
-        changes.push(Change {
+        changes.push(ResourceDelta {
             identity: key.clone(),
             kind: resource.kind.clone(),
             change,
