@@ -15,6 +15,22 @@ for (const text of [
   '{"image":"one","\\u0069mage":"two"}', '{"__proto__":1}', '{"bad.key":1}', '{"a":0};throw new Error()',
 ]) assert.throws(() => parseValues(text), text);
 
+for (const field of ["containers", "initContainers", "ephemeralContainers"]) {
+  const target = {apiVersion: "v1", kind: "Pod", name: "web", namespace: "apps", path: `/spec/${field}/0/image`};
+  const revision = (image: string) => [{
+    apiVersion: "v1", kind: "Pod", metadata: {name: "web", namespace: "apps"},
+    spec: {[field]: [{name: "app", image}, {name: "sidecar", image: "helper:latest"}]},
+  }];
+  const parameters = {image: [target]};
+  const pinned = revision("app@sha256:" + "a".repeat(64));
+  const tagged = revision("app:v2");
+  Parameters.checkPromotion(parameters, tagged, pinned);
+  Parameters.checkPromotion(parameters, pinned, revision("app@sha256:" + "b".repeat(64)));
+  assert.throws(() => Parameters.checkPromotion(parameters, pinned, tagged), /pinned container image/);
+  assert.throws(() => Parameters.checkPromotion(parameters, pinned, revision("app@sha256:" + "0".repeat(64))),
+    /pinned container image/);
+}
+
 const root = await mkdtemp(join(tmpdir(), "aps-values-"));
 try {
   const domain = {id: "releases", namespace: "apps", controlNamespace: "system",
