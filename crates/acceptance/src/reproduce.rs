@@ -128,6 +128,7 @@ pub async fn reproduce(options: &Options) -> Result<Value> {
         "profileDigest": crate::digest(&std::fs::read(&profile)?),
         "cache": "disabled",
         "engines": comparison.engines.map(Engine::program),
+        "hostTools": comparison.host_tools,
         "binaryDigest": result["binaryDigest"],
         "imageDigest": result["imageDigest"],
         "irDigest": result["irDigest"],
@@ -175,6 +176,8 @@ struct Comparison {
     differing: BTreeSet<String>,
     /// The engine each build recorded as its `engine` host tool.
     engines: [Engine; 2],
+    /// The public tool identities from each build, in the same order.
+    host_tools: [Vec<Value>; 2],
 }
 
 /// Compare the builds in `first` and `second` file for file.
@@ -227,6 +230,10 @@ fn compare(first: &Path, second: &Path, requested: Option<[Engine; 2]>) -> Resul
         files: first_files,
         differing,
         engines,
+        host_tools: [
+            first_inputs.tools().to_vec(),
+            second_inputs.tools().to_vec(),
+        ],
     })
 }
 
@@ -466,6 +473,10 @@ mod tests {
             comparison.differing
         );
         assert_eq!(comparison.engines, [Engine::Docker, Engine::Podman]);
+        let [first_tools, second_tools] = comparison.host_tools;
+        assert_eq!(first_tools[0]["sha256"], DOCKER.0);
+        assert_eq!(second_tools[0]["sha256"], PODMAN.0);
+        assert_eq!(first_tools[1..], second_tools[1..]);
 
         // Without engines, the same build inputs are a difference.
         let comparison = compare(&first, &second, None)?;
