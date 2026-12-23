@@ -245,13 +245,27 @@ def check(aps, root, name, bundle, discovery):
     kustomize(run, artifact, verified["irDigest"], requested)
     # Transport and approval are separate. Exercise the platform rules on
     # known exceptions in the unmodified pinned inventories.
-    profile = "production" if name == "waddle" else "security"
+    profile = "security" if name == "bootstrap" else "application"
     result = subprocess.run([aps, "lint", "--profile", profile, "--artifact", artifact], timeout=300,
                             capture_output=True, text=True, env={**os.environ, "KUBECONFIG": os.devnull})
     lint = json.loads(result.stdout)
     if result.returncode != 1 or lint["status"] != "denied" or lint["irDigest"] != compiled["irDigest"]:
         raise ValueError("expected policy denial for the verified inventory")
     lint_inventory(aps, stream, discovery, name == "bootstrap", imported, lint)
+    if profile == "application":
+        relationships = {"availability/disruption-budgets", "availability/replica-ownership",
+                         "network/service-ports", "network/service-selectors"}
+        if (lint["limitReached"] or not relationships.issubset(lint["policies"]) or
+                any(f["policy"] in relationships for f in lint["findings"])):
+            raise ValueError("incomplete or failed workload relationship checks")
+    if name == "academy":
+        engine = {obj["kind"]: obj["spec"] for obj in rendered
+                  if obj["kind"] in ("StatefulSet", "PodDisruptionBudget")
+                  and obj["metadata"]["name"] == "tartan-engine"
+                  and obj["metadata"]["namespace"] == "tartan-rehearsal"}
+        if (engine["StatefulSet"]["replicas"] != 3 or engine["PodDisruptionBudget"]["maxUnavailable"] != 1
+                or engine["StatefulSet"]["selector"] != engine["PodDisruptionBudget"]["selector"]):
+            raise ValueError("Tartan disruption allowance changed")
     expected_rules = {"academy": {"security/rbac"}, "bootstrap": {"security/pods"},
                       "waddle": {"gitops/sources", "supply-chain/images", "security/rbac"}}[name]
     if not expected_rules.issubset({f["policy"] for f in lint["findings"]}) or any(
