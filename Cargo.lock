@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acceptance"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "base64 0.22.1",
  "compiler-core",
@@ -414,7 +414,7 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "cli"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "compiler-core"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "base64 0.22.1",
  "hmac",
@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "container"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "serde",
  "serde_json",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "coordination"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "async-trait",
  "compiler-core",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "deploy"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "compiler-core",
  "inventory",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "bytes",
  "engine",
@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "fleet"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "base64 0.22.1",
  "compiler-core",
@@ -1681,7 +1681,7 @@ dependencies = [
 
 [[package]]
 name = "inventory"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "async-trait",
  "compiler-core",
@@ -2255,7 +2255,7 @@ dependencies = [
 
 [[package]]
 name = "packaging"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "compiler-core",
  "container",
@@ -2417,7 +2417,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2638,7 +2638,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "release"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "base64 0.22.1",
  "compiler-core",
@@ -2697,7 +2697,7 @@ dependencies = [
 
 [[package]]
 name = "runtime"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3437,7 +3437,7 @@ dependencies = [
 
 [[package]]
 name = "test-cluster"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "base64 0.22.1",
  "compiler-core",
@@ -3461,7 +3461,7 @@ dependencies = [
 
 [[package]]
 name = "test-sigstore"
-version = "0.1.0"
+version = "0.1.0-pre1"
 dependencies = [
  "base64 0.22.1",
  "hex",
