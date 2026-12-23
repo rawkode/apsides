@@ -231,29 +231,8 @@ const bindReference = (ref: unknown, state: RenderState, managed: model.ManagedR
   value.managed = managed;
 };
 
-const snapshotNativeData = (value: unknown, visiting = new Set<object>()): unknown => {
-  if (typeof value === "function" || typeof value === "symbol" || typeof value === "bigint") throw new Error("native resource fields require plain data, never callbacks or opaque projections");
-  if (value === null || typeof value !== "object") return value;
-  if (projections.has(value) || references.has(value) || elements.has(value)) throw new Error("opaque Apsides values cannot appear in native resource fields");
-  if (visiting.has(value)) throw new Error("cyclic native resource data");
-  const array = Array.isArray(value);
-  const prototype = Object.getPrototypeOf(value);
-  if (!array && prototype !== null && prototype !== Object.prototype) throw new Error("native resource fields must be plain data");
-  const snapshot: object = array ? [] : Object.create(null);
-  visiting.add(value);
-  try {
-    for (const key of Reflect.ownKeys(value)) {
-      // A Proxy may change its answers between reads. Consume each descriptor once
-      // and pass only this recursively detached snapshot to the model validators.
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (typeof key !== "string" || !descriptor || !("value" in descriptor)) throw new Error("native resource fields require data properties");
-      if (!descriptor.enumerable && !(array && key === "length")) throw new Error("native resource fields require enumerable data properties");
-      const child = snapshotNativeData(descriptor.value, visiting);
-      Object.defineProperty(snapshot, key, { value: child, writable: true, enumerable: !(array && key === "length"), configurable: !(array && key === "length") });
-    }
-  } finally { visiting.delete(value); }
-  return snapshot;
-};
+const snapshotNativeData = (value: unknown): unknown => model.snapshotNativeData(value, item =>
+  projections.has(item) || references.has(item) || elements.has(item));
 
 /** Compiler-only entry: author code never supplies its own provenance to Controller. */
 export const renderTree = (root: unknown, provenance: model.DomainOptions["provenance"]): model.ApsidesIR => {

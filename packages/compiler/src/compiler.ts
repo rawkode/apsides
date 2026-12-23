@@ -319,7 +319,12 @@ const bundleSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Sn
     const result = await build.generate({ format: "esm", sourcemap: "hidden" });
     const chunks = result.output.filter(output => output.type === "chunk");
     if (chunks.length !== 1) throw new Error("build must emit one closed module");
-    const evaluation = await build.generate({ format: "iife", name: "ApsidesProgram", exports: "named", sourcemap: false });
+    // Only the isolated copy needs to cross two more JavaScript parsers.
+    // Omit whitespace there and retain the readable ESM with its source map.
+    const evaluation = await build.generate({
+      format: "iife", name: "ApsidesProgram", exports: "named", sourcemap: false,
+      minify: { compress: false, mangle: false },
+    });
     const evaluationChunks = evaluation.output.filter(output => output.type === "chunk");
     if (evaluationChunks.length !== 1) throw new Error("evaluation build must emit one closed script");
     if (!loaded.has(sdk.get("compiler.ts")!.virtual)) throw new Error("source bundle does not use the trusted compiler wrapper");

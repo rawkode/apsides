@@ -642,3 +642,46 @@ const claim = (spec = {}) => new PersistentVolumeClaim({
   }), { source, deletionPolicy: "delete" });
   equal(storage.toIR().resources[1]!.lifecycle.deletionPolicy, "delete", "a claim can opt in to deletion");
 }
+// Budgets count serialized UTF-8 bytes. Include boundary code points,
+// JSON escapes, surrogate pairs and a lone surrogate escaped by JSON.
+for (const piece of ["a", "\u007f\u0080", "\u07ff\u0800", "\ud7ff\ue000", "☁", "🌙", "AÜ日😀", '"\\\n', "\ud800"]) {
+  const metadata = {name: "sized", namespace: "workload"};
+  const text = piece.repeat(512);
+  const desired = {apiVersion: "v1", kind: "ConfigMap", metadata, data: {text}};
+  const bytes = new TextEncoder().encode(JSON.stringify(desired)).length;
+  const fill = "a".repeat(budgets.maxObjectBytes - bytes);
+  const manage = (extra: string) => domain().manage(
+    new ConfigMap({metadata, data: {text: text + fill + extra}}), {source},
+  );
+  manage("");
+  throws(() => manage("a"), "exceeds maxObjectBytes");
+}
+
+
+// A caller's Object.freeze can be shallow. Only reuse copies created by the SDK.
+{
+  const root = domain("snapshot");
+  const metadata = {name: "copy", namespace: "workload"};
+  const members = [{zone: "east"}];
+  const spec = Object.freeze({members, backup: members});
+  const cluster = new ApiResource(clusterDescriptor, {metadata, spec});
+  members[0]!.zone = "west";
+  members.push({zone: "central"});
+  root.manage(cluster, {source});
+  const read = () => (root.toIR().resources[0]!.desired as unknown as {spec: typeof spec}).spec;
+  const stored = read();
+  for (const list of [stored.members, stored.backup]) {
+    equal(list.length, 1, "a shared list is captured at construction");
+    equal(list[0]!.zone, "east", "nested fields are copied");
+    assert(Object.isFrozen(list) && Object.isFrozen(list[0]!), "every nested value is immutable");
+    assert(!Reflect.set(list[0]!, "zone", "other"), "the result cannot change a later snapshot");
+  }
+  equal(read().members[0]!.zone, "east", "reading IR again is stable");
+  const cycle: unknown[] = [];
+  cycle.push(cycle);
+  throws(() => new ApiResource(clusterDescriptor, {metadata, spec: Object.freeze({cycle})}), "cyclic values");
+  throws(() => new ApiResource(clusterDescriptor, {metadata, spec: Object.freeze({n: NaN})}), "non-finite");
+  for (const spec of [new Array(2), Object.assign(["first"], {extra: "hidden"})]) {
+    throws(() => new ApiResource(clusterDescriptor, {metadata, spec}), "dense data array");
+  }
+}
