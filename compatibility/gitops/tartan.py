@@ -45,42 +45,14 @@ def access(server, configs):
     server.request(base + "secrets/tartan", user=USER, expect=(403,))
 
 
-def includes(actual, desired):
-    """Allow server-defaulted fields. Never drop a declared field or reorder a list."""
-    if isinstance(desired, dict):
-        return isinstance(actual, dict) and all(
-            k in actual and includes(actual[k], value) for k, value in desired.items())
-    if isinstance(desired, list):
-        return isinstance(actual, list) and len(actual) == len(desired) and all(
-            includes(a, b) for a, b in zip(actual, desired))
-    return type(actual) is type(desired) and actual == desired
-
-
 def readback(server, objects, sync, resources, configs):
-    expected = []
-    uids = {}
-    for obj in objects:
-        group, _, version = obj["apiVersion"].rpartition("/")
-        meta, kind = obj["metadata"], obj["kind"]
-        name, namespace = meta["name"], meta.get("namespace", "")
-        expected.append((f"{namespace}_{name}_{group}_{kind}", version))
-        target = api.path(obj, resources[(obj["apiVersion"], kind)])
-        live = server.request(target, expect=(200, 404))
-        if not isinstance(live, dict) or "metadata" not in live:
-            return None
-        current = live["metadata"]
-        owner = {GROUP + "/name": APP, GROUP + "/namespace": NAMESPACE}
-        if (current.get("deletionTimestamp") or not includes(current.get("labels"), owner)
-                or not includes(live, obj)):
-            raise ValueError(f"Flux readback mismatch for {kind}/{name}")
-        uids[kind] = current["uid"]
-        if kind == "Deployment":
-            generation = current["generation"]
+    observed = reconcile.inventory(server, objects, sync, resources, APP)
+    if observed is None:
+        return None
+    uids = {key[1]: value["uid"] for key, value in observed.items()}
     if set(uids) != KINDS or len(objects) != len(KINDS):
         raise ValueError("incomplete Tartan release")
-    entries = sync["status"].get("inventory", {}).get("entries", [])
-    if sorted((e["id"], e["v"]) for e in entries) != sorted(expected):
-        raise ValueError("unexpected Tartan inventory")
+    [generation] = [value["generation"] for key, value in observed.items() if key[1] == "Deployment"]
     [retired] = configs - {config_name(objects)}
     old = server.request(f"/api/v1/namespaces/{APP}/configmaps/{retired}", expect=(200, 404))
     if old.get("code") != 404 or old.get("reason") != "NotFound":

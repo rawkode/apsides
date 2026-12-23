@@ -94,7 +94,7 @@ def registry(cache, directory, env):
                 process.kill()
 
 
-def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_latest=False):
+def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_latest=False, subtree=None):
     """After all pushes, recover each distinct revision by manifest digest."""
     source = "https://github.com/" + sources.PROJECTS[project][0]
     image = f"oci://{address}/{repo}"
@@ -131,13 +131,30 @@ def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_lat
         destination = directory / digest
         destination.mkdir()
         run("pull", "artifact", image + "@" + digest, "--output", destination)
-        if ({p.name for p in destination.iterdir()} != {"resources.yaml", "kustomization.yaml"} or
-                any(p.is_symlink() or p.read_bytes() != (root / p.name).read_bytes()
-                    for p in destination.iterdir())):
+        def files(folder):
+            result = {}
+            for path in folder.rglob("*"):
+                if path.is_symlink():
+                    raise ValueError("unexpected link in Flux source")
+                if not path.is_dir():
+                    result[path.relative_to(folder).as_posix()] = path.read_bytes()
+            return result
+
+        contents = files(destination)
+        if contents != files(root):
             raise ValueError("Flux changed the Kustomize root")
-        stream = sources.render_root(shutil.which("kubectl"), destination, directory)
+        kubectl = shutil.which("kubectl")
+        if subtree is None:
+            if set(contents) != {"resources.yaml", "kustomization.yaml"}:
+                raise ValueError("unexpected rendered release files")
+            expected = contents["resources.yaml"].decode()
+        else:
+            # Exercise the consumer with the original, unexpanded inputs.
+            expected = sources.render_root(kubectl, root / subtree, directory)
+            destination /= subtree
+        stream = sources.render_root(kubectl, destination, directory)
         documents = sources.documents(stream)
-        if canonical(documents) != canonical(sources.documents((root / "resources.yaml").read_text())):
+        if canonical(documents) != canonical(sources.documents(expected)):
             raise ValueError("different desired objects after Flux recovery")
         recovered.append(Published(digest, documents))
         print(json.dumps({"fluxRoundTrip": root.name, "digest": digest, "objects": len(documents)}), flush=True)
@@ -171,9 +188,17 @@ def verify(cache, root, *, controller_project=None):
                 [config] = sources.documents((stage / "resources.yaml").read_text())
                 releases.append((stage, config["data"]["WADDLE_NEXT_SERVER_GIT_SHA"], "latest"))
             repo = "waddle-social/waddle/gitops-waddle-next-server-image"
-            recovered = roundtrip(tool(cache, directory, "flux"), directory, env, address, "waddle",
-                                  repo, releases)
+            flux = tool(cache, directory, "flux")
+            recovered = roundtrip(flux, directory, env, address, "waddle", repo, releases)
             if controller_project is not None:
-                from .reconcile import exercise
-                exercise(cache, directory, address, repo, controller_project, recovered)
+                from . import waddle
+                # The image pipeline changes only a ConfigMap. Keep the
+                # separate consumer source pinned throughout all three steps.
+                bootstrap = directory / "bootstrap"
+                subtree = "waddle-next"
+                checkout = root / "waddle/infrastructure/waddle.cloud/gitops"
+                shutil.copytree(checkout / subtree, bootstrap / subtree, symlinks=True)
+                [source] = roundtrip(flux, directory, env, address, "waddle", waddle.REPO,
+                                     [(bootstrap, sources.PROJECTS["waddle"][1], "latest")], subtree=subtree)
+                waddle.exercise(cache, directory, address, repo, controller_project, recovered, definitions, source)
             return [obj for revision in recovered for obj in revision.objects]

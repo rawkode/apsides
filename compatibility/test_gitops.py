@@ -6,11 +6,65 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples/fleet/lab"))
-from gitops import tartan
+from gitops import reconcile, tartan, waddle
 from gitops.reconcile import CONFIG, GROUP, NAMESPACE, OWNER, RELEASE, REPOSITORIES, SYNCS, converged
 
 REPOSITORY = REPOSITORIES + RELEASE
 SYNC = SYNCS + OWNER
+
+
+class WaddleEvidence(unittest.TestCase):
+    def test_consumer_still_depends_on_the_watched_image_release(self):
+        source = {"kind": "OCIRepository", "name": "bootstrap"}
+        substitute = {"substituteFrom": [{"kind": "ConfigMap", "name": RELEASE}]}
+        original = {"spec": {"sourceRef": source, "path": "./waddle-next", "wait": True, "prune": True,
+                             "dependsOn": [{"name": "operator"}, {"name": OWNER}],
+                             "postBuild": substitute, "healthChecks": [{"kind": "WaddleServer"}]}}
+        snapshot = deepcopy(original)
+        actual = waddle.consumer(original)
+        self.assertEqual(original, snapshot)
+        self.assertEqual(actual["spec"], {
+            "sourceRef": source, "path": "./waddle-next", "wait": False, "prune": True,
+            "dependsOn": [{"name": OWNER}], "postBuild": substitute})
+        for change in ({"sourceRef": {"name": RELEASE}}, {"postBuild": {}}, {"dependsOn": []},
+                       {"path": "./"}, {"prune": False}, {"wait": False}, {"healthChecks": []}):
+            with self.subTest(change=change), patch.dict(original["spec"], change):
+                with self.assertRaisesRegex(ValueError, "consumer"):
+                    waddle.consumer(original)
+
+    def test_inventory_retains_every_tenant_and_all_declared_fields(self):
+        sync = {"status": {"inventory": {"entries": [
+            {"id": "waddle-next_" + name + "_waddle.social_WaddleTenant", "v": "v1alpha1"}
+            for name in ("a", "b")
+        ]}}}
+        version = "waddle.social/v1alpha1"
+        objects = [{"apiVersion": version, "kind": "WaddleTenant",
+                    "metadata": {"name": name, "namespace": "waddle-next"}, "spec": {"enabled": True}}
+                   for name in ("a", "b")]
+        live = {}
+        for obj in deepcopy(objects):
+            name = obj["metadata"]["name"]
+            obj["metadata"].update(uid=name, labels={GROUP + "/name": waddle.OWNER, GROUP + "/namespace": NAMESPACE})
+            live[name] = obj
+
+        class Server:
+            def request(self, path, **kwargs):
+                return live[path.rsplit("/", 1)[1]]
+
+        mapping = {(version, "WaddleTenant"): {"name": "waddletenants", "namespaced": True}}
+        def inspect():
+            return reconcile.inventory(Server(), objects, sync, mapping, waddle.OWNER)
+
+        self.assertEqual({item["uid"] for item in inspect().values()}, {"a", "b"})
+        with patch.dict(live["b"]["spec"], enabled=False):
+            with self.assertRaisesRegex(ValueError, "readback"):
+                inspect()
+        with patch.dict(live["a"]["metadata"]["labels"], {GROUP + "/name": OWNER}):
+            with self.assertRaisesRegex(ValueError, "readback"):
+                inspect()
+        sync["status"]["inventory"]["entries"].pop()
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            inspect()
 
 
 class TartanEvidence(unittest.TestCase):
@@ -18,11 +72,11 @@ class TartanEvidence(unittest.TestCase):
         desired = {"spec": {"replicas": 1, "containers": [{"name": "a"}, {"name": "b"}]}}
         live = deepcopy(desired)
         live["spec"]["containers"][0]["imagePullPolicy"] = "Always"
-        self.assertTrue(tartan.includes(live, desired))
+        self.assertTrue(reconcile.includes(live, desired))
         with patch.dict(live["spec"], replicas=True):
-            self.assertFalse(tartan.includes(live, desired))
+            self.assertFalse(reconcile.includes(live, desired))
         live["spec"]["containers"].reverse()
-        self.assertFalse(tartan.includes(live, desired))
+        self.assertFalse(reconcile.includes(live, desired))
 
     def test_config_rotation_must_reach_the_pod_template(self):
         name = "tartan-config-test"
