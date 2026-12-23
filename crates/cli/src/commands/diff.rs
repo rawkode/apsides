@@ -11,10 +11,12 @@
 //! (exit 2, the same status clap's own usage errors already use) for the
 //! same reason.
 
-use crate::{Result, cli, report};
+mod desired;
+
+use crate::{Result, artifact, cli, report};
 use compiler_core::{
-    SURFACE_SCHEMA, Surface, SurfacePolicy, diff_surfaces, evaluate_policy, parse_policy,
-    parse_strict, render_markdown,
+    SURFACE_SCHEMA, Surface, SurfacePolicy, derive_surface, diff_surfaces, evaluate_policy,
+    parse_policy, parse_strict, render_markdown,
 };
 use serde_json::json;
 use std::{fs, io::Read as _, path::Path};
@@ -90,8 +92,21 @@ fn fail(context: &str, error: impl std::fmt::Display) -> ! {
 /// with status 2; a policy match exits with status 1 (see the module
 /// documentation).
 pub fn command(arguments: &cli::Diff) -> Result<()> {
-    let base = read_surface(&arguments.base).unwrap_or_else(|error| fail("--base", error));
-    let head = read_surface(&arguments.head).unwrap_or_else(|error| fail("--head", error));
+    let (base, head, desired) = if arguments.desired {
+        let (left, _) =
+            artifact::verified_plan(&arguments.base).unwrap_or_else(|error| fail("--base", error));
+        let (right, _) =
+            artifact::verified_plan(&arguments.head).unwrap_or_else(|error| fail("--head", error));
+        let delta =
+            desired::compare(&left, &right).unwrap_or_else(|error| fail("--desired", error));
+        (derive_surface(&left), derive_surface(&right), Some(delta))
+    } else {
+        (
+            read_surface(&arguments.base).unwrap_or_else(|error| fail("--base", error)),
+            read_surface(&arguments.head).unwrap_or_else(|error| fail("--head", error)),
+            None,
+        )
+    };
     let policy = arguments
         .policy
         .as_ref()
@@ -101,12 +116,21 @@ pub fn command(arguments: &cli::Diff) -> Result<()> {
     let triggered = policy.as_ref().map(|policy| evaluate_policy(policy, &diff));
 
     match arguments.format {
-        cli::DiffFormat::Markdown => print!("{}", render_markdown(&diff)),
+        cli::DiffFormat::Markdown => {
+            print!("{}", render_markdown(&diff));
+            if let Some(report) = desired {
+                report.markdown()?;
+            }
+        }
         cli::DiffFormat::Json => {
             let triggered_rules = triggered
                 .as_ref()
                 .map(|rules| rules.iter().map(|rule| rule.as_str()).collect::<Vec<_>>());
-            report::emit(&json!({"diff": diff, "triggeredRules": triggered_rules}))?;
+            let mut output = json!({"diff": diff, "triggeredRules": triggered_rules});
+            if let Some(report) = desired {
+                output["desired"] = serde_json::to_value(report)?;
+            }
+            report::emit(&output)?;
         }
     }
 

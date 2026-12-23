@@ -423,6 +423,9 @@ pub struct Diff {
     /// Head deployment surface: an artifact directory or a `surface.json` file.
     #[arg(long)]
     pub head: PathBuf,
+    /// Compare field paths too. Both inputs must be verified artifact directories.
+    #[arg(long)]
+    pub desired: bool,
     /// Output format.
     #[arg(long, value_enum, default_value_t = DiffFormat::Markdown)]
     pub format: DiffFormat,
