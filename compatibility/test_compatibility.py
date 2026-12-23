@@ -2,12 +2,14 @@
 import base64
 import copy
 import io
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from cluster import fast_import
 from contracts import (argo_synced, compare_review, flux_config_digest, flux_synced,
@@ -15,7 +17,7 @@ from contracts import (argo_synced, compare_review, flux_config_digest, flux_syn
 from fetch import verify
 from lab import Hold, documents, run
 from live import approved, route_ready
-from native import compile_native, compile_reviewed, normalize, review_chart
+from native import compile_native, compile_reviewed, compiler_environment, normalize, review_chart
 from pins import ARGO, PODINFO
 from qualify import REJECTED, test_render
 
@@ -23,6 +25,22 @@ CM = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "sample"}, "
 
 
 class ImportTests(unittest.TestCase):
+    def test_private_home_preserves_only_the_offline_toolchain(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            ambient = {"PATH": "/bin", "HOME": str(root), "KUBECONFIG": "private", "CANARY": "private"}
+            with patch.dict(os.environ, ambient, clear=True):
+                environment = compiler_environment(root / "lab")
+                self.assertEqual(environment, {
+                    "PATH": "/bin", "HOME": str(root / "lab"), "KUBECONFIG": os.devnull,
+                    "CARGO_HOME": str(root / ".cargo"), "RUSTUP_HOME": str(root / ".rustup"),
+                    "CARGO_NET_OFFLINE": "true",
+                })
+                os.environ.update(CARGO_HOME="/cache/cargo", RUSTUP_HOME="/cache/rustup")
+                self.assertEqual(compiler_environment(root / "lab"), {
+                    **environment, "CARGO_HOME": "/cache/cargo", "RUSTUP_HOME": "/cache/rustup",
+                })
+
     def test_negative_fixture_requires_its_specific_reason(self):
         rows = []
         secret = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "unsafe"}}

@@ -171,11 +171,12 @@ jobs:
       - name: Check fleet code
         if: matrix.task == 'fleetTest'
         run: cuenv task fleetCheck
-      - name: Pull pinned application images for staged traffic
+      - name: Pull the pinned NGINX image for staged traffic
         if: matrix.task == 'fleetTrafficTest'
-        run: |
-          docker pull --quiet docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83
-          docker pull --quiet ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0
+        run: docker pull --quiet docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83
+      - name: Pull the pinned Podinfo image for staging and Flux
+        if: matrix.task == 'fleetTrafficTest' || matrix.task == 'fleetFluxTest'
+        run: docker pull --quiet ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0
       - name: Run ${{ matrix.task }}
         run: cuenv task ${{ matrix.task }}
       - name: Keep synthetic evidence only

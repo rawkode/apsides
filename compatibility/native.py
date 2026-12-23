@@ -87,6 +87,19 @@ def review_chart(docs, *, podinfo=False, omitted=()):
     return expected, changes
 
 
+def compiler_environment(root):
+    """Keep the prepared offline toolchain when giving the lab a private home."""
+    # rustup and cargo default to directories under HOME. Resolve these
+    # before replacing HOME, including on an ordinary GitHub-hosted runner.
+    home = Path.home()
+    return {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "CARGO_HOME": os.environ.get("CARGO_HOME") or str(home / ".cargo"),
+        "RUSTUP_HOME": os.environ.get("RUSTUP_HOME") or str(home / ".rustup"),
+        "HOME": str(root.resolve()), "CARGO_NET_OFFLINE": "true", "KUBECONFIG": os.devnull,
+    }
+
+
 def compile_reviewed(aps, docs, expected, namespace, output, *, schemas=None, changes=()):
     """Run the public CLI and check every complete object against an independent expectation."""
     require(docs and expected and len(docs) == len(expected), "incomplete import expectation")
@@ -96,8 +109,7 @@ def compile_reviewed(aps, docs, expected, namespace, output, *, schemas=None, ch
     with TemporaryDirectory(dir=output.parent) as private:
         root = Path(private)
         project, artifact = root / "project", root / "compiled"
-        env = {key: os.environ[key] for key in ("PATH", "CARGO_HOME", "RUSTUP_HOME") if key in os.environ}
-        env.update(HOME=str(root.resolve()), CARGO_NET_OFFLINE="true", KUBECONFIG=os.devnull)
+        env = compiler_environment(root)
 
         def cli(*args, data=b""):
             return run([aps, *args], data=data, env=env, timeout=300)
