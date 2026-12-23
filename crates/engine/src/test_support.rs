@@ -55,8 +55,10 @@ pub const FIXTURE_HOST: &str = "apsides-fixture.invalid";
 /// (test-local) resolver instead of a well-known public one.
 pub const RESOLVABLE_FIXTURE_HOST: &str = "apsides-fixture.example";
 
-/// Start a single-use loopback nameserver. Only the expected name can
-/// resolve, including when the resolver must append a cluster search suffix.
+/// Start a single-use loopback nameserver.
+///
+/// Only the expected name can resolve, including when the resolver must
+/// append a cluster search suffix.
 /// The socket closes after the matching response or an idle timeout.
 ///
 /// # Errors
