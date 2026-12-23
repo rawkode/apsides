@@ -34,6 +34,10 @@ const IMAGE_REPOSITORY: &str = "localhost/apsides/cnpg-controller";
 // engine. Let the builder enforce its four-hour compile deadline and
 // leave time for image inspection, probe, vendoring and packaging.
 pub(crate) const BUILD_TIMEOUT: Duration = Duration::from_hours(5);
+// Both commands verify the complete OCI archive, its layers and the
+// embedded controller. With the V8 binary, a debug CLI on a shared runner
+// can spend more than the default two minutes on that check alone.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(600);
 /// Every program the scenarios deploy, by the directory prepare writes its
 /// release to, in the order `inputs.json` names them.
 const RELEASES: [(&str, &str); 8] = [
@@ -127,6 +131,7 @@ pub async fn prepare(options: &Options) -> Result<Inputs> {
             .arg(release)
             .arg("--trust-policy")
             .arg(&trust_policy)
+            .timeout(RELEASE_TIMEOUT)
             .run()
             .await?;
     }
@@ -254,6 +259,7 @@ async fn build_release(build: &Build<'_>) -> Result<PathBuf> {
         .arg(artifact.join("sbom/sbom.json"))
         .arg("--output")
         .arg(&release)
+        .timeout(RELEASE_TIMEOUT)
         .run()
         .await?;
     Ok(release)
