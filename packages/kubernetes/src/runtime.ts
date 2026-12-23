@@ -86,15 +86,32 @@ const builtins = new Map<Function, Pick<model.ResourceDescriptor, "kind" | "apiV
 type PolicyObject<Props> = Omit<Props, keyof LifecycleProps | "id" | "ref" | "rolloutOn"> &
   {readonly apiVersion: string; readonly kind: string};
 
+function resourceMatcher(component: Function) {
+  const descriptor = builtins.get(component) ?? resourceTypes.get(component);
+  if (!descriptor) throw new Error("expected a Kubernetes resource component");
+  return (resource: PolicyContext["resource"]) =>
+    resource.apiVersion === descriptor.apiVersion && resource.kind === descriptor.kind;
+}
+
+/** Select the desired objects for one component across the complete release.
+ * Includes declarations after the current resource. Check metadata.namespace
+ * explicitly for relationships that cannot cross namespace boundaries. */
+export function resourcesOf<Props extends { readonly metadata: object }>(
+  resources: PolicyContext["resources"], component: Component<Props>,
+): readonly PolicyObject<Props>[] {
+  const matches = resourceMatcher(component);
+  return Object.freeze(resources.filter(matches).map(item => item.desired as unknown as PolicyObject<Props>));
+}
+
 /** Check just the GVK of a component. The callback inherits its Kubernetes
  * field types, including CRD fields, without the JSX lifecycle options. */
 export const resourcePolicy = <Props extends { readonly metadata: object }>(
   id: string, component: Component<Props>, evaluate: (context: PolicyContext<PolicyObject<Props>>) => void,
 ): KubernetesPolicy => {
-  const descriptor = builtins.get(component) ?? resourceTypes.get(component);
-  if (!descriptor || typeof evaluate !== "function") throw new Error("resourcePolicy expects a Kubernetes resource component and evaluator");
+  const matches = resourceMatcher(component);
+  if (typeof evaluate !== "function") throw new Error("resourcePolicy expects a synchronous evaluator");
   return definePolicy(id, context => {
-    if (context.resource.apiVersion === descriptor.apiVersion && context.resource.kind === descriptor.kind) {
+    if (matches(context.resource)) {
       return evaluate(context as unknown as PolicyContext<PolicyObject<Props>>);
     }
   });

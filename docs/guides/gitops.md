@@ -35,6 +35,15 @@ from the API catalog, served CRDs or discovery. The importer checks the complete
 desired object set against compiled IR before publishing the project. It
 rejects duplicate REST identities, transient names, live status, unsupported
 metadata, Secret payloads, YAML aliases and unsafe numeric values.
+
+Distinct objects can have the same default Apsides ID. For example, two
+API groups may both define a `Cluster` named `demo`. The importer assigns
+an explicit ID to each colliding object using a suffix derived from the API
+group, REST resource, namespace and name. Reordering the input has no effect
+on these IDs. Adding or removing a collision can change an ID on reimport.
+Review ownership changes in the diff and retain existing IDs when editing
+an established controller. Kubernetes names stay unchanged.
+
 Keep resources with `metadata.finalizers` or `metadata.ownerReferences` under
 their current owner. Import refuses Helm and Argo CD hook annotations because
 their owners control hook order, execution and cleanup. Write

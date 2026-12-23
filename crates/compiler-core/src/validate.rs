@@ -346,7 +346,7 @@ fn validate_handler_output_label(resource: &Resource) -> Result<()> {
     )?;
     if resource.handler_output {
         require(
-            resource.kind == "ConfigMap" && resource.desired.get("data").is_none(),
+            resource.is("v1", "ConfigMap") && resource.desired.get("data").is_none(),
             format!(
                 "handler output resource {} must be a metadata-only ConfigMap",
                 resource.id
@@ -387,7 +387,7 @@ fn validate_outputs<'a>(
         })?;
         require(
             resource.handler_output
-                && resource.kind == "ConfigMap"
+                && resource.is("v1", "ConfigMap")
                 && resource.name == output.name
                 && resource.namespace == output.namespace,
             format!(
@@ -464,7 +464,7 @@ fn validate_inputs<'a>(
                     })?;
                 require(
                     input.kind == "ConfigMap"
-                        && resource.kind == input.kind
+                        && resource.is(&input.api_version, &input.kind)
                         && resource.name == input.name
                         && resource.namespace == input.namespace,
                     "managed input identity differs from its managed resource",

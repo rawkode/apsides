@@ -1,6 +1,6 @@
 export {
   Controller, ConfigMap, Deployment, PersistentVolumeClaim, Service, Fragment, On,
-  useConfigMap, useSecret, useResourceRef, useHandlerOutput, defineResource, resourcePolicy,
+  useConfigMap, useSecret, useResourceRef, useHandlerOutput, defineResource, resourcePolicy, resourcesOf,
 } from "./runtime.ts";
 export { HttpService, httpService, type HttpServiceProps } from "./http-service.ts";
 export {

@@ -11,7 +11,7 @@
     },
     {
       "path": "rules.ts",
-      "sha256": "7ab485e92841eae669032a438b5f69ed43203acdc01a19fb0ec8b462bdd20814"
+      "sha256": "7ca6987c1bacc7c2c754155b8bb544f4405fc9eb5cc88cb80231ec1a0ef6b680"
     }
   ],
   "schemaVersion": "apsides.dev/source-lock/v1"

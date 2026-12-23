@@ -29,10 +29,12 @@ A single-node development cluster demonstrates the rollout. Availability
 through a node outage requires independent failure domains and capacity.
 
 [The rules](rules.ts) require labels, a matching Service selector and at least
-two Deployment replicas. They also include the built-in production profile.
+two Deployment replicas. They look up the disruption budget in the same
+namespace and require the same name, nonempty Pod labels and one available
+replica. They also include the built-in production profile.
 `cuenv task examples` checks the valid inventory and a disposable variant
-with one replica and non-root execution disabled. The variant must report
-both violations with their source locations.
+with one replica, an empty budget selector and non-root execution disabled.
+The variant must report all three violations with their source locations.
 
 Read [Kubernetes policy in TypeScript](../../docs/guides/policies.md) for
 reusable component rules, whole-inventory checks and independent CI enforcement.

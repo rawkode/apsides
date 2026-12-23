@@ -1131,7 +1131,7 @@ impl ProductionController {
             .ir
             .resources
             .iter()
-            .filter(|resource| resource.kind == "ConfigMap")
+            .filter(|resource| resource.is("v1", "ConfigMap"))
         {
             match self.apply(resource, &resource.desired, inventory).await {
                 Ok(observation) => {
@@ -1169,7 +1169,7 @@ impl ProductionController {
             .ir
             .resources
             .iter()
-            .filter(|resource| resource.kind != "ConfigMap")
+            .filter(|resource| !resource.is("v1", "ConfigMap"))
             .collect();
         remaining.sort_by_key(|resource| kind_order(&resource.kind));
         for resource in remaining {

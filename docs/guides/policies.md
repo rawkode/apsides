@@ -121,6 +121,32 @@ instead of imposing this example's rule.
 
 ## Check relationships across objects
 
+Use `resourcesOf(resources, Component)` when you know which Kubernetes type
+to look for. It returns the desired objects for that exact API version and
+kind, including objects declared later. The editor knows the fields of
+built-in components and generated CRDs. Scope the search to the appropriate
+namespace. For example, a team can require a same-name disruption budget.
+
+```ts
+import { Deployment, resourcePolicy, resourcesOf } from "@apsides/kubernetes";
+import { PodDisruptionBudget } from "@apsides/kubernetes/policy/v1.ts";
+
+export const hasBudget = resourcePolicy("platform/has-budget", Deployment,
+  ({desired, resources, deny}) => {
+    const {namespace, name} = desired.metadata;
+    const budget = resourcesOf(resources, PodDisruptionBudget).find(({metadata}) =>
+      metadata.namespace === namespace && metadata.name === name);
+    if (!budget) deny("metadata.name", "declare a matching PodDisruptionBudget");
+  });
+```
+
+Names alone cannot tell you which Pods the budget covers. The
+[guardrails example](https://github.com/rawkode/apsides/blob/main/examples/guardrails/rules.ts)
+also requires identical, nonempty `matchLabels`, no selector expressions and
+`minAvailable: 1`. An empty selector on a `policy/v1` budget selects *every*
+Pod in its namespace. Adjust the convention for workloads with different
+replica counts and availability requirements.
+
 `definePolicy` visits each managed resource with access to the whole inventory,
 including later declarations. For example, a platform may require managed
 namespaces to be declared in the same release.

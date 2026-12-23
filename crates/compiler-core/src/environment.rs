@@ -68,7 +68,7 @@ pub fn environment_binding(ir: &Ir) -> Result<Option<ProfileBinding>> {
     let mut bindings = ir
         .resources
         .iter()
-        .filter(|r| r.kind == "ConfigMap" && r.name == BINDING_NAME);
+        .filter(|r| r.is("v1", "ConfigMap") && r.name == BINDING_NAME);
     let (input, managed) = match (observed.next(), bindings.next()) {
         (None, None) => return Ok(None),
         (Some(i), Some(m)) => (i, m),

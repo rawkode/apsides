@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {
   Controller, Deployment, Service, definePolicy, defineResource, evaluatePolicies, policies, policyProfiles,
-  isGitObjectId, isSha256Digest, requireLabels, resourcePolicy, type ApsidesIR, type KubernetesPolicy,
+  isGitObjectId, isSha256Digest, requireLabels, resourcePolicy, resourcesOf, type ApsidesIR, type KubernetesPolicy,
 } from "./index.ts";
 import { jsxDEV } from "./jsx-dev-runtime.ts";
 import { renderExport } from "./compiler.ts";
@@ -94,9 +94,21 @@ const Other = defineResource<{spec: {region: string}}>({apiVersion: "example.dev
 const regional = resourcePolicy("acme/region", Other, ({desired, deny}) => {
   if (desired.spec.region !== "eu") deny("spec.region", "expected eu");
 });
-const other = element(Other, {metadata, spec: {region: "na"}});
+const other = element(Other, {id: "regional-site", metadata, spec: {region: "na"}});
 assert.equal(evaluatePolicies(compile(other), rules).length, 0, "a CRD may have a built-in kind name");
 assert.throws(() => compile(other, [regional]), /acme\/region.*spec.region/);
+const related = compile([deployment(pod), other]);
+const apps = resourcesOf(related.resources, Deployment);
+assert(Object.isFrozen(apps));
+assert.equal(apps.length, 1);
+assert.equal(apps[0]?.apiVersion, "apps/v1");
+assert.deepEqual(resourcesOf(related.resources, Other).map(obj => obj.spec.region), ["na"]);
+assert.deepEqual(resourcesOf(related.resources, Service), []);
+assert.throws(() => resourcesOf(related.resources, (_: { metadata: object }) => null), /Kubernetes resource component/);
+assert.throws(() => compile([deployment(pod), other], [resourcePolicy("acme/local", Deployment, ({desired, resources, deny}) => {
+  const instances = resourcesOf(resources, Other).filter(obj => obj.metadata.namespace === desired.metadata.namespace);
+  if (instances.some(obj => obj.spec.region !== "eu")) deny("metadata.namespace", "expected only regional instances");
+})]), /acme\/local.*metadata.namespace/);
 const roles = compile([
   element(ClusterRole, {metadata: {name: "role"}, rules: [{verbs: ["*"], apiGroups: ["*"], resources: ["*"]}]}),
   element(ClusterRoleBinding, {metadata: {name: "access"}, roleRef: {kind: "ClusterRole", name: "cluster-admin",
