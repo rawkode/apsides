@@ -37,7 +37,10 @@ def private(args):
     if args.plan:
         from argo_local.advisor import Capacity, REACTORS
         users = (*USERS, *REACTORS)
-    with lab(args.cache, live=True) as renderer, repository(root) as (url, commit), control_plane(users) as api:
+    # The Argo CD CRDs are large. Wait for the original API response on
+    # slow builders so an ambiguous POST is never retried as a second write.
+    with (lab(args.cache, live=True) as renderer, repository(root) as (url, commit),
+          control_plane(users, request_timeout=30) as api):
         config = install(api, renderer.root / "argocd.yaml", url)
         with processes(root, config) as check:
             advisor = Capacity(api, args.plan) if args.plan else None
