@@ -28,6 +28,32 @@ class RenderControls(unittest.TestCase):
         for chart, docs in self.docs.items():
             validate(chart, docs, "v1")
 
+    def test_chart_renders_are_separate_from_the_compiled_peer(self):
+        def compile_peer(aps, docs, chart, output):
+            self.assertEqual(aps, "aps")
+            self.assertEqual(docs, [{"apiVersion": "v1", "kind": "ConfigMap",
+                                     "metadata": {"name": PEER, "namespace": chart},
+                                     "data": {"profile": "stg-eu", "partner": chart}}])
+            output.mkdir()
+            (output / "ir.json").write_text(json.dumps({"resources": [{"desired": docs[0]}]}))
+            return "peer-digest"
+
+        rows = []
+        cache = Path(os.environ.get("APSIDES_OPERATOR_CACHE", "work/compatibility/cache"))
+        with runner.lab(cache) as lab, patch.object(runner, "compile_native", side_effect=compile_peer) as compiler:
+            cases = runner.prepare(lab, "aps", rows, "stg-eu")
+        self.assertEqual(set(cases), set(CHARTS))
+        self.assertEqual(compiler.call_count, len(CHARTS))
+        for case in cases.values():
+            row = case["row"]
+            self.assertEqual(row["peerImport"], "passed")
+            self.assertEqual(row["peerIrDigest"], "peer-digest")
+            for revision in (row, row["candidate"]):
+                self.assertEqual(revision["render"], "passed")
+                self.assertEqual(revision["import"], "untested")
+                if "Secret" in revision["kinds"]:
+                    self.assertNotIn("manifestDigest", revision)
+
     def test_disjoint_inventory(self):
         peer = {"kind": "ConfigMap", "metadata": {"name": PEER}}
         for chart, docs in self.docs.items():

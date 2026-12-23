@@ -13,22 +13,21 @@ from fixtures import CHARTS, IMAGES, PEER, custom, overlay, validate
 from lab import Hold, digest, lab
 from native import compile_native
 from pins import KUBE, OFFLINE
-from qualify import UNTESTED, test_render
+from qualify import UNTESTED, repeat_render
 
 
 def prepare(l, aps, rows, profile):
     cases = {}
     for chart in CHARTS:
         archive = l.root / (chart + ".tgz")
-        test_render(rows, chart + " upstream", lambda: l.render(archive, chart), stable=chart != "grafana")
+        repeat_render(rows, chart + " upstream", lambda: l.render(archive, chart), stable=chart != "grafana")
         source = {"archive": OFFLINE[archive.name][0], "sha256": OFFLINE[archive.name][1]}
         rows[-1].update(source=source)
         revisions = [profile + "-v1", profile + "-v2"]
         plans = []
         for revision in revisions:
             values = overlay(chart, revision)
-            docs = test_render(rows, chart + " " + revision, lambda: l.render(archive, chart, values),
-                               namespace=chart)
+            docs = repeat_render(rows, chart + " " + revision, lambda: l.render(archive, chart, values))
             validate(chart, docs, revision)
             rows[-1].update(source=source, valuesDigest=digest(values), samplesDigest=digest(custom(chart, revision)),
                             images=sorted(IMAGES[chart]))
@@ -82,6 +81,8 @@ def main():
     finally:
         (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print("operator lab", report["status"], args.output / "report.json")
+    if report["status"] != "passed":
+        print(report["error"], file=sys.stderr)
     return int(report["status"] != "passed")
 
 
