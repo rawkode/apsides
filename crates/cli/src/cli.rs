@@ -224,6 +224,12 @@ pub struct Render {
     /// Require the exact reviewed IR digest before writing any manifests.
     #[arg(long)]
     pub expect_ir_digest: Option<String>,
+    /// Compare to a trusted static artifact. Requires --parameters.
+    #[arg(long, requires = "parameters")]
+    pub base: Option<PathBuf>,
+    /// Permit only the selected scalar changes from this import parameter map.
+    #[arg(long, requires = "base")]
+    pub parameters: Option<PathBuf>,
     #[command(flatten)]
     pub policy: PolicyOptions,
 }

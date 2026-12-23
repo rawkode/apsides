@@ -114,6 +114,14 @@ workflow to authenticate the approval, select a profile and pin any
 Plain `aps render` remains available for inspecting inventories that
 need policy fixes before release.
 
+Use the same trusted CLI distribution for compilation, verification and
+publication. Verification checks the controller workspace embedded in the
+artifact against the installed runtime sources. An error that the
+workspaces differ can follow a toolchain upgrade, even for a static plan.
+Use the original pinned distribution to verify an existing approval. To
+upgrade, rebuild from the reviewed source and lock, compare the plans
+and approve a fresh baseline before resuming promotions.
+
 The [Waddle release program](../../examples/waddle-next/README.md) implements
 the ConfigMap that `publishWaddleNextServerImage` hands to Flux. It validates
 the commit and four digests before any file is staged. Leave image resolution,
@@ -167,15 +175,37 @@ mv "$values.next" "$values"
 "$aps" compile --source "$entry" --output work/after
 "$aps" diff --base work/before --head work/after --desired
 "$aps" lint --artifact work/after --profile gitops
-"$aps" render --artifact work/after --profile gitops > work/candidate.yaml
+"$aps" render --artifact work/after --profile gitops --base work/before \
+  --parameters compatibility/gitops/academy.parameters.json --directory work/candidate
 ```
 
-Require the two expected image paths and unchanged permissions in the diff.
+Keep the base artifact and parameter map in the protected part of the
+pipeline. `render --base ... --parameters ...` checks both verified plans
+before emitting any objects. Tartan's init container and application must
+use the same reference on each side. A replica edit, a partial image
+change or an additional ConfigMap key fails the check. An unchanged
+release can be replayed. The directory receipt records the base IR
+digest and the digest of the exact parameter file in `promotion`.
+
+The check compares every desired field, including data omitted from
+the human-readable diff. All mapped fields must exist, keep their scalar
+types and agree with other fields bound to the same parameter. Source paths
+and non-values digests, API mappings, lifecycle, effects and access must
+stay the same. A release may remove an indirect risk category, such as
+mutable workload images. Introducing a new category requires separate
+review. The same check applies in reverse. After Tartan moves from tags
+to digests, a rollback to its previous tag fails. Use a reviewed digest
+for the old image. Run the policy profile too, since an existing category
+can cover more than one resource. For a source upgrade or an intentional
+inventory change, review a new baseline.
+
 Start from a reviewed commit and protect the source lock. `--values-only`
 accepts changes to already locked `*.values.json` files. It rejects
 edits to code, including helper modules and handlers, before replacing the
 lock. It does not authenticate the starting lock or constrain which value
-keys may change. Review the desired diff and enforce platform policy.
+keys may change. The render check limits the effects of values edits on
+Kubernetes objects. It cannot validate the origin of an image. Review
+the desired diff and enforce platform policy as well.
 The [Waddle mapping](../../compatibility/gitops/waddle.parameters.json)
 binds the release ConfigMap to the server and three extension digests.
 It targets the fully substituted manifests. Preserve the ordering of the

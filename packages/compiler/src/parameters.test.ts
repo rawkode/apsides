@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileApsides } from "./compiler.ts";
 import { importProject } from "./manifests.ts";
+import { Parameters } from "./parameters.ts";
 import { refreshSourceLock, snapshotEdits } from "./source-lock.ts";
 import { parseValues } from "./values.ts";
 
@@ -32,10 +33,28 @@ try {
     [{image: [{...target, kind: "Secret"}]}, /outside Secrets/],
     [{image: [{...target, path: "/data"}]}, /scalar field/],
     [{image: [target], also: [target]}, /twice/],
-    [{image: [target, {...target, path: "/data/ref"}]}, /different initial/],
+    [{image: [target, {...target, path: "/data/ref"}]}, /different values/],
   ] as const) await assert.rejects(importProject(root, {domain, manifests, parameters}), expected);
 
   const parameters = {image: [target, {...target, name: "second"}, {...target, path: "/metadata/annotations/x.test~1a~0b"}]};
+  const revision = (image: string | number) => [
+    {...first, metadata: {...first.metadata, namespace: "apps", annotations: {"x.test/a~b": image}},
+      data: {...first.data, image}},
+    {...second, metadata: {...second.metadata, namespace: "apps"}, data: {...second.data, image}},
+  ];
+  const base = revision("one");
+  const candidate = revision("new");
+  Parameters.checkPromotion(parameters, base, candidate);
+  Parameters.checkPromotion(parameters, candidate, candidate);
+  Parameters.checkPromotion(parameters, candidate, base);
+  assert.deepEqual(base, revision("one"));
+  assert.throws(() => Parameters.checkPromotion(parameters, base, revision(2)), /type of a parameter/);
+  assert.throws(() => Parameters.checkPromotion(parameters, base, [candidate[0]!, base[1]!]), /different values/);
+  assert.throws(() => Parameters.checkPromotion(parameters, base, [candidate[0]!]), /did not match/);
+  for (const data of [{image: "new"}, {...candidate[0]!.data, independent: "also-new"},
+    {...candidate[0]!.data, unexpected: "new"}]) {
+    assert.throws(() => Parameters.checkPromotion(parameters, base, [{...candidate[0], data}, candidate[1]!]), /unselected/);
+  }
   await importProject(root, {domain, manifests, parameters});
   const entry = join(root, "program.tsx");
   const values = join(root, "release.values.json");

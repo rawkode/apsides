@@ -107,10 +107,20 @@ function check(program: string, artifact: string, digest: string) {
   }
   if (program === "examples/waddle-next/program.tsx") {
     const directory = join(work, "flux-release");
-    const args = ["render", "--artifact", artifact, "--directory", directory];
+    const parameters = join(dirname(program), "publication.parameters.json");
+    const args = ["render", "--artifact", artifact, "--directory", directory,
+      "--base", artifact, "--parameters", parameters];
+    for (const missing of ["--base", "--parameters"]) {
+      const partial = args.filter((_, i) => args[i] !== missing && args[i - 1] !== missing);
+      const result = spawnSync(aps, partial, {encoding: "utf8"});
+      assert.equal(result.status, 2);
+      assert.equal(result.stdout, "");
+      assert(!existsSync(directory));
+    }
     const receipt = cli(...args);
     assert.equal(receipt.irDigest, digest);
     assert.equal(receipt.resources, 1);
+    assert.deepEqual(receipt.promotion, {baseIrDigest: digest, parametersDigest: sha(parameters)});
     const files = ["kustomization.yaml", "resources.yaml"];
     assert.deepEqual(readdirSync(directory).sort(), files);
     const hashes = () => Object.fromEntries(files.map(name => [name, sha(join(directory, name))]));

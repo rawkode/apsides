@@ -2,7 +2,7 @@
 //! behavior that would require the runtime to stay active.
 
 use super::{check, compile, init};
-use crate::{Result, bun, cli, report};
+use crate::{Result, artifact, bun, cli, report};
 use compiler_core::{CompiledPlan, InputMode};
 use serde_json::{Value, json};
 use std::{
@@ -224,6 +224,64 @@ fn static_objects(plan: &CompiledPlan) -> Result<Vec<&Value>> {
     Ok(resources.into_iter().map(|r| &r.desired).collect())
 }
 
+/// A release job may update public values in an already reviewed program.
+/// Compare the entire verified plan before publishing, including fields
+/// that are intentionally redacted in the human-readable desired diff.
+fn promotion(base: &Path, parameters: &Path, head: &CompiledPlan) -> Result<Value> {
+    let (mut prior, _) = artifact::verified_plan(base)?;
+    let _ = static_objects(&prior)?;
+    let text = read(parameters)?;
+    let selectors = compiler_core::parse_strict(&text)?;
+    let denied = "promotion must preserve the reviewed program, resources and permissions";
+    let mut values = false;
+    let mut changed_values = false;
+    for (old, new) in prior
+        .ir
+        .provenance
+        .inputs
+        .iter_mut()
+        .zip(&head.ir.provenance.inputs)
+    {
+        if old.path.ends_with(".values.json") {
+            values = true;
+            changed_values |= old.sha256 != new.sha256;
+            old.sha256.clone_from(&new.sha256);
+        }
+    }
+    if !values
+        || (!changed_values && prior.ir_digest != head.ir_digest)
+        || head
+            .indirect_risks
+            .iter()
+            .any(|risk| !prior.indirect_risks.contains(risk))
+    {
+        return Err("promotion requires locked values and no additional indirect risks".into());
+    }
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    for (old, new) in prior.ir.resources.iter_mut().zip(&head.ir.resources) {
+        before.push(std::mem::replace(&mut old.desired, new.desired.clone()));
+        after.push(&new.desired);
+    }
+    // Check all remaining fields, including the resource IDs, non-data
+    // provenance, lifecycle, API mappings, effects and request plan.
+    let digest = std::mem::replace(&mut prior.ir_digest, head.ir_digest.clone());
+    prior.indirect_risks.clone_from(&head.indirect_risks);
+    if prior != *head {
+        return Err(denied.into());
+    }
+    driver(
+        "promotion",
+        None,
+        &json!({
+            "base": before, "head": after, "parameters": selectors,
+        }),
+    )?;
+    Ok(json!({
+        "baseIrDigest": digest, "parametersDigest": packaging::digest::digest(text.as_bytes()),
+    }))
+}
+
 /// Keep the receipt, source files and controller credentials out of the
 /// directory that the reconciler packages. Publish only a complete tree.
 fn render_root(
@@ -231,6 +289,7 @@ fn render_root(
     items: &[&Value],
     plan: &CompiledPlan,
     policy: Option<Value>,
+    comparison: Option<Value>,
 ) -> Result<()> {
     if items.is_empty() {
         return Err("refusing to publish an empty Kustomize root".into());
@@ -264,6 +323,9 @@ fn render_root(
     if let Some(policy) = policy {
         receipt["policy"] = policy;
     }
+    if let Some(comparison) = comparison {
+        receipt["promotion"] = comparison;
+    }
     report::emit(&receipt)
 }
 
@@ -285,6 +347,11 @@ pub fn render(arguments: &cli::Render) -> Result<()> {
         return Err("rendered plan does not match the expected IR digest".into());
     }
     let items = static_objects(&plan)?;
+    let comparison = match (&arguments.base, &arguments.parameters) {
+        (None, None) => None,
+        (Some(base), Some(parameters)) => Some(promotion(base, parameters, &plan)?),
+        _ => return Err("promotion requires both --base and --parameters".into()),
+    };
     let policy = if options.profile.is_some() || options.rules.is_some() {
         let (decision, denied) = check::evaluate(&plan, options)?;
         if denied {
@@ -301,7 +368,7 @@ pub fn render(arguments: &cli::Render) -> Result<()> {
         None
     };
     if let Some(directory) = &arguments.directory {
-        return render_root(directory, &items, &plan, policy);
+        return render_root(directory, &items, &plan, policy, comparison);
     }
     match arguments.format {
         cli::RenderFormat::Json => {

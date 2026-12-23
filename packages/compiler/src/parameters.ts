@@ -1,4 +1,5 @@
 /** Bind only explicitly selected scalars. Manifest data always stays quoted. */
+import { isDeepStrictEqual } from "node:util";
 import { isReleaseValue, validParameter, type ReleaseValue } from "./values.ts";
 
 export class InputError extends Error {}
@@ -42,24 +43,62 @@ export class Parameters {
     }
   }
 
-  attributes(resource: Fields, props: Fields): string[] {
+  #bindings(resource: Fields, props: Fields) {
     const id = identity(resource.apiVersion, resource.kind, props.metadata as Fields);
     const targets = this.#targets.get(id);
     this.#targets.delete(id);
+    return {
+      take: (value: unknown, path: string) => {
+        const key = targets?.get(path);
+        if (key === undefined) return;
+        targets!.delete(path);
+        if (!isReleaseValue(value)) throw new InputError(`expected a scalar field for parameter ${key}`);
+        if (this.#values.has(key) && this.#values.get(key) !== value) {
+          throw new InputError(`parameter ${key} selects different values`);
+        }
+        this.#values.set(key, value);
+        return key;
+      },
+      complete() {
+        if (targets?.size) throw new InputError("parameter JSON Pointer did not match a field");
+      },
+    };
+  }
+
+  /** Compare complete objects, including ConfigMap data. Every target must
+   * exist and agree with its peers on both sides. Only its value may vary. */
+  static checkPromotion(parameters: unknown, base: Fields[], head: Fields[]) {
+    if (parameters === undefined) throw new InputError("expected release parameters");
+    const mask = (items: Fields[]) => {
+      const selection = new Parameters(parameters);
+      const masked = items.map(resource => {
+        const bindings = selection.#bindings(resource, resource);
+        const walk = (value: unknown, path: string): unknown => {
+          if (bindings.take(value, path) !== undefined) return typeof value;
+          if (Array.isArray(value)) return value.map((item, i) => walk(item, path + "/" + i));
+          if (!object(value)) return value;
+          return Object.fromEntries(Object.entries(value).map(([k, item]) => [k, walk(item, path + pointer(k))]));
+        };
+        const result = walk(resource, "");
+        bindings.complete();
+        return result;
+      });
+      selection.finish();
+      return masked;
+    };
+    if (!isDeepStrictEqual(mask(base), mask(head))) {
+      throw new InputError("promotion changed an unselected field or the type of a parameter");
+    }
+  }
+
+  attributes(resource: Fields, props: Fields): string[] {
+    const bindings = this.#bindings(resource, props);
 
     // Build TSX structurally. Never replace text inside a YAML value,
     // including other occurrences of the exact same string or number.
     const literal = (value: unknown, path: string, indent: string): string => {
-      const key = targets?.get(path);
-      if (key !== undefined) {
-        targets!.delete(path);
-        if (!isReleaseValue(value)) throw new InputError(`expected a scalar field for parameter ${key}`);
-        if (this.#values.has(key) && this.#values.get(key) !== value) {
-          throw new InputError(`parameter ${key} selects different initial values`);
-        }
-        this.#values.set(key, value);
-        return `releaseValues[${JSON.stringify(key)}]`;
-      }
+      const key = bindings.take(value, path);
+      if (key !== undefined) return `releaseValues[${JSON.stringify(key)}]`;
       if ((!object(value) && !Array.isArray(value)) || !Object.keys(value).length) return JSON.stringify(value);
       const array = Array.isArray(value);
       const lines = Object.entries(value).map(([field, child]) => {
@@ -72,7 +111,7 @@ export class Parameters {
       if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) throw new InputError("invalid TSX attribute name");
       return `      ${name}={${literal(value, pointer(name), "      ")}}`;
     });
-    if (targets?.size) throw new InputError("parameter JSON Pointer did not match a field");
+    bindings.complete();
     return lines;
   }
 

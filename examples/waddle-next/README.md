@@ -38,6 +38,7 @@ aps="$PWD/target/debug/aps"
 work=$(mktemp -d)
 project="$work/project"
 mkdir "$project"
+"$aps" compile --source examples/waddle-next/program.tsx --output "$work/base"
 cp examples/waddle-next/program.tsx examples/waddle-next/apsides.lock.json "$project/"
 jq -n \
   --arg FULL_SHA "${FULL_SHA:?}" \
@@ -50,11 +51,17 @@ jq -n \
 "$aps" compile --source "$project/program.tsx" --output "$work/artifact"
 "$aps" lint --artifact "$work/artifact" --profile gitops
 stage="$work/stage"
-"$aps" render --artifact "$work/artifact" --profile gitops --directory "$stage" > "$work/receipt.json"
+"$aps" render --artifact "$work/artifact" --profile gitops --directory "$stage" \
+  --base "$work/base" --parameters examples/waddle-next/publication.parameters.json > "$work/receipt.json"
 kubectl kustomize "$stage" > "$work/review.yaml"
 ```
 
-Retain the existing job's final object checks. Its Flux push can use `$stage`
+Protect the original checkout, base artifact and
+[five permitted fields](publication.parameters.json) independently from the
+build's release inputs. The map covers only the release ConfigMap. The
+full [inventory map](../../compatibility/gitops/waddle.parameters.json)
+also checks substitutions on the WaddleServer. Keep the job's final
+object checks. Its Flux push can use `$stage`
 with the original repository URL and `main@sha1:${FULL_SHA}` revision. The
 program checks the complete commit ID and rejects missing, malformed or
 all-zero digests. These checks cannot prove that the images exist or that
