@@ -1582,13 +1582,15 @@ impl Live<'_> {
                     &["nginx", "-c", "/tmp/apsides-nginx.conf", "-s", "stop"],
                 )
                 .await?;
-            let reason = self
-                .wait_blocked(
-                    mark,
-                    &reaction.target,
-                    "managed source transport unavailable",
-                )
-                .await?;
+            // A cycle that read its inputs before the transport stopped reports
+            // the target's own failed write; the next one reports the input.
+            let reason = wait_for("managed source transport unavailable", WAIT, async || {
+                Ok(self
+                    .blocked_reason_since(mark, &reaction.target)
+                    .await
+                    .filter(|reason| reason != "kubernetes-write-unavailable"))
+            })
+            .await?;
             self.stable(reaction, &before).await?;
             Ok::<_, Error>(reason)
         }
