@@ -390,6 +390,18 @@ export PATH="$PWD/work/api-bin:$PATH"
 cuenv task examplesApi
 ```
 
+The Bun example runner starts with a [catalogue check](../../compatibility/catalogue.py)
+that you can also run alone with `cuenv task kubernetesApi`. On its own
+private server, the check discovers every
+patchable top-level API, including both versions of HorizontalPodAutoscaler.
+The default Kubernetes v1.34.3 server exposes 58 such group, version and
+kind combinations. Each needs a [dry-run input](../../compatibility/catalogue_cases.py).
+The test imports them together without providing extra schemas, compiles
+the TSX, verifies the plan, renders a Kustomize root and compares every
+declared field. It checks named patch grants against discovery and requires
+strict server-side dry runs to leave no objects behind. It does not cover
+subresources, optional feature gates or the behavior of installed operators.
+
 Each cluster binding gets a private kube-apiserver and etcd. The test
 uses the native reconciler with the generated access rules, reads back
 every object and checks that unchanged intent causes no write. It tests

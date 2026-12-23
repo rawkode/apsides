@@ -378,6 +378,7 @@ const resolved: (typeof target)[] = ${JSON.stringify(inputs)};`],
 }
 
 try {
+  if (api) execFileSync("python3", ["-B", "compatibility/catalogue.py", "--aps", aps], {stdio: "inherit"});
   execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "-p", "examples"], {stdio: "inherit"});
   for (const program of programs) {
     if (program === fleet || program === signals) continue;

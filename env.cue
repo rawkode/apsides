@@ -72,6 +72,11 @@ tasks: {
 		args: ["run", "examples"]
 	}
 	exampleFixtures: {command: "python3", args: ["compatibility/fetch.py", "--cache", "work/examples-api", "--examples"]}
+	kubernetesApi: {
+		dependsOn: [build, install]
+		command: "python3"
+		args: ["-B", "compatibility/catalogue.py"]
+	}
 	examplesApi: {
 		dependsOn: [build, install, exampleFixtures]
 		command: "bun"
