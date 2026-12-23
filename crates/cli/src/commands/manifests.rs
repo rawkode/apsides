@@ -248,14 +248,18 @@ fn promotion(base: &Path, parameters: &Path, head: &CompiledPlan) -> Result<Valu
             old.sha256.clone_from(&new.sha256);
         }
     }
-    if !values
-        || (!changed_values && prior.ir_digest != head.ir_digest)
-        || head
-            .indirect_risks
-            .iter()
-            .any(|risk| !prior.indirect_risks.contains(risk))
+    if !values {
+        return Err("promotion requires locked values in the reviewed program".into());
+    }
+    if !changed_values && prior.ir_digest != head.ir_digest {
+        return Err("promotion changed the plan without changing locked values".into());
+    }
+    if head
+        .indirect_risks
+        .iter()
+        .any(|risk| !prior.indirect_risks.contains(risk))
     {
-        return Err("promotion requires locked values and no additional indirect risks".into());
+        return Err("promotion cannot add indirect risks".into());
     }
     let mut before = Vec::new();
     let mut after = Vec::new();

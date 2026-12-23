@@ -426,8 +426,9 @@ substitutions, including the ConfigMap generated from `forge.cue`.
 Both releases still fail the image digest rule.
 A separate synthetic baseline pins all eight image fields. Four belong
 to the engine, including its restore and import init containers, and one
-belongs to the telemetry collector. The lab tests that an app job cannot
-introduce companion changes, then promotes only the app.
+belongs to the telemetry collector. The lab checks that the app job cannot
+change either companion. Even the broader baseline job must reject a rollback
+to mutable images. The lab then promotes only the app.
 The pinned variants stay local and use test digests.
 
 The test checks every manifest's source and revision, retrieves each release
@@ -487,10 +488,13 @@ This synthetic release has a separate OCI source and revision. The image
 and telemetry revision stay fixed. The only desired changes are the old
 and new ConfigMap and the Deployment's volume reference. The native controller's
 named permissions for `create`, `list` and `patch` must move to the new name.
-The lab attempts to publish this change with the application's
+The lab tries to publish the configuration alone and then alongside an
+image update, using only the application's
 [image and revision parameters](../../compatibility/gitops/academy.parameters.json).
-The command must fail and leave no output directory. Review the new
-configuration and permissions before approving a new baseline.
+The first attempt changes the plan without changing locked values.
+The combined update also changes the approved resources and permissions.
+Both must fail and leave no output directory. Review the new configuration
+and permissions before approving a new baseline.
 
 On a separate private API, the lab supplies a Flux owner for the Tartan root. Its Role
 allows named patch and create because Kubernetes checks both permissions

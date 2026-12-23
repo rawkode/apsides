@@ -91,17 +91,16 @@ def cloud_publication(root, bundles, stages):
             raise ValueError(f"published cloud platform changed the {name} inventory")
 
 
-def reject_app_promotion(run, base, candidate, blocked, reason):
-    """The application job owns only its three image fields and revision."""
-    parameters = Path(__file__).with_name("academy.parameters.json")
+def reject_promotion(run, base, candidate, parameters, blocked, reason):
+    """Require the expected guard to stop publication before any output."""
     try:
         run("render", "--base", base, "--artifact", candidate, "--parameters", parameters,
             "--directory", blocked, capture_error=True)
     except subprocess.CalledProcessError as error:
         if error.returncode != 1 or reason not in error.stderr or error.stdout or blocked.exists():
-            raise
+            raise ValueError(f"expected {blocked.name} to fail before publication with {reason!r}") from error
     else:
-        raise ValueError(f"application job published {blocked.name}")
+        raise ValueError(f"unexpectedly published {blocked.name}")
 
 
 def reject_tartan_substitutions(run, objects):
@@ -167,8 +166,12 @@ def pinned_tartan(run, root, stream, discovery):
                 or lint["platform"]["lockDigest"] != "sha256:" + hashlib.sha256(lock.read_bytes()).hexdigest()):
             raise ValueError("pinned Tartan release failed GitOps policy")
         if stage == "baseline":
-            reject_app_promotion(run, prior, artifact, root / "tartan-unreviewed-companions",
-                                 "promotion changed an unselected field")
+            reject_promotion(run, prior, artifact, app, root / "tartan-unreviewed-companions",
+                             "promotion changed an unselected field")
+            # Even a job allowed to update all images cannot reintroduce
+            # the mutable image risk removed by the reviewed baseline.
+            reject_promotion(run, artifact, prior, baseline, root / "tartan-mutable-rollback",
+                             "promotion cannot add indirect risks")
         expected = sources.documents(stream)
         for obj in expected:
             if obj["kind"] not in ("Deployment", "StatefulSet"):
@@ -287,9 +290,14 @@ def academy_jobs(run, root, bundles, discovery):
         comparison = json.loads(run("diff", "--base", root / f"{base}-release", "--head", root / f"{candidate}-release",
                                     "--desired", "--format", "json"))
         review_tartan(comparison, builds[base], builds[candidate], rotate=candidate == "tartan-config")
-    reject_app_promotion(run, root / "tartan-release", root / "tartan-config-release",
-                         root / "tartan-unreviewed-config",
-                         "promotion must preserve the reviewed program, resources and permissions")
+    # The source-only edit leaves release.values.json untouched. Bundling
+    # the same edit with an approved app update must still fail the gate.
+    reject_promotion(run, root / "tartan-release", root / "tartan-config-release", app_parameters,
+                     root / "tartan-unreviewed-config",
+                     "promotion changed the plan without changing locked values")
+    reject_promotion(run, root / "tartan-base-release", root / "tartan-config-release", app_parameters,
+                     root / "tartan-unreviewed-combined",
+                     "promotion must preserve the reviewed program, resources and permissions")
     pinned_tartan(run, root, bundles["tartan"], discovery)
 
 
