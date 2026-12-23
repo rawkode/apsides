@@ -1,5 +1,6 @@
 """Rehearse the pinned Academy and Waddle releases without production access."""
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -21,17 +22,105 @@ def canonical(objects):
     return sorted(json.dumps(obj, separators=(",", ":"), sort_keys=True) for obj in objects)
 
 
+def review_normalizations(name, changes, requested):
+    """Independently replay only the reviewed edits to Academy's Cilium chart."""
+    if len(changes) != (9 if name == "bootstrap" else 0):
+        raise ValueError(f"unexpected number of {name} normalizations")
+    for change in changes:
+        node = requested[change["object"] - 1]
+        *parents, key = change["path"].lstrip("/").split("/")
+        for field in parents:
+            node = node[int(field)] if isinstance(node, list) else node[field]
+        if (change["action"] == "omit-optional-null" and node[key] is None and
+                key in {"annotations", "priorityClassName", "volumeMounts"}):
+            del node[key]
+        elif change["action"] == "stringify-quantity" and key == "cpu" and node[key] == 1:
+            node[key] = "1"
+        else:
+            raise ValueError("unexpected change to the rendered Cilium manifests")
+
+
+def candidate(run, checkout, artifact, name, rendered, original_digest):
+    """Model the release job editing only approved coordinates in locked TSX."""
+    if name == "bootstrap":
+        return []
+    source = checkout / "program.tsx"
+    text = source.read_text()
+    if name == "academy":
+        image = "ghcr.io/rawkode-academy/tartan"
+        edits = [(image + ":latest", image + "@sha256:" + hashlib.sha256(b"test-only:tartan").hexdigest(), 2)]
+        expected = {("Deployment", "tartan"): {"/spec/template/spec/containers/0/image",
+                                              "/spec/template/spec/initContainers/0/image"}}
+    else:
+        config = next(o for o in rendered if o["kind"] == "ConfigMap" and
+                      o["metadata"]["name"] == "waddle-next-server-image")
+        edits = []
+        for key, value in config["data"].items():
+            digest = hashlib.sha256(("revision-two:" + key).encode()).hexdigest()
+            if key.endswith("_GIT_SHA"):
+                edits.append((value, digest[:40], 1))
+            else:
+                edits.append((value, "sha256:" + digest, 2))
+        expected = {("ConfigMap", config["metadata"]["name"]): {"/data"},
+                    ("WaddleServer", "waddle"): {"/spec/image/digest",
+                                                 *(f"/spec/extensions/modules/{i}/digest" for i in range(3))}}
+    for old, new, occurrences in edits:
+        if text.count(json.dumps(old)) != occurrences:
+            raise ValueError(f"{name} changed its release inputs")
+        text = text.replace(json.dumps(old), json.dumps(new))
+    source.write_text(text)
+    run("lock", "--source", source, "--refresh")
+    output = artifact.with_name(name + "-candidate")
+    revision = json.loads(run("compile", "--source", source, "--output", output))
+    comparison = json.loads(run("diff", "--base", artifact, "--head", output, "--desired", "--format", "json"))
+    delta = comparison["desired"]
+    if (delta["baseIrDigest"] != original_digest or delta["headIrDigest"] != revision["irDigest"] or
+            any(comparison["diff"]["permissions"].values()) or
+            any(c["change"] != "changed" or c["truncated"] for c in delta["changes"]) or
+            len(delta["changes"]) != len(expected) or
+            {(c["kind"], c["name"]): set(c["paths"]) for c in delta["changes"]} != expected):
+        raise ValueError(f"unexpected {name} release diff")
+    updated = json.loads(run("render", "--artifact", output, "--format", "json"))["items"]
+    expected_json = json.dumps(rendered)
+    for old, new, _ in edits:
+        expected_json = expected_json.replace(json.dumps(old), json.dumps(new))
+    if canonical(updated) != canonical(json.loads(expected_json)):
+        raise ValueError(f"{name} candidate changed unrelated fields")
+    return [obj for obj in updated if (obj["kind"], obj["metadata"]["name"]) in expected]
+
+
+def guardrails(aps, root):
+    """Compile the restricted application with the same CLI as the imports."""
+    output = root / "guardrails-artifact"
+    source = ROOT / "examples/guardrails/program.tsx"
+    def run(*args):
+        return json.loads(subprocess.check_output([aps, *args], timeout=300,
+                              env={**os.environ, "KUBECONFIG": os.devnull}))
+    compiled = run("compile", "--source", source, "--output", output)
+    lint = run("lint", "--artifact", output)
+    if lint["status"] != "passed" or lint["irDigest"] != compiled["irDigest"]:
+        raise ValueError("guardrails failed independent review")
+    objects = run("render", "--artifact", output, "--format", "json")["items"]
+    return api.Release("guardrails", objects, json.loads((output / "ir.json").read_text()),
+                       json.loads((output / "rbac.json").read_text())["items"], [])
+
+
 def check(aps, root, name, bundle, discovery):
     def run(*args, data=None):
-        return subprocess.run([aps, *args], input=data, check=True, timeout=300, text=True,
+        # A blocked GitOps reader must never cause a repeated or truncated
+        # chunk. Linux lets us exercise this with a one-page output pipe.
+        pipe = 4096 if sys.platform == "linux" and args[0] == "render" else -1
+        return subprocess.run([aps, *args], input=data, check=True, timeout=300, text=True, pipesize=pipe,
                               stdout=subprocess.PIPE, env={**os.environ, "KUBECONFIG": os.devnull}).stdout
 
     project = root / (name + "-project")
     artifact = root / (name + "-artifact")
     stream = "\n---\n".join(bundle.values())
     requested = sources.documents(stream)
+    options = ["--normalize"] if name == "bootstrap" else []
     imported = json.loads(run("import", "--id", name, "--directory", project,
-                              "--api-resources", discovery, data=stream))
+                              "--api-resources", discovery, *options, data=stream))
+    review_normalizations(name, imported["normalizations"], requested)
     # Recreate the project from its tracked files, as it would arrive in CI.
     checkout = root / (name + "-checkout")
     checkout.mkdir()
@@ -52,15 +141,54 @@ def check(aps, root, name, bundle, discovery):
     rendered = sources.documents(run("render", "--artifact", artifact))
     as_list = json.loads(run("render", "--artifact", artifact, "--format", "json"))
     if as_list["kind"] != "List" or as_list["apiVersion"] != "v1" or rendered != as_list["items"]:
-        raise ValueError("expected equivalent Kubernetes List and YAML streams")
-    if len(requested) != {"academy": 12, "waddle": 94}[name]:
+        raise ValueError(f"{name} produced different List and YAML streams "
+                         f"({len(as_list['items'])} items and {len(rendered)} documents)")
+    if len(requested) != {"academy": 12, "bootstrap": 47, "waddle": 94}[name]:
         raise ValueError(f"unexpected number of objects for {name}")
     expected = canonical(requested)
     if canonical(rendered) != expected or canonical(r["desired"] for r in ir["resources"]) != expected:
         raise ValueError(f"{name} lost or changed desired fields")
-    print(json.dumps({"project": name, "commit": sources.PROJECTS[name][1], "roots": len(bundle),
-                      "objects": len(rendered), "irDigest": verified["irDigest"]}), flush=True)
-    return rendered, ir
+    # Transport and approval are separate. Exercise the platform rules on
+    # known exceptions in the unmodified pinned inventories.
+    profile = "gitops" if name == "waddle" else "security"
+    result = subprocess.run([aps, "lint", "--profile", profile, "--artifact", artifact], timeout=60,
+                            capture_output=True, text=True, env={**os.environ, "KUBECONFIG": os.devnull})
+    lint = json.loads(result.stdout)
+    if result.returncode != 1 or lint["status"] != "denied" or lint["irDigest"] != compiled["irDigest"]:
+        raise ValueError("expected policy denial for the verified inventory")
+    expected_rules = {"academy": {"security/rbac"}, "bootstrap": {"security/pods"},
+                      "waddle": {"gitops/sources", "supply-chain/images"}}[name]
+    if not expected_rules.issubset({f["policy"] for f in lint["findings"]}) or any(
+            not f["path"] or not f["source"]["line"] for f in lint["findings"]):
+        raise ValueError("policy findings must locate the expected exceptions in TSX")
+    if name == "bootstrap" and not any(f["path"] == "spec.template.spec.hostNetwork" for f in lint["findings"]):
+        raise ValueError("the Cilium network plugin requires explicit host access review")
+    updated = candidate(run, checkout, artifact, name, rendered, verified["irDigest"])
+    repo = "academy" if name == "bootstrap" else name
+    print(json.dumps({"project": name, "commit": sources.PROJECTS[repo][1], "inputs": len(bundle),
+                      "objects": len(rendered), "updatedObjects": len(updated),
+                      "normalizations": len(imported["normalizations"]),
+                      "irDigest": verified["irDigest"], "profile": profile,
+                      "expectedPolicyFindings": len(lint["findings"])}), flush=True)
+    roles = json.loads((artifact / "rbac.json").read_text())["items"]
+    if not roles or any(role["metadata"]["annotations"]["apsides.dev/ir-digest"] != verified["irDigest"]
+                        for role in roles):
+        raise ValueError("controller roles must be bound to the verified inventory")
+    return api.Release(name, rendered, ir, roles, updated)
+
+
+def rehearse(projects, definitions):
+    # Separate inventories own different GatewayClasses named "cilium".
+    # Preserve the real cluster boundary and fail on duplicate ownership
+    # *within* a cluster. Only the CNI bootstrap needs host privileges.
+    for cluster, names in (("academy", ["bootstrap", "academy", "guardrails"]), ("waddle", ["waddle"])):
+        selected = [p for p in projects if p.name in names]
+        if sorted(names) != sorted(p.name for p in selected):
+            raise ValueError(f"incomplete inventory for {cluster}")
+        # CEL compilation for operator CRDs can take several seconds. Wait
+        # for the original response instead of resending a timed-out write.
+        with control_plane(users=names, network_bootstrap="bootstrap" in names, request_timeout=30) as server:
+            print(json.dumps({"cluster": cluster, **api.verify(server, selected, definitions)}), flush=True)
 
 
 def main():
@@ -81,8 +209,8 @@ def main():
         discovery.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": definitions}))
         projects = [check(args.aps, root, name, bundle, discovery) for name, bundle in bundles]
         if args.api:
-            with control_plane() as server:
-                print(json.dumps(api.verify(server, projects, definitions)))
+            projects.append(guardrails(args.aps, root))
+            rehearse(projects, definitions)
 
 
 if __name__ == "__main__":

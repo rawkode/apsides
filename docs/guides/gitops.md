@@ -38,6 +38,16 @@ metadata, Secret payloads, YAML aliases and unsafe numeric values. Write
 ambiguous strings like `"on"` in quotes. Review inputs for private values in
 other fields, including ConfigMaps, annotations, chart values and custom resources.
 
+If a rendered chart fails the type check, retry `aps import` with
+`--diagnostics` in a private terminal. It can print input text. With
+`--normalize`, the importer uses the pinned Kubernetes schema to omit
+optional null fields and turn numeric quantities such as `cpu: 1` into
+strings on built-in resources. The JSON receipt describes each change with
+a one-based object number and JSON Pointer. Review these edits before
+adopting the project. An explicit null in an apply patch can request
+deletion. Keep such patches outside this conversion. The option leaves
+custom resources, CRD definitions and null entries in maps untouched.
+
 Use at most 256 resources in one controller. Each locked module has a 1 MiB
 budget. Split a larger release along ownership and readiness boundaries.
 A static render can carry an object describing a Flux Kustomization or a
@@ -95,8 +105,10 @@ include source text. CI can use the default redacted output.
 
 1. Render the pinned input twice. Confirm the same release inputs produce the
    same objects. Resolve all substitutions at the intended stage.
-2. Review the source lock, the compiled artifact and `aps diff` against the
-   previous artifact. Keep deployment permission separate from these checks.
+2. Review the source lock, the compiled artifact and
+   [`aps diff --desired`](surface-diff.md) against the previous artifact.
+   Run [`aps lint --artifact`](policies.md) with a profile
+   selected by the platform. Keep deployment permission separate from these checks.
 3. Publish the verified YAML to the Git or OCI source that the existing
    reconciler watches. Keep Flux `dependsOn` and health checks, or Argo CD
    sync phases and waves, in the release definition. Document order alone
@@ -121,17 +133,43 @@ cuenv task gitopsTest
 
 The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/7c1a68bea467dacc9905ae83bd2863ea7b5a6f7a/projects)
 and [Waddle source](https://github.com/waddle-social/waddle/tree/09208bb21aaba76767b4c5cb7b3f27a190c4060e/infrastructure/waddle.cloud/gitops)
-at fixed commits. It renders both Academy roots and 16 Waddle roots.
-The combined inventories serve as coverage tests only. Keep independent
-releases and their dependency boundaries in actual pipelines.
+at fixed commits. These are the four inventories under test.
 
-The rehearsal substitutes synthetic names and distinct release digests. It
-checks that the WaddleServer schema rejects a placeholder extension digest.
-A private Kubernetes 1.34.3 API server and etcd validate discovery, strict
-server-side apply, repeat apply and readback. The test uses 17 pinned upstream
-operator CRDs, Waddle's two CRDs and a narrow DiskPool contract for the
-`node` and `disks` fields. There are no workloads, cloud credentials, physical
-disks, DNS changes or production controllers in this lab.
+| Inventory | Objects | What the rehearsal checks |
+| --- | ---: | --- |
+| Academy Cilium and Flux bootstrap | 47 | Eight optional nulls omitted and one CPU quantity converted to a string. Host access is flagged for review. |
+| Academy cloud and Tartan | 12 | Both Kustomize roots, cluster administrator access flagged, both Tartan images updated together. |
+| Waddle | 94 | Sixteen Kustomize roots, image and source policy findings, server and extension digests matched to their release ConfigMap. |
+| Guardrails example | 5 | Restricted Pod accepted and a privileged variant denied by admission. |
+
+For each import the rehearsal recreates the ignored editor files in a clean
+checkout. It checks the IR digest, verified artifact and both render formats
+against every input field after the reviewed conversions. Policy findings
+in the upstream inventories are expected and stay visible. Resolve them or
+review exceptions separately before promoting a release.
+
+Two private, node-free Kubernetes 1.34.3 API servers with separate etcd
+stores preserve the cluster boundary. Both clusters have their own
+`GatewayClass/cilium`. Duplicate ownership in either inventory fails the
+test. Only the Academy lab permits the CNI's host privileges. The lab sets
+up namespaces and operator APIs, binds each generated role to a separate
+test principal, checks an unrelated namespace write is forbidden, then
+applies each object twice with strict field validation and checks readback.
+It uses 17 pinned upstream operator CRDs, Waddle's two CRDs and a narrow
+DiskPool contract covering only the `node` and `disks` fields.
+
+Synthetic substitutions exercise Waddle's placeholder digest rejection.
+The lab edits the Tartan and Waddle release coordinates in TSX, refreshes
+the locks and recompiles. The comparison allows only the expected paths
+and requires unchanged permissions. It applies the candidate objects,
+checks their identities and generations, restores the previous objects
+and verifies their data. The Waddle ConfigMap precedes the consuming
+WaddleServer in both directions.
+
+This is API-level evidence. No operator, Flux reconciler, Helm chart or
+application runs in this rehearsal. No live credentials, physical disks
+or DNS changes are needed. Preserve the original reconciliation boundaries
+and verify readiness, storage and traffic separately before a cutover.
 
 **Keep Waddle's production root suspended.** Its upstream runbook documents
 objects that would be pruned on resumption. A passing rehearsal grants no

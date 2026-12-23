@@ -11,11 +11,11 @@ from pathlib import Path
 
 import yaml
 
-# Only these directories are ever materialised for Kustomize. No chart,
+# Only these directories are ever materialised for review. No chart,
 # component, build script, workflow or controller from a checkout is executed.
 PROJECTS = {
     "academy": ("rawkode-academy/rawkode-academy", "7c1a68bea467dacc9905ae83bd2863ea7b5a6f7a",
-                ("projects/rawkode.cloud/gitops", "projects/tartan/gitops")),
+                ("projects/rawkode.cloud/gitops", "projects/tartan/gitops", "projects/rawkode.cloud/manifests")),
     "waddle": ("waddle-social/waddle", "09208bb21aaba76767b4c5cb7b3f27a190c4060e",
                ("infrastructure/waddle.cloud/gitops",)),
 }
@@ -113,6 +113,10 @@ def fetch_projects(cache):
                 git(root, "fetch", "--depth=1", "--filter=blob:none", "origin", commit)
                 git(root, "checkout", "--quiet", "--detach", commit)
                 root.rename(path)
+        # Resolve newly selected blobs even when reusing an older partial clone.
+        # The check itself must work offline.
+        for entry in git(path, "ls-tree", "-rz", commit, "--", *paths).rstrip(b"\0").split(b"\0"):
+            git(path, "cat-file", "blob", entry.split(b"\t", 1)[0].split()[2])
 
 
 def roots(cache, project, directory):
@@ -126,7 +130,7 @@ def roots(cache, project, directory):
         dest = directory / name
         if mode not in {"100644", "100755"} or kind != "blob" or ".." in dest.parts or not dest.is_relative_to(directory):
             raise ValueError("expected regular files within the pinned project")
-        blob = git(repo, "cat-file", "blob", sha)
+        blob = git(repo, "--no-lazy-fetch", "cat-file", "blob", sha)
         if hashlib.sha1(b"blob %d\0" % len(blob) + blob).hexdigest() != sha:
             raise ValueError("invalid Git blob")
         dest.parent.mkdir(exist_ok=True, parents=True)
@@ -191,3 +195,8 @@ def projects(cache, kubectl, directory):
         if len(bundles) != count:
             raise ValueError(f"expected {count} Kustomize roots in {project}")
         yield project, (dict(substitute(bundles)) if project == "waddle" else bundles)
+        if project == "academy":
+            # Keep the rendered network stack and the OCI bootstrap separate
+            # from the two application roots. cilium-values.yaml is Helm input.
+            base = directory / project / "projects/rawkode.cloud/manifests"
+            yield "bootstrap", {name: (base / name).read_text() for name in ("cilium.yaml", "flux-sync.yaml")}
