@@ -1,7 +1,8 @@
 //! `aps check` — validate a locked program or compiled IR without publishing an artifact.
 
 use crate::{Result, artifact, bun, cli, ir, report, source};
-use serde_json::json;
+use compiler_core::CompiledPlan;
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// # Errors
@@ -43,28 +44,38 @@ pub fn command(arguments: &cli::Check) -> Result<()> {
 /// # Errors
 /// Rejects failed integrity checks, fixtures and any policy finding.
 pub fn lint(arguments: &cli::Lint) -> Result<()> {
-    let plan = match &arguments.artifact {
-        Some(path) => artifact::verified_plan(path)?.0,
-        None => super::compile::plan(
-            arguments
-                .source
-                .as_deref()
-                .unwrap_or_else(|| Path::new("program.tsx")),
-            arguments.policy.diagnostics,
-        )?,
-    };
-    if evaluate(&plan, &arguments.policy, std::process::Stdio::inherit())? {
+    let plan = load_plan(
+        arguments.source.as_deref(),
+        arguments.artifact.as_deref(),
+        arguments.policy.diagnostics,
+    )?;
+    let (policy, denied) = evaluate(&plan, &arguments.policy)?;
+    report::emit(&policy)?;
+    if denied {
         return Err("Kubernetes policy findings require review".into());
     }
     Ok(())
 }
 
-/// Send the verified plan to a separate rules process. Return whether it denied the plan.
+pub(super) fn load_plan(
+    entry: Option<&Path>,
+    artifact: Option<&Path>,
+    diagnostics: bool,
+) -> Result<CompiledPlan> {
+    match artifact {
+        Some(path) => Ok(artifact::verified_plan(path)?.0),
+        None => super::compile::plan(
+            entry.unwrap_or_else(|| Path::new("program.tsx")),
+            diagnostics,
+        ),
+    }
+}
+
+/// Bind the independent policy decision to the same plan the caller will use.
 pub(super) fn evaluate(
-    plan: &compiler_core::CompiledPlan,
+    plan: &CompiledPlan,
     arguments: &cli::PolicyOptions,
-    output: std::process::Stdio,
-) -> Result<bool> {
+) -> Result<(Value, bool)> {
     if plan.ir.test_only {
         return Err("lint requires production desired objects".into());
     }
@@ -73,16 +84,33 @@ pub(super) fn evaluate(
         .as_ref()
         .map(std::path::absolute)
         .transpose()?;
+    let profile = arguments.profile.as_deref().unwrap_or("production");
+    let directory = tempfile::tempdir()?;
+    let output = directory.path().join("policy.json");
     let status = bun::with_json(
-        bun::script("lint.ts")?.stdout(output),
+        bun::script("lint.ts")?.stdout(std::fs::File::create_new(&output)?),
         &json!({
-            "profile": arguments.profile, "ir": plan.ir, "irDigest": plan.ir_digest,
+            "profile": profile, "ir": plan.ir, "irDigest": plan.ir_digest,
             "rules": rules, "diagnostics": arguments.diagnostics,
         }),
     )?;
-    match status.code() {
-        Some(0) => Ok(false),
-        Some(3) => Ok(true),
-        _ => Err("Kubernetes policy evaluation failed".into()),
+    let denied = match status.code() {
+        Some(0) => false,
+        Some(3) => true,
+        _ => return Err("Kubernetes policy evaluation failed".into()),
+    };
+    let policy = source::document(&output)?;
+    if policy["schemaVersion"] != "apsides.dev/lint/v1"
+        || policy["irDigest"] != plan.ir_digest
+        || policy["profile"] != profile
+        || policy["resources"] != plan.ir.resources.len()
+        || policy["status"] != if denied { "denied" } else { "passed" }
+        || policy["findings"]
+            .as_array()
+            .is_none_or(|findings| findings.is_empty() == denied)
+        || policy["platform"].is_object() != rules.is_some()
+    {
+        return Err("policy report does not match the input plan or requested checks".into());
     }
+    Ok((policy, denied))
 }

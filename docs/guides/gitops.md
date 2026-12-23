@@ -85,6 +85,31 @@ review. The command refuses existing directories, empty inventories and
 controller-only behavior. Kustomize may reorder resources. Use distinct
 stages when the owner needs to wait for APIs or dependencies.
 
+### Publish the plan you reviewed
+
+Record `irDigest` from the approved preview or verified artifact in the
+protected release job. Supply that value independently of the build that
+produces the candidate. For example, to enforce the GitOps profile during
+publication, use a new destination.
+
+```sh
+set -eu
+target/debug/aps render --artifact work/review \
+  --expect-ir-digest "${REVIEWED_IR_DIGEST:?missing approved plan digest}" \
+  --profile gitops --directory work/approved > work/approved-receipt.json
+kubectl kustomize work/approved > work/approved-review.yaml
+```
+
+The command verifies the artifact, compares its digest and checks policy
+on the same in-memory plan it renders. A mismatch or policy denial leaves
+the destination absent and emits no manifests. Shell redirection can still
+create an empty receipt, so require exit code zero. With a policy enabled,
+the receipt includes the decision under `policy`. Keep using a trusted
+workflow to authenticate the approval, select a profile and pin any
+[platform rules](policies.md). Digest comparison alone cannot do that.
+Plain `aps render` remains available for inspecting inventories that
+need policy fixes before release.
+
 The [Waddle release program](../../examples/waddle-next/README.md) implements
 the ConfigMap that `publishWaddleNextServerImage` hands to Flux. It validates
 the commit and four digests before any file is staged. Leave image resolution,
