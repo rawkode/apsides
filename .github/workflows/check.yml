@@ -123,6 +123,17 @@ jobs:
   fleet:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        task:
+          - examplesApi
+          - gitopsTest
+          - fleetTest
+          - fleetApiTest
+          - fleetTrafficTest
+          - fleetFluxTest
+          - fleetCompatibility
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -151,30 +162,21 @@ jobs:
           echo "$RUNNER_TEMP/aps-python/bin" >> "$GITHUB_PATH"
           sh scripts/fleet_api_tools.sh "$RUNNER_TEMP/aps-api"
           echo "$RUNNER_TEMP/aps-api" >> "$GITHUB_PATH"
-      - name: Compile every example and reconcile it on a private Kubernetes API
-        run: cuenv task examplesApi
-      - name: Test profiles, delivery, recovery and twelve custom policies
-        run: |
-          cuenv task fleetCheck
-          cuenv task fleetTest
-      - name: Exercise signed activation, admission, previews and API effects
-        run: cuenv task fleetApiTest
-      - name: Check Academy and Waddle through TypeScript and a private Kubernetes API
-        run: cuenv task gitopsTest
-      - name: Check staged traffic, cutover and rollback with pinned application images
+      - name: Check fleet code
+        if: matrix.task == 'fleetTest'
+        run: cuenv task fleetCheck
+      - name: Pull pinned application images for staged traffic
+        if: matrix.task == 'fleetTrafficTest'
         run: |
           docker pull --quiet docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83
           docker pull --quiet ghcr.io/stefanprodan/podinfo@sha256:fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0
-          cuenv task fleetTrafficTest
-      - name: Verify Flux promotion, drift recovery and both staging overlays
-        run: cuenv task fleetFluxTest
-      - name: Verify upstream renders, imports, ownership and both operator profiles
-        run: cuenv task fleetCompatibility
+      - name: Run ${{ matrix.task }}
+        run: cuenv task ${{ matrix.task }}
       - name: Keep synthetic evidence only
-        if: always()
+        if: always() && startsWith(matrix.task, 'fleet')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: fleet-evidence
+          name: fleet-evidence-${{ matrix.task }}
           path: |
             work/fleet-evidence/*/*.json
             work/fleet-evidence/*/*/report.json
