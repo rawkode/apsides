@@ -691,7 +691,7 @@ fn log_rejects_an_invalid_level() -> Result<(), String> {
 
 /// A handler that returns an object whose `output` property is a getter
 /// running *after* the handler's own async function has already resolved
-/// (getters run during `serde_v8::from_v8`'s property walk of the
+/// (getters run during result serialization's property walk of the
 /// returned value, which happens after `call_handler_export` awaits the
 /// promise). `apsides.fetch`/`writeOutput` must already be closed by then.
 #[test]
@@ -1235,4 +1235,40 @@ fn apsides_wrappers_are_robust_to_prototype_and_symbol_hijacking() -> Result<(),
         ));
     }
     Ok(())
+}
+
+#[test]
+fn top_level_await_can_drive_a_permitted_https_operation() -> Result<(), String> {
+    let server = HttpsFixtureServer::start(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")?;
+    let bundle = format!(
+        "const response = await apsides.fetch({:?}); export function handler() {{ return [...response.body]; }}",
+        fixture_url(&server)
+    );
+    let mut invocation = handler_invocation(&bundle);
+    invocation.egress = fixture_egress(&server);
+    let report = invoke_handler_with_watchdog(invocation, &no_usage());
+    assert_ok_value(report, &serde_json::json!([111, 107]))
+}
+
+#[test]
+fn response_buffers_count_against_the_isolate_byte_limit() -> Result<(), String> {
+    let server = HttpsFixtureServer::start(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")?;
+    let report = run(
+        &format!(
+            "return (await apsides.fetch({:?})).status",
+            fixture_url(&server)
+        ),
+        |invocation| {
+            invocation.egress = fixture_egress(&server);
+            invocation.limits.max_array_buffer_bytes = 1;
+        },
+    );
+    assert!(
+        matches!(
+            report.result,
+            Err(engine::InvokeError::Engine(engine::EngineError::Operation))
+        ),
+        "{report:?}"
+    );
+    assert_ok_value(run("return 42", |_| {}), &serde_json::json!(42))
 }

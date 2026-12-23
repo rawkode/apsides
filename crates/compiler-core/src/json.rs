@@ -88,7 +88,7 @@ pub const MAX_IR_BYTES: usize = 4 * 1024 * 1024;
 /// Unlike IR, it is not budget-bounded by the IR spec: its
 /// `compilerClosure.nativeCompiler.buildContextFiles` records a `{path,
 /// sha256}` pair for every file `cargo vendor` stages (thousands, once
-/// `crates/engine`'s `deno_core` pulls in its own dependency closure --
+/// `crates/engine`'s `v8` pulls in its own dependency closure --
 /// measured over 5 MiB for that field alone against the real Cargo.lock as
 /// of this pin). Matches `crates/release`'s existing
 /// `MAX_DOCUMENT`/`MAX_COMPILER_CLOSURE_BYTES` (both already 8 MiB), so a
@@ -202,7 +202,7 @@ mod tests {
         // within a document type's own larger budget, e.g.
         // build-inputs.json's MAX_BUILD_INPUTS_BYTES: a compiler closure's
         // build-context file manifest alone measured over 5 MiB against the
-        // real Cargo.lock once crates/engine's deno_core was added.
+        // real Cargo.lock once crates/engine's V8 was added.
         let oversized = oversized_document(MAX_IR_BYTES + 1024);
         assert!(parse_strict(&oversized).is_err());
         let value = parse_bounded(&oversized, MAX_BUILD_INPUTS_BYTES, "build-inputs.json")?;

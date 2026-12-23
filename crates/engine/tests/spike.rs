@@ -43,7 +43,7 @@ fn run_with_limits(limits: Limits, body: &str) -> InvocationReport {
     invoke_handler_with_watchdog(invocation, &no_usage())
 }
 
-/// Proves the pinned `deno_core` + prebuilt V8 actually links, boots an
+/// Proves the pinned V8 archive actually links, boots an
 /// isolate, loads a tiny ES module, calls its exported async handler
 /// function with an event, and dispatches an `apsides.log` op round trip
 /// (Rust -> V8 -> Rust, observed via `InvocationReport::logs`).
@@ -491,7 +491,7 @@ fn other_construction_routes_do_not_bypass_the_array_buffer_guard() {
         }
 
         if (typeof Response !== "undefined") {
-            throw new Error("Response must not be present (no deno_fetch/deno_web extension)");
+            throw new Error("Response must not be present");
         }
 
         if (typeof DataView !== "function") {
@@ -581,35 +581,9 @@ fn watchdog_thread_terminates_a_synchronous_infinite_loop() {
     );
 }
 
-/// Regression test for review round 6, X1: `invoke_handler_with_watchdog`
-/// used to build its isolate (`JsRuntime::new`, inside `begin_invocation`)
-/// *before* building its own tokio runtime, so `deno_core` registered the
-/// isolate with no `Handle` to post tasks onto at all. V8's background
-/// memory reducer only schedules the delayed foreground task that path
-/// used to crash on *after* old-generation growth and a mark-compact
-/// pass -- allocations that die young are reclaimed by a young-generation
-/// scavenge and never reach it. So the handler below *retains* a bounded
-/// but non-trivial set of arrays (up to 200 at a time, each 10k elements)
-/// across many rounds instead of letting each one die immediately: an
-/// earlier version of this test allocated-and-dropped every array within
-/// the same iteration, which passed even against the unfixed `lib.rs`
-/// (verified directly, per review round 6, T1) because it never
-/// pressured the old generation enough to trigger a mark-compact at all.
-/// `if (n % 50 === 0) await null` -- not a `Promise.resolve()` after
-/// every array -- keeps enough allocation *density* between event-loop
-/// turns for GC to actually run under real memory pressure, while still
-/// yielding periodically so this exercises the same "isolate driven
-/// across multiple event loop turns while GC does real background work"
-/// shape as the original repro, not one uninterrupted synchronous call.
-/// This is exactly the path that used to call `abort()` and kill this
-/// whole test process outright (not a catchable Rust `Result`, not an
-/// isolate-termination error -- the process itself dying is the failure
-/// mode this test exists to catch). Goes through `run_with_limits`, i.e.
-/// `invoke_handler_with_watchdog` directly, unlike the original bug
-/// report's repro, which needed the production entry point specifically
-/// because the test suite's prior use of `invoke_handler_blocking`
-/// (inside an already-built `rt.block_on`) could never have reproduced
-/// this.
+/// Retain enough allocations to force old-generation collection and
+/// background work. The watchdog entry point must survive this and then
+/// run another isolate in the same process.
 #[test]
 fn allocation_churn_survives_through_the_watchdog_entry_point() {
     let mut limits = GENEROUS_LIMITS;
@@ -639,10 +613,7 @@ fn allocation_churn_survives_through_the_watchdog_entry_point() {
 
     assert!(
         matches!(&result.result, Ok(value) if *value == serde_json::json!("survived")),
-        "expected the allocation-churn handler to return Ok(\"survived\"), got {result:?} -- \
-         if this test process itself died (SIGABRT) instead of reporting a failed assertion, \
-         that is X1 regressing: deno_core posted a delayed task with no tokio Handle to post it \
-         onto"
+        "expected the allocation-churn handler to return Ok(\"survived\"), got {result:?}"
     );
 
     // The whole point: this process must still be alive and able to run

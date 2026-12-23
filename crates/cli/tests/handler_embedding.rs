@@ -35,19 +35,8 @@ fn write_source(root: &Path) -> Result {
     fs::create_dir_all(root.join("handlers"))?;
     fs::write(root.join("program.tsx"), PROGRAM)?;
     fs::write(root.join("handlers/sync-flags.ts"), HANDLER_MODULE)?;
-    // `packages/compiler/src/compiler.ts`'s `parseCanonicalLock` requires the
-    // lock's own on-disk bytes to already be its canonical (alphabetically
-    // key-sorted) pretty-printed form. `serde_json::json!`/`Value::Object`
-    // only produces that ordering when compiled without the `preserve_order`
-    // feature; this workspace's `deno_core` dependency (the Apsides v0.3
-    // plan's Phase 5b engine) enables `serde_json/preserve_order`, and Cargo
-    // unifies that feature across every crate using this `serde_json`
-    // version in the same build -- so this fixture, unlike production's own
-    // `source-lock.ts` generator (which always sorts explicitly), must build
-    // its object with keys inserted in already-sorted order to stay
-    // byte-canonical regardless of which `Map` backend is active. Compare
-    // `compiler_core::json::canonical_bytes`'s own explicit sort, guarded by
-    // the identical comment.
+    // Source locks must already be canonical. Construct keys in sorted
+    // order so the fixture works with either serde_json map backend.
     let sorted_input = |path: &str, bytes: &[u8]| -> serde_json::Value {
         let mut object = serde_json::Map::new();
         object.insert("path".into(), serde_json::Value::String(path.into()));

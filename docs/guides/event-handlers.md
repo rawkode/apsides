@@ -195,10 +195,10 @@ The handler's host API is one frozen global, `apsides`, declared by
 `@apsides/kubernetes/handler` along with `FetchResponse`, `HandlerError` and
 the other types below. Apart from it, a handler has the ECMAScript built-ins
 except `SharedArrayBuffer` and `WebAssembly`, plus `queueMicrotask`, nothing
-else. The embedding's own `Deno` object, `console`
-and bootstrap internals are deleted before the module runs, no Node or Deno
-runtime extensions are registered (so there is no `TextEncoder`), there is no
-filesystem and no environment, and the handler holds no Kubernetes credential.
+else. Each invocation runs in a fresh V8 isolate. Bun compiles the closed
+module ahead of time. The isolate has no Bun, Node.js or Deno APIs, module
+loader, `console`, `TextEncoder`, filesystem, environment or Kubernetes
+credentials.
 `apsides.log` is the only way to write output.
 
 ### `apsides.fetch(url, { method?, headers?, body? })`
