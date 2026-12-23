@@ -50,9 +50,21 @@ pub fn lint(arguments: &cli::Lint) -> Result<()> {
                 .source
                 .as_deref()
                 .unwrap_or_else(|| Path::new("program.tsx")),
-            arguments.diagnostics,
+            arguments.policy.diagnostics,
         )?,
     };
+    if evaluate(&plan, &arguments.policy, std::process::Stdio::inherit())? {
+        return Err("Kubernetes policy findings require review".into());
+    }
+    Ok(())
+}
+
+/// Send the verified plan to a separate rules process. Return whether it denied the plan.
+pub(super) fn evaluate(
+    plan: &compiler_core::CompiledPlan,
+    arguments: &cli::PolicyOptions,
+    output: std::process::Stdio,
+) -> Result<bool> {
     if plan.ir.test_only {
         return Err("lint requires production desired objects".into());
     }
@@ -62,15 +74,15 @@ pub fn lint(arguments: &cli::Lint) -> Result<()> {
         .map(std::path::absolute)
         .transpose()?;
     let status = bun::with_json(
-        &mut bun::script("lint.ts")?,
+        bun::script("lint.ts")?.stdout(output),
         &json!({
             "profile": arguments.profile, "ir": plan.ir, "irDigest": plan.ir_digest,
             "rules": rules, "diagnostics": arguments.diagnostics,
         }),
     )?;
     match status.code() {
-        Some(0) => Ok(()),
-        Some(3) => Err("Kubernetes policy findings require review".into()),
+        Some(0) => Ok(false),
+        Some(3) => Ok(true),
         _ => Err("Kubernetes policy evaluation failed".into()),
     }
 }

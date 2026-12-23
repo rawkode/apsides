@@ -30,6 +30,17 @@ const USAGE_EXIT: i32 = 2;
 /// Exit status when the policy names at least one triggered rule.
 const APPROVAL_EXIT: i32 = 1;
 
+pub(super) fn preview(
+    base: &compiler_core::CompiledPlan,
+    head: &compiler_core::CompiledPlan,
+) -> Result<serde_json::Value> {
+    let delta = desired::compare(base, head)?;
+    Ok(json!({
+        "desired": delta,
+        "diff": diff_surfaces(&derive_surface(base), &derive_surface(head)),
+    }))
+}
+
 /// Read `path` under an explicit input bound, the same way
 /// `crate::source::document` reads a staged compiler document: `symlink_metadata`
 /// so a symlink (to a device, a FIFO, or anything else) is rejected outright

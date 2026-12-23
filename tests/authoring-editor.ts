@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import ts from "typescript";
+import { previewEdits } from "./authoring-preview.ts";
 
 const crd = "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml";
 const cnpg = 'import { Cluster, type ClusterSpec } from "./.aps/crds/cnpg.ts";\n';
@@ -135,6 +136,7 @@ if (flag === "--project") {
     const lint = JSON.parse(execFileSync(aps, ["lint", "--artifact", artifact, "--profile", "production"],
       { cwd: project, encoding: "utf8" }));
     assert.equal(lint.status, "passed");
+    previewEdits(aps, project, artifact, root);
     execFileSync(aps, ["crds", "fetch", "--url", crd, "--kind", "Cluster", "--version", "v1",
       "--output", ".aps/crds/cnpg.ts"], { cwd: project, timeout: 120_000 });
     console.log(JSON.stringify(verify(project)));

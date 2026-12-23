@@ -26,10 +26,43 @@ a ClusterIP Service on port 80. The policy checks require an image digest,
 resource requests, a readiness probe and restricted Pod settings. The
 Service selector must match a workload in this release.
 
-After editing `program.tsx`, review your diff and run
-`aps lock --source program.tsx --refresh` before checking again. On a
-fresh clone of the project, `aps prepare --directory .` restores the
+On a fresh clone of the project, `aps prepare --directory .` restores the
 ignored editor modules from the lock.
+
+## Preview a change before updating the lock
+
+In the starter, change `LOG_LEVEL` from `"info"` to `"debug"`. Use the
+previously compiled artifact to see what would change.
+
+```sh
+aps preview --base ../hello-plan --diagnostics
+```
+
+The JSON report lists `program.tsx` under `sourceLock.changedInputs` and
+`/data` under `comparison.desired.changes[0].paths`. The desired
+diff omits values and stops at the ConfigMap's data field to hide its keys. The permissions
+diff is under `comparison.diff`. The production policy profile runs by
+default. Choose `--profile gitops` for a different review, or add
+`--rules ../platform/rules.ts` to also check an independently locked policy.
+Policy denials return a report and exit with status 1. Keep diagnostics
+and custom messages private if they might include source or values.
+
+The default entry is `program.tsx`. Use `--source` for a different entry
+or omit `--base` to check edits without a previous artifact. The preview
+builds a temporary copy of exactly the files named by the existing lock.
+It leaves the checkout unchanged and publishes no artifact. Adding a module
+requires an explicit `aps lock --source program.tsx --modules …` update.
+
+After reviewing the change, update the lock and compile into a fresh directory.
+
+```sh
+aps lock --source program.tsx --refresh
+aps compile --source program.tsx --output ../hello-debug
+```
+
+With the same inputs and toolchain, the compiled `irDigest` should match
+the preview. The normal check and build commands still require matching
+source digests.
 
 ## Supply release data
 
