@@ -213,7 +213,7 @@ tasks: {
 		env: {CI: "1"}
 		args: ["--cwd", "packages/kubernetes", "run", "test"]
 	}
-	docsInstall: {command: "bun", args: ["--cwd", "docs", "install", "--frozen-lockfile", "--ignore-scripts"], env: {CI: "1"}}
+	docsInstall: {command: "bun", args: ["install", "--cwd", "docs", "--frozen-lockfile", "--ignore-scripts"], env: {CI: "1"}}
 	docsContent: {command: "bun", args: ["--cwd", "docs", "run", "prepare:content"]}
 	docsBuild: {
 		dependsOn: [docsInstall, docsContent]
