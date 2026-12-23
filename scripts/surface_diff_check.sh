@@ -34,7 +34,7 @@ if [ "$status" -ne 0 ]; then
   echo "surface diff check: aps diff without a policy must exit 0, got $status" >&2
   exit 1
 fi
-if ! grep -q '+ permissions default/apps/deployments: create(all),list,patch' "$work/diff-no-policy.md"; then
+if ! grep -q '+ permissions default/apps/deployments: create,list,patch' "$work/diff-no-policy.md"; then
   echo "surface diff check: expected permission line missing from the diff" >&2
   cat "$work/diff-no-policy.md" >&2
   exit 1

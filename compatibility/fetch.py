@@ -19,6 +19,7 @@ def fetch(cache, name, url, pins=None):
     if path.exists():
         verify(path.read_bytes(), name, pins)
         return
+    # Some chart hosts refuse the default agent. Verify every download against its pin.
     request = urllib.request.Request(url, headers={"User-Agent": "Apsides compatibility laboratory/1.0"})
     with urllib.request.urlopen(request, timeout=60) as response:
         data = verify(response.read(100 * 1024 * 1024), name, pins)

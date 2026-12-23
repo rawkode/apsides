@@ -183,3 +183,7 @@ Generated code and schemas are ignored and must never be committed. Prefer the
 configured tasks over lower-level commands from a fresh checkout. Commit
 canonical sources, generators and dependency lockfiles. The docs content mirror
 and static output are also ignored.
+
+## License
+
+Apsides is licensed under the [Apache License 2.0](LICENSE).
