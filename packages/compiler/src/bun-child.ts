@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,25 @@ export const cachePolicy = Object.freeze({
   shared: false,
 });
 export const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+
+/** Preserve the byte offset across short writes to a pipe or Bun subprocess
+ * socket. Bun 1.5 can repeat the first chunk of a large Bun.stdout write. */
+export async function writeOutput(text: string): Promise<void> {
+  const data = Buffer.from(text);
+  let offset = 0;
+  while (offset < data.length) {
+    try {
+      const size = writeSync(1, data, offset, data.length - offset);
+      if (!size) throw new Error("output pipe closed");
+      offset += size;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EINTR") continue;
+      if (code !== "EAGAIN" && code !== "EWOULDBLOCK") throw error;
+      await Bun.sleep(1);
+    }
+  }
+}
 
 type Output = { stdout: string; stderr: string };
 
