@@ -79,11 +79,13 @@ function verify(cwd, name, checker) {
   // for the last state of waves. Keep the per-query budget independent.
   const check = (step, limit, code) => execute(cwd, step + '.log', [
     checker, 'check', '--init=' + initial, '--next=' + step, '--inv=safe',
-    '--length=' + limit, '--timeout-smt=60', input
-  ], code, 3_600_000)
+    '--length=' + limit, '--timeout-smt=300', input
+  ], code, 7_200_000)
   const valid = check('step', depth, 0)
-  assert(valid.includes('The outcome is: NoError') &&
-    valid.includes('Checker reports no error up to computation length ' + depth))
+  // Apalache can exit zero and report the requested length on SmtTimeout.
+  const outcomes = [...valid.matchAll(/The outcome is: (\w+)/g)].map(match => match[1])
+  assert.deepEqual(outcomes, ['NoError'], `${name} inconclusive at depth ${depth}. See ${cwd}/step.log`)
+  assert(valid.includes('Checker reports no error up to computation length ' + depth))
   const faults = [['mutantStep', faultDepth]]
   if (name === 'waves') faults.push(['mutantRefresh', 3], ['mutantExpiry', 4], ['mutantService', 2],
     ['mutantRetention', 2], ['mutantReadback', 2], ['mutantDrain', 3])
