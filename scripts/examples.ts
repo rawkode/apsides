@@ -78,9 +78,11 @@ function check(program: string, artifact: string, digest: string) {
     assert.equal(lint.status, "passed");
     assert.equal(lint.irDigest, digest);
     const stage = join(work, "gitops-starter", "stage");
-    const result = cli("render", "--artifact", artifact, "--directory", stage);
+    const result = cli("render", "--artifact", artifact, "--directory", stage,
+      "--expect-ir-digest", digest, "--profile", "production");
     assert.equal(result.irDigest, digest);
     assert.equal(result.resources, 5);
+    assert.deepEqual(result.policy, lint);
     const desired = cli("render", "--artifact", artifact, "--format", "json").items;
     const objects = Object.fromEntries(desired.map((o: {kind: string}) => [o.kind, o]));
     const deployment = objects.Deployment.spec;
@@ -143,6 +145,22 @@ function check(program: string, artifact: string, digest: string) {
     assert.equal(report.platform.lockDigest, sha(join(platform, "apsides.lock.json")));
     assert.equal(report.findings.length, 5);
     assert.ok(report.findings.every((item: {policy: string}) => item.policy === "metadata/required-labels"));
+    const blocked = join(work, "blocked-stage");
+    const rejected = (reason: RegExp, ...options: string[]) => {
+      const result = spawnSync(aps, ["render", "--artifact", artifact, ...options], {encoding: "utf8"});
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, reason);
+      assert.equal(result.stderr.includes("platform.example/team"), options.includes("--diagnostics"));
+      assert(!existsSync(blocked));
+    };
+    const wrong = "sha256:" + "1".repeat(64);
+    rejected(/expected IR digest/, "--expect-ir-digest", wrong, "--directory", blocked);
+    rejected(/blocked by Kubernetes policy/, "--rules", stricter, "--expect-ir-digest", digest);
+    rejected(/blocked by Kubernetes policy/, "--rules", stricter, "--directory", blocked, "--diagnostics");
+    const approved = cli("render", "--artifact", artifact, "--directory", join(work, "approved-stage"),
+      "--rules", rules, "--expect-ir-digest", digest);
+    assert.deepEqual(approved.policy, lint);
     const rendered = cli("render", "--artifact", artifact, "--format", "json");
     assert.equal(rendered.items[0].kind, "Namespace");
     assert.equal(rendered.items.length, 5);

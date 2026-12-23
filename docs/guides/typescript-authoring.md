@@ -17,7 +17,7 @@ aps init --gitops --directory site
 cd site
 aps compile --source program.tsx --output ../site-plan
 aps lint --artifact ../site-plan --profile production
-aps render --artifact ../site-plan --directory ../site-root
+aps render --artifact ../site-plan --profile production --directory ../site-root
 kubectl kustomize ../site-root
 ```
 
@@ -38,13 +38,15 @@ aps lock --source program.tsx --refresh
 aps compile --source program.tsx --output ../site-scaled
 aps diff --base ../site-plan --head ../site-scaled --desired
 aps lint --artifact ../site-scaled --profile production
-aps render --artifact ../site-scaled --directory ../site-scaled-root
+aps render --artifact ../site-scaled --profile production --directory ../site-scaled-root
 ```
 
 Commit the source, values, TypeScript configuration, ignore file and lock.
 Use `aps prepare --directory .` for a fresh checkout. Give the existing
 reconciler the reviewed contents of `site-scaled-root`. The
-[GitOps guide](gitops.md) covers publication, promotion and rollback.
+[GitOps guide](gitops.md#publish-the-plan-you-reviewed) shows how to require
+the reviewed preview's `irDigest` at publication and rehearse promotion
+and rollback.
 
 ## Start with a working service
 
@@ -275,11 +277,15 @@ import { ClusterRole } from "@apsides/kubernetes/rbac.authorization.k8s.io/v1.ts
 />
 ```
 
-Cluster-wide objects take no `namespace`. Every other object names one, which can
-be any namespace except the Controller's control namespace. Every namespace a program uses must exist before the deployment that
-first uses it, because the controller's Role is created there, so do not declare
-it in the same program. For types defined by a
-CRD, see [custom resources](/guides/custom-resources/).
+Cluster-wide objects omit `namespace`. Namespaced objects must name one
+outside the Controller's control namespace.
+
+For a native deployment, create workload namespaces first so the installer
+can bind the controller's Roles. For a static GitOps release, you can
+declare a Namespace alongside its resources as in `aps init --gitops`.
+Make sure the GitOps owner can create the Namespace before applying the
+objects inside it. For types defined by a CRD, see
+[custom resources](/guides/custom-resources/).
 
 A `Secret` takes no `data` or `stringData`: the values would be readable in the
 controller image. Let something in the cluster fill it.

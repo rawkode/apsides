@@ -216,6 +216,11 @@ pub struct Render {
     /// Publish a Kustomize root in a new directory and print its file digests.
     #[arg(long, conflicts_with = "format")]
     pub directory: Option<PathBuf>,
+    /// Require the exact reviewed IR digest before writing any manifests.
+    #[arg(long)]
+    pub expect_ir_digest: Option<String>,
+    #[command(flatten)]
+    pub policy: PolicyOptions,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,9 +309,10 @@ pub struct Preview {
 
 #[derive(Args, Debug)]
 pub struct PolicyOptions {
-    /// A built-in rule set owned by the checking environment.
-    #[arg(long, default_value = "production", value_parser = ["security", "reliability", "gitops", "production"])]
-    pub profile: String,
+    /// Built-in rules. Lint and preview default to production. Render checks
+    /// policies when --profile or --rules is supplied.
+    #[arg(long, value_parser = ["security", "reliability", "gitops", "production"])]
+    pub profile: Option<String>,
     /// Add platform policies from a separately locked TypeScript file.
     #[arg(long)]
     pub rules: Option<PathBuf>,

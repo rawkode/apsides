@@ -3,7 +3,6 @@
 
 use crate::{Result, artifact, bun, cli, report, source};
 use serde_json::json;
-use std::fs;
 
 /// # Errors
 /// Rejects an invalid source snapshot, artifact, compilation or policy result.
@@ -36,18 +35,7 @@ pub fn command(arguments: &cli::Preview) -> Result<()> {
         .as_ref()
         .map(|(other, _)| super::diff::preview(other, &plan))
         .transpose()?;
-    let report_path = root.join("policy.json");
-    let denied = super::check::evaluate(
-        &plan,
-        &arguments.policy,
-        fs::File::create_new(&report_path)?.into(),
-    )?;
-    let policy = source::document(&report_path)?;
-    if policy["irDigest"] != plan.ir_digest
-        || policy["status"] != if denied { "denied" } else { "passed" }
-    {
-        return Err("preview policy report does not match the input plan".into());
-    }
+    let (policy, denied) = super::check::evaluate(&plan, &arguments.policy)?;
     report::emit(&json!({
         "schemaVersion": "apsides.dev/preview/v1",
         "status": if denied { "denied" } else { "previewed" },

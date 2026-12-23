@@ -1,8 +1,8 @@
 //! Static `GitOps` interchange. Keep the controller's validation and never discard
 //! behavior that would require the runtime to stay active.
 
-use super::{compile, init};
-use crate::{Result, artifact, bun, cli, report};
+use super::{check, compile, init};
+use crate::{Result, bun, cli, report};
 use compiler_core::{CompiledPlan, InputMode};
 use serde_json::{Value, json};
 use std::{
@@ -173,7 +173,12 @@ fn static_objects(plan: &CompiledPlan) -> Result<Vec<&Value>> {
 
 /// Keep the receipt, source files and controller credentials out of the
 /// directory that the reconciler packages. Publish only a complete tree.
-fn render_root(directory: &Path, items: &[&Value], plan: &CompiledPlan) -> Result<()> {
+fn render_root(
+    directory: &Path,
+    items: &[&Value],
+    plan: &CompiledPlan,
+    policy: Option<Value>,
+) -> Result<()> {
     if items.is_empty() {
         return Err("refusing to publish an empty Kustomize root".into());
     }
@@ -199,28 +204,51 @@ fn render_root(directory: &Path, items: &[&Value], plan: &CompiledPlan) -> Resul
     )?;
     let files = packaging::fs::file_manifest(stage.path())?;
     fs::rename(stage.path(), &destination)?;
-    report::emit(&json!({
+    let mut receipt = json!({
         "status": "rendered", "directory": directory, "resources": items.len(),
         "irDigest": plan.ir_digest, "files": files
-    }))
+    });
+    if let Some(policy) = policy {
+        receipt["policy"] = policy;
+    }
+    report::emit(&receipt)
 }
 
 /// # Errors
-/// Rejects invalid sources, tampered artifacts and controller-only behavior.
+/// Rejects invalid sources, tampered artifacts, mismatched review digests,
+/// failed policies and controller-only behavior before writing manifests.
 pub fn render(arguments: &cli::Render) -> Result<()> {
-    let plan = match &arguments.artifact {
-        Some(path) => artifact::verified_plan(path)?.0,
-        None => compile::plan(
-            arguments
-                .source
-                .as_deref()
-                .unwrap_or_else(|| Path::new("program.tsx")),
-            false,
-        )?,
-    };
+    let options = &arguments.policy;
+    let plan = check::load_plan(
+        arguments.source.as_deref(),
+        arguments.artifact.as_deref(),
+        options.diagnostics,
+    )?;
+    if arguments
+        .expect_ir_digest
+        .as_ref()
+        .is_some_and(|expected| *expected != plan.ir_digest)
+    {
+        return Err("rendered plan does not match the expected IR digest".into());
+    }
     let items = static_objects(&plan)?;
+    let policy = if options.profile.is_some() || options.rules.is_some() {
+        let (decision, denied) = check::evaluate(&plan, options)?;
+        if denied {
+            if options.diagnostics {
+                report::note(&decision)?;
+            }
+            return Err(
+                "render blocked by Kubernetes policy. Run aps lint with the same rules for details"
+                    .into(),
+            );
+        }
+        Some(decision)
+    } else {
+        None
+    };
     if let Some(directory) = &arguments.directory {
-        return render_root(directory, &items, &plan);
+        return render_root(directory, &items, &plan, policy);
     }
     match arguments.format {
         cli::RenderFormat::Json => {

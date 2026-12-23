@@ -18,7 +18,8 @@ target/debug/aps compile --source examples/guardrails/program.tsx --output work/
 target/debug/aps verify --artifact work/site
 target/debug/aps lint --artifact work/site --profile production \
   --rules examples/guardrails/platform/rules.ts
-target/debug/aps render --artifact work/site > work/site.yaml
+target/debug/aps render --artifact work/site --profile production \
+  --rules examples/guardrails/platform/rules.ts --directory work/site-root
 ```
 
 Keep the checker and profile selection in a protected workflow. Run each
@@ -28,6 +29,14 @@ This path never imports the author's modules. The JSON result names the
 IR digest, profile, rules and findings. Require exit code zero and match
 the digest to the plan you deliver. A denied report exits with code 1.
 A failed command or missing report must also block delivery.
+
+`aps render` checks the exact plan it will publish when you supply
+`--profile` or `--rules`. With rules alone the profile is `production`.
+Use `--expect-ir-digest` with a separately approved digest to
+[bind delivery to review](gitops.md#publish-the-plan-you-reviewed).
+The same options work with `--source` on locked projects. For a denial,
+run `aps lint` for the report or add `--diagnostics` to render for details
+on standard error in a private log.
 
 For local feedback, `aps lint --source program.tsx` compiles the locked
 source first. A failing rule inside the program can stop compilation before

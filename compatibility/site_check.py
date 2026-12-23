@@ -53,8 +53,10 @@ def plans(aps, lab):
         digest = cli("compile", "--source", entry, "--output", plan)["irDigest"]
         policy = cli("lint", "--artifact", plan, "--profile", "production", *rules)
         root = lab.root / (build + "-root")
-        receipt = cli("render", "--artifact", plan, "--directory", root)
-        require(policy["status"] == "passed" and digest == policy["irDigest"] == receipt["irDigest"],
+        receipt = cli("render", "--artifact", plan, "--directory", root, "--expect-ir-digest", digest,
+                      "--profile", "production", *rules)
+        require(policy["status"] == "passed" and digest == policy["irDigest"] == receipt["irDigest"]
+                and receipt["policy"] == policy,
                 "site policy or publication disagrees with compiler")
         desired = cli("render", "--artifact", plan, "--format", "json")["items"]
         objects = documents(run([lab.kubectl, "kustomize", root], env=lab.env))
