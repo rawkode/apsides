@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { isScalar, parseAllDocuments, stringify, visit } from "yaml";
+import { isNode, isScalar, LineCounter, parseAllDocuments, stringify, visit } from "yaml";
 import { derivedObjectId } from "../../kubernetes/src/model.ts";
 import { writeOutput } from "./bun-child.ts";
 import { generateCrdTypes } from "./crds.ts";
@@ -56,11 +56,15 @@ function plain(value: unknown, depth = 0): unknown {
   return value;
 }
 
-export function objects(text: string): ObjectValue[] {
+export type ManifestLocator = (path: string) => { line: number; column: number };
+
+export function objects(text: string, locations?: ManifestLocator[]): ObjectValue[] {
   if (Buffer.byteLength(text) > 8 * 1024 * 1024) return fail("manifest input exceeds 8 MiB");
   // Kubernetes' YAML-to-JSON conversion recognizes YAML 1.1 booleans and
   // octal integers (notably defaultMode), but leaves dates and times as text.
+  const lineCounter = locations ? new LineCounter() : undefined;
   const documents = parseAllDocuments(text, {
+    ...(lineCounter ? {lineCounter} : {}),
     intAsBigInt: true, logLevel: "silent", prettyErrors: false, schema: "yaml-1.1",
     resolveKnownTags: false, merge: false,
     customTags: tags => tags.filter(tag => typeof tag !== "string" && tag.format !== "TIME"
@@ -80,11 +84,35 @@ export function objects(text: string): ObjectValue[] {
     });
     const value = plain(doc.toJS({ maxAliasCount: 0 }));
     if (!object(value)) return fail("expected a Kubernetes object");
+    const append = (item: ObjectValue, prefix: (string | number)[]) => {
+      values.push(item);
+      if (!locations || !lineCounter) return;
+      // A missing required field has no token. Point at the nearest
+      // existing parent, preserving item offsets inside a Kubernetes List.
+      locations.push(path => {
+        const parts = [...prefix];
+        if (/^[\w-]+(?:\.[\w-]+|\[\d+\])*$/.test(path)) {
+          for (const match of path.matchAll(/[\w-]+|\[(\d+)\]/g)) {
+            parts.push(match[1] === undefined ? match[0] : Number(match[1]));
+          }
+        }
+        while (parts.length >= prefix.length) {
+          const node = parts.length ? doc.getIn(parts, true) : doc.contents;
+          if (isNode(node) && node.range) {
+            const {line, col} = lineCounter.linePos(node.range[0]);
+            return {line, column: col};
+          }
+          if (!parts.length) break;
+          parts.pop();
+        }
+        return fail("could not locate the manifest object");
+      });
+    };
     if (value.apiVersion === "v1" && value.kind === "List") {
       if (!Array.isArray(value.items) || !value.items.every(object)) return fail("expected Kubernetes List.items");
-      values.push(...value.items);
+      value.items.forEach((item, index) => append(item, ["items", index]));
     } else {
-      values.push(value);
+      append(value, []);
     }
   }
   return values;

@@ -62,7 +62,14 @@ try {
   assert.deepEqual((await readdir(project)).sort(), ["apsides.lock.json", "program.tsx", "release.values.json"]);
   assert.equal(await readFile(lock, "utf8"), before);
   await assert.rejects(snapshotEdits(entry, preview), /EEXIST/);
-  await refreshSourceLock(entry);
+  const reviewed = await readFile(entry, "utf8");
+  await writeFile(entry, reviewed + "\n// unexpected edit\n");
+  await assert.rejects(refreshSourceLock(entry, {valuesOnly: true}), /unchanged source code/);
+  assert.equal(await readFile(lock, "utf8"), before);
+  await writeFile(entry, reviewed);
+  await refreshSourceLock(entry, {valuesOnly: true});
+  assert.equal(await readFile(lock, "utf8"), await readFile(join(project, "apsides.lock.json"), "utf8"));
+  await refreshSourceLock(entry, {valuesOnly: true});
   assert.equal(await readFile(lock, "utf8"), await readFile(join(project, "apsides.lock.json"), "utf8"));
   await compileApsides(entry, output);
   const ir = JSON.parse(await readFile(join(output, "ir.json"), "utf8"));

@@ -3,8 +3,22 @@ import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileApsides } from "./compiler.ts";
-import { importProject, objects, prepareProject, yamlStream } from "./manifests.ts";
+import { importProject, objects, prepareProject, yamlStream, type ManifestLocator } from "./manifests.ts";
 import { refreshSourceLock } from "./source-lock.ts";
+
+const locations: ManifestLocator[] = [];
+const inventory = objects([
+  "---", "# empty", "---", "apiVersion: v1", "kind: List", "items:",
+  "- kind: ConfigMap", "  metadata: {name: first}",
+  "- kind: Pod", "  spec:", "    containers:", "      - image: nginx:latest",
+  "---", '  {"kind":"Service"}',
+].join("\r\n"), locations);
+assert.deepEqual(inventory.map(r => r.kind), ["ConfigMap", "Pod", "Service"]);
+assert.deepEqual(locations[0]?.("metadata.name"), {line: 8, column: 20});
+assert.deepEqual(locations[1]?.("spec.containers[0].image"), {line: 12, column: 16});
+assert.deepEqual(locations[1]?.("spec.containers[0].resources.requests.cpu"), {line: 12, column: 9});
+assert.deepEqual(locations[1]?.("metadata.labels"), {line: 9, column: 3});
+assert.deepEqual(locations[2]?.("metadata"), {line: 14, column: 3});
 
 const values = { mapped: "on", when: "2027-01-01", quantity: "1e3", time: "1:30", "yes": "no", numeric: "001" };
 assert.deepEqual(objects(yamlStream([values])), [values]);

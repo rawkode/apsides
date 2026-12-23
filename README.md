@@ -2,7 +2,11 @@
 
 Compiled reactive GitOps for Kubernetes.
 
-Apsides turns build-time TypeScript declarations into a validated resource and reaction plan and a native Rust controller. The controller reconciles declared resources, reacts to selected configuration changes, and runs declared event handlers in a sandboxed V8 isolate with only their declared inputs, HTTPS egress hosts and output `ConfigMap`s.
+Apsides uses Bun to compile TypeScript and TSX into a validated Kubernetes
+plan. Publish static resources to Flux or Argo CD, or build a native Rust
+controller for workloads that react to configuration changes. Event
+handlers run in isolated V8 contexts with declared inputs, HTTPS hosts and
+output `ConfigMap`s.
 
 The implementation follows the [specification](docs/reference/SPEC.md).
 **Apsides is not ready for production use.** Read the
@@ -30,9 +34,12 @@ including the generated configuration change, pruning and rollback.
 overlay or infrastructure project.
 
 [Write Kubernetes policy in TypeScript](docs/guides/policies.md) for individual
-components, generated CRDs or relationships across a release. The
-[guardrails example](examples/guardrails/README.md) combines application rules
-with `aps lint --artifact` in a separate platform check.
+components, generated CRDs or relationships across a release. Start with
+`aps lint --file candidate.yaml` on an existing render. The
+[guardrails example](examples/guardrails/README.md) combines application
+rules with a separate platform check. A protected release job can
+[require the approved plan and policy](docs/guides/gitops.md#publish-the-plan-you-reviewed)
+before publishing.
 
 Try the [twelve TypeScript decisions](examples/reactive/README.md) for
 monitoring, promotion, blue-green and canary rollouts, previews and recovery.

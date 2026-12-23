@@ -7,6 +7,38 @@ A Deployment can be valid Kubernetes and still violate a platform rule.
 The [guardrails example](https://github.com/rawkode/apsides/tree/main/examples/guardrails)
 checks both the shape of each resource and how the resources fit together.
 
+## Check an existing release
+
+Run the same checks before adopting TSX. Keep the rendered input as the
+artifact under review. Use an existing Kustomize directory, for example.
+
+```sh
+set -eu
+kubectl kustomize ./deploy > candidate.yaml
+aps lint --file candidate.yaml --namespace production \
+  --profile production --rules platform/rules.ts > decision.json
+```
+
+Use your own locked platform rules or omit `--rules` for the built-in
+profile. `--file -` accepts YAML or JSON on stdin. When piping directly,
+enable `pipefail` in a shell that supports it so a rendering error stops
+delivery even if the renderer produced a partial stream.
+
+The command runs the [strict importer](gitops.md) in a temporary directory.
+It compiles the generated project and checks every desired field against
+the input. Findings identify the original file, line, column and field
+path. For a missing field, look at the nearest existing parent. The
+report includes `manifest.digest` over the exact input bytes, the default
+namespace, the digest of any `--api-resources` file and the list of
+conversions. Pass `--api-resources` for APIs defined outside the inventory.
+Prefer explicit namespaces and use the same default as the deployer.
+
+By default the importer refuses lossy conversions, Secret payloads and
+lifecycle hooks. With `--normalize`, policy checks the converted objects.
+Review each conversion and publish the reviewed [import and render
+output](gitops.md#stage-a-kustomize-root) in that case. A successful check
+does not grant permission to apply the original, unconverted stream.
+
 ## Run a release check
 
 From the repository root, use a fresh output directory.

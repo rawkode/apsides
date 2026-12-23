@@ -165,6 +165,11 @@ pub struct Prepare {
     pub api_resources: Option<PathBuf>,
 }
 
+pub const IMPORT_ID: &str = "imported";
+pub const IMPORT_CONTROL: &str = "apsides-system";
+pub const IMPORT_BINDING: &str = "local-fixture";
+pub const IMPORT_POLICY: &str = "platform/imported";
+
 #[derive(Args, Debug)]
 pub struct Import {
     /// Rendered YAML or JSON. Use - to read stdin.
@@ -186,19 +191,19 @@ pub struct Import {
     #[arg(long)]
     pub diagnostics: bool,
     /// Controller domain id.
-    #[arg(long, default_value = "imported")]
+    #[arg(long, default_value = IMPORT_ID)]
     pub id: String,
     /// Namespace for namespaced objects that omit metadata.namespace.
     #[arg(long, default_value = "default")]
     pub namespace: String,
     /// Separate namespace for controller state.
-    #[arg(long, default_value = "apsides-system")]
+    #[arg(long, default_value = IMPORT_CONTROL)]
     pub control_namespace: String,
     /// Target identity written into the project.
-    #[arg(long, default_value = "local-fixture")]
+    #[arg(long, default_value = IMPORT_BINDING)]
     pub cluster_binding: String,
     /// Platform policy reference written into the project.
-    #[arg(long, default_value = "platform/imported")]
+    #[arg(long, default_value = IMPORT_POLICY)]
     pub policy_ref: String,
 }
 
@@ -240,6 +245,9 @@ pub struct Lock {
     /// Keep the previous lock's module list and update its reviewed digests.
     #[arg(long, conflicts_with = "modules")]
     pub refresh: bool,
+    /// With --refresh, accept changes only to already locked *.values.json files.
+    #[arg(long, requires = "refresh")]
+    pub values_only: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -291,6 +299,18 @@ pub struct Lint {
     /// Verified compilation. The application code is never evaluated.
     #[arg(long)]
     pub artifact: Option<PathBuf>,
+    /// Validate an existing YAML or JSON inventory in a temporary project. Use - for stdin.
+    #[arg(long, conflicts_with_all = ["source", "artifact"])]
+    pub file: Option<PathBuf>,
+    /// CRDs or Kubernetes `APIResourceList` documents for --file.
+    #[arg(long, requires = "file")]
+    pub api_resources: Option<PathBuf>,
+    /// Default namespace for namespaced objects in --file.
+    #[arg(long, requires = "file", default_value = "default")]
+    pub namespace: String,
+    /// Allow and report the same built-in conversions as aps import --normalize.
+    #[arg(long, requires = "file")]
+    pub normalize: bool,
     #[command(flatten)]
     pub policy: PolicyOptions,
 }
@@ -532,6 +552,28 @@ mod tests {
     }
 
     #[test]
+    fn manifest_lint_has_one_input_and_explicit_conversion_options() {
+        for args in [
+            &["lint"][..],
+            &["lint", "--source", "app.tsx"],
+            &["lint", "--artifact", "plan"],
+            &["lint", "--file", "-", "--namespace", "app", "--normalize"],
+            &["lint", "--file", "out.yaml", "--api-resources", "apis.yaml"],
+        ] {
+            assert!(parse(args).is_ok(), "{args:?}");
+        }
+        for args in [
+            &["lint", "--source", "app.tsx", "--file", "-"][..],
+            &["lint", "--artifact", "plan", "--file", "out.yaml"],
+            &["lint", "--artifact", "plan", "--normalize"],
+            &["lint", "--namespace", "app"],
+            &["lint", "--api-resources", "apis.yaml"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn fixture_validation_needs_a_program_and_explicit_manifest_inputs() {
         for command in ["check", "test"] {
             assert!(
@@ -657,6 +699,9 @@ mod tests {
 
     #[test]
     fn comma_separated_lists_reject_empty_entries() -> Result<()> {
+        assert!(parse(&["lock", "--refresh", "--values-only"]).is_ok());
+        assert!(parse(&["lock", "--values-only"]).is_err());
+        assert!(parse(&["lock", "--refresh", "--values-only", "--modules", "new.ts"]).is_err());
         assert!(parse(&["lock", "--modules", "a,,b"]).is_err());
         assert!(parse(&["deploy", "--ownership-intents", "a,,b"]).is_err());
         let Some(Command::Lock(lock)) = parse(&["lock", "--modules", "a,b"])?.command else {

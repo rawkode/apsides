@@ -46,11 +46,11 @@ jq -n \
   --arg GITHUB_DIGEST "${github_digest:?}" \
   --arg JEV_JUDGMENTS_DIGEST "${jev_judgments_digest:?}" \
   '$ARGS.named' > "$project/release.values.json"
-"$aps" lock --source "$project/program.tsx" --refresh
+"$aps" lock --source "$project/program.tsx" --refresh --values-only
 "$aps" compile --source "$project/program.tsx" --output "$work/artifact"
 "$aps" lint --artifact "$work/artifact" --profile gitops
 stage="$work/stage"
-"$aps" render --artifact "$work/artifact" --directory "$stage" > "$work/receipt.json"
+"$aps" render --artifact "$work/artifact" --profile gitops --directory "$stage" > "$work/receipt.json"
 kubectl kustomize "$stage" > "$work/review.yaml"
 ```
 

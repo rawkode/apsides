@@ -34,7 +34,7 @@ Change `replicas` in `release.values.json` from 2 to 3. Run
 rule reject it. Restore 3, review the edit, then run the following commands.
 
 ```sh
-aps lock --source program.tsx --refresh
+aps lock --source program.tsx --refresh --values-only
 aps compile --source program.tsx --output ../site-scaled
 aps diff --base ../site-plan --head ../site-scaled --desired
 aps lint --artifact ../site-scaled --profile production
@@ -130,7 +130,8 @@ const image = pinnedImage(release.image);
 Pass `image` to `HttpService` or a container. The helper checks for a
 nonzero sha256 digest. Verify image provenance separately. The values file
 is an explicit build input. List it in `aps lock --modules` alongside the
-other modules when adding it. Subsequent edits use `aps lock --refresh`.
+other modules when adding it. Use `aps lock --refresh --values-only` for
+data changes. Use `aps lock --refresh` after reviewing code changes.
 An unchanged TSX file with different values produces different provenance.
 Use [import parameters](gitops.md#let-ci-change-release-values) to extract
 shared values from an existing release.

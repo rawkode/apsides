@@ -83,6 +83,10 @@ async function capture(entryFile: string, moduleFiles: readonly string[], snapsh
 /** Record an explicit source closure; dependency discovery never silently expands it. */
 export const writeSourceLock = async (entryFile: string, moduleFiles: readonly string[] = []): Promise<string> => {
   const {root, text} = await capture(entryFile, moduleFiles);
+  return publishLock(root, text);
+};
+
+async function publishLock(root: string, text: string, original?: Uint8Array): Promise<string> {
   const path = resolve(root, "apsides.lock.json");
   const temp = await mkdtemp(join(root, ".aps-lock-"));
   try {
@@ -92,12 +96,13 @@ export const writeSourceLock = async (entryFile: string, moduleFiles: readonly s
     if (existing && !existing.isFile()) throw new Error("source lock must be a regular file");
     const pending = join(temp, "apsides.lock.json");
     await writeFile(pending, text, {flag: "wx"});
+    if (original && !(await readFile(path)).equals(original)) throw new Error("source lock changed during refresh");
     await rename(pending, path);
   } finally {
     await rm(temp, {recursive: true, force: true});
   }
   return path;
-};
+}
 
 async function reviewedInputs(entryFile: string) {
   if (!(await lstat(entryFile)).isFile()) throw new Error("expected a regular source entry");
@@ -114,10 +119,22 @@ async function reviewedInputs(entryFile: string) {
   return {entry, modules: lock.inputs.map(item => resolve(root, item.path)), lock, bytes, path};
 }
 
-/** Explicitly re-hash only the module list the author previously reviewed. */
-export async function refreshSourceLock(entryFile: string): Promise<string> {
-  const {entry, modules} = await reviewedInputs(entryFile);
-  return writeSourceLock(entry, modules);
+function changes(lock: SourceLock, inputs: SourceLock["inputs"]) {
+  if (inputs.length !== lock.inputs.length || inputs.some((item, i) => item.path !== lock.inputs[i]?.path)) {
+    throw new Error("must preserve the source lock's module list");
+  }
+  return inputs.filter((item, i) => item.sha256 !== lock.inputs[i]?.sha256).map(item => item.path);
+}
+
+/** Only publish the bytes whose digests passed the reviewed module and values checks. */
+export async function refreshSourceLock(entryFile: string, options: { valuesOnly?: boolean } = {}): Promise<string> {
+  const {entry, modules, lock, bytes} = await reviewedInputs(entryFile);
+  const {root, inputs, text} = await capture(entry, modules);
+  const changed = changes(lock, inputs);
+  if (options.valuesOnly && (!inputs.some(item => isValues(item.path)) || changed.some(path => !isValues(path)))) {
+    throw new Error("a values-only refresh requires locked release values and unchanged source code");
+  }
+  return publishLock(root, text, bytes);
 }
 
 /** Local authoring only. Compile this snapshot with the ordinary strict lock checks. */
@@ -126,15 +143,13 @@ export async function snapshotEdits(entryFile: string, destination: string) {
   const project = join(destination, "project");
   await mkdir(project, {mode: 0o700});
   const {inputs, text} = await capture(entry, modules, project);
-  if (inputs.length !== lock.inputs.length || inputs.some((item, i) => item.path !== lock.inputs[i]?.path)) {
-    throw new Error("preview must preserve the source lock's module list");
-  }
+  const changedInputs = changes(lock, inputs);
   if (!(await readFile(path)).equals(bytes)) throw new Error("source lock changed during preview");
   await writeFile(join(project, "apsides.lock.json"), text, {flag: "wx"});
   const receipt = {
     recordedDigest: "sha256:" + sha256(bytes),
     candidateDigest: "sha256:" + sha256(new TextEncoder().encode(text)),
-    changedInputs: inputs.filter((item, i) => item.sha256 !== lock.inputs[i]?.sha256).map(item => item.path),
+    changedInputs,
   };
   await writeFile(join(destination, "snapshot.json"), canonicalPretty(receipt), {flag: "wx"});
 }
@@ -153,10 +168,17 @@ if (import.meta.main) {
     }
   } else {
     try {
-      console.log(modules.length === 1 && modules[0] === "--refresh"
-        ? await refreshSourceLock(entry) : await writeSourceLock(resolve(entry), modules.map(value => resolve(value))));
+      if (modules[0] === "--refresh") {
+        const valuesOnly = modules.length === 2 && modules[1] === "--values-only";
+        if (!valuesOnly && modules.length !== 1) throw new Error("invalid refresh options");
+        console.log(await refreshSourceLock(entry, {valuesOnly}));
+      } else {
+        console.log(await writeSourceLock(resolve(entry), modules.map(value => resolve(value))));
+      }
     } catch {
-      console.error("apsides: source lock generation failed");
+      console.error(modules.includes("--values-only")
+        ? "apsides: values-only refresh failed. Check the reviewed lock, release values and unchanged source files"
+        : "apsides: source lock generation failed");
       process.exitCode = 1;
     }
   }

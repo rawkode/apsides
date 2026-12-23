@@ -11,6 +11,10 @@ ownership during import, checking, compilation or rendering.
 
 ## Start with a Kustomize root
 
+If the existing pipeline should keep rendering your release, start with
+[`aps lint --file`](policies.md#check-an-existing-release) to check the
+actual YAML. The steps below also create a reusable TypeScript project.
+
 From a checkout of Apsides, build the CLI and install the pinned Bun workspace.
 Replace the Kustomize path below with a local checkout. Use a new project
 directory and a fresh artifact directory for each run.
@@ -159,16 +163,20 @@ values=work/tartan/release.values.json
 "$aps" compile --source "$entry" --output work/before
 jq --arg image "$TARTAN_IMAGE" '.TARTAN_IMAGE = $image' "$values" > "$values.next"
 mv "$values.next" "$values"
-"$aps" lock --source "$entry" --refresh
+"$aps" lock --source "$entry" --refresh --values-only
 "$aps" compile --source "$entry" --output work/after
 "$aps" diff --base work/before --head work/after --desired
 "$aps" lint --artifact work/after --profile gitops
-"$aps" render --artifact work/after > work/candidate.yaml
+"$aps" render --artifact work/after --profile gitops > work/candidate.yaml
 ```
 
 Require the two expected image paths and unchanged permissions in the diff.
-Use a clean checkout and check the lock diff so a refresh cannot silently
-accept unrelated source edits. The [Waddle mapping](../../compatibility/gitops/waddle.parameters.json)
+Start from a reviewed commit and protect the source lock. `--values-only`
+accepts changes to already locked `*.values.json` files. It rejects
+edits to code, including helper modules and handlers, before replacing the
+lock. It does not authenticate the starting lock or constrain which value
+keys may change. Review the desired diff and enforce platform policy.
+The [Waddle mapping](../../compatibility/gitops/waddle.parameters.json)
 binds the release ConfigMap to the server and three extension digests.
 It targets the fully substituted manifests. Preserve the ordering of the
 extension modules and verify the expected names before a promotion.

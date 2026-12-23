@@ -44,12 +44,16 @@ pub fn command(arguments: &cli::Check) -> Result<()> {
 /// # Errors
 /// Rejects failed integrity checks, fixtures and any policy finding.
 pub fn lint(arguments: &cli::Lint) -> Result<()> {
-    let plan = load_plan(
-        arguments.source.as_deref(),
-        arguments.artifact.as_deref(),
-        arguments.policy.diagnostics,
-    )?;
-    let (policy, denied) = evaluate(&plan, &arguments.policy)?;
+    let (policy, denied) = if let Some(file) = &arguments.file {
+        super::manifests::lint(file, arguments)?
+    } else {
+        let plan = load_plan(
+            arguments.source.as_deref(),
+            arguments.artifact.as_deref(),
+            arguments.policy.diagnostics,
+        )?;
+        evaluate(&plan, &arguments.policy)?
+    };
     report::emit(&policy)?;
     if denied {
         return Err("Kubernetes policy findings require review".into());
@@ -76,6 +80,14 @@ pub(super) fn evaluate(
     plan: &CompiledPlan,
     arguments: &cli::PolicyOptions,
 ) -> Result<(Value, bool)> {
+    evaluate_at(plan, arguments, None)
+}
+
+pub(super) fn evaluate_at(
+    plan: &CompiledPlan,
+    arguments: &cli::PolicyOptions,
+    manifest: Option<&Value>,
+) -> Result<(Value, bool)> {
     if plan.ir.test_only {
         return Err("lint requires production desired objects".into());
     }
@@ -91,7 +103,7 @@ pub(super) fn evaluate(
         bun::script("lint.ts")?.stdout(std::fs::File::create_new(&output)?),
         &json!({
             "profile": profile, "ir": plan.ir, "irDigest": plan.ir_digest,
-            "rules": rules, "diagnostics": arguments.diagnostics,
+            "rules": rules, "diagnostics": arguments.diagnostics, "manifest": manifest,
         }),
     )?;
     let denied = match status.code() {

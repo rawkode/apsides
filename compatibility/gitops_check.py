@@ -74,7 +74,7 @@ def candidate(run, checkout, artifact, name, rendered, original_digest):
                     ("WaddleServer", "waddle"): {"/spec/image/digest",
                                                  *(f"/spec/extensions/modules/{i}/digest" for i in range(3))}}
     data.write_text(json.dumps(values, indent=2) + "\n")
-    run("lock", "--source", source, "--refresh")
+    run("lock", "--source", source, "--refresh", "--values-only")
     output = artifact.with_name(name + "-candidate")
     revision = json.loads(run("compile", "--source", source, "--output", output))
     comparison = json.loads(run("diff", "--base", artifact, "--head", output, "--desired", "--format", "json"))
@@ -110,6 +110,35 @@ def guardrails(aps, root):
     objects = run("render", "--artifact", output, "--format", "json")["items"]
     plan = native.Plan(json.loads((output / "ir.json").read_text()), compiled["irDigest"])
     return api.Release("guardrails", objects, plan, json.loads((output / "rbac.json").read_text())["items"], [])
+
+
+def lint_inventory(aps, stream, discovery, normalize, imported, lint):
+    """An existing manifest pipeline and its TSX migration should flag the same risks."""
+    args = [aps, "lint", "--profile", lint["profile"], "--file", "-", "--api-resources", discovery]
+    if normalize:
+        args.append("--normalize")
+    result = subprocess.run(args, input=stream, capture_output=True, text=True, timeout=300,
+                            env={**os.environ, "KUBECONFIG": os.devnull})
+    direct = json.loads(result.stdout)
+    expected = {
+        "digest": "sha256:" + hashlib.sha256(stream.encode()).hexdigest(),
+        "apiResourcesDigest": "sha256:" + hashlib.sha256(discovery.read_bytes()).hexdigest(),
+        "namespace": "default", "normalizations": imported["normalizations"],
+    }
+    if (result.returncode != 1 or direct["manifest"] != expected or direct["status"] != "denied"
+            or direct["resources"] != lint["resources"] or direct["policies"] != lint["policies"]):
+        raise ValueError("manifest policy did not bind its inputs or decision")
+    lines = stream.splitlines()
+    for finding in direct["findings"]:
+        source = finding["source"]
+        if (source["file"] != "<stdin>" or not 1 <= source["line"] <= len(lines)
+                or not 1 <= source["column"] <= len(lines[source["line"] - 1]) + 1):
+            raise ValueError("finding does not locate an input YAML field")
+
+    def issues(report):
+        return [{k: v for k, v in item.items() if k != "source"} for item in report["findings"]]
+    if issues(direct) != issues(lint):
+        raise ValueError("original manifests and compiled plan disagree on policy findings")
 
 
 def check(aps, root, name, bundle, discovery):
@@ -170,6 +199,7 @@ def check(aps, root, name, bundle, discovery):
     lint = json.loads(result.stdout)
     if result.returncode != 1 or lint["status"] != "denied" or lint["irDigest"] != compiled["irDigest"]:
         raise ValueError("expected policy denial for the verified inventory")
+    lint_inventory(aps, stream, discovery, name == "bootstrap", imported, lint)
     expected_rules = {"academy": {"security/rbac"}, "bootstrap": {"security/pods"},
                       "waddle": {"gitops/sources", "supply-chain/images", "security/rbac"}}[name]
     if not expected_rules.issubset({f["policy"] for f in lint["findings"]}) or any(
