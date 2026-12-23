@@ -2,7 +2,16 @@
 
 import copy
 import time
+from typing import NamedTuple
 from urllib.parse import quote
+
+
+class Release(NamedTuple):
+    name: str
+    objects: list
+    ir: dict
+    roles: list
+    updated: list
 
 
 def group_path(version):
@@ -26,16 +35,18 @@ def discovery(api, objects):
     return result
 
 
-def apply(api, target, obj):
-    return api.request(target + "?fieldManager=apsides-gitops-test&fieldValidation=Strict",
-                       "PATCH", obj, content_type="application/apply-patch+yaml")
+def apply(api, target, obj, user="lab-admin", *, denied=False):
+    query = "?fieldManager=apsides-gitops-test&fieldValidation=Strict"
+    return api.request(target + query + ("&dryRun=All" if denied else ""),
+                       "PATCH", obj, user=user, expect=(403,) if denied else (200, 201),
+                       content_type="application/apply-patch+yaml")
 
 
-def establish(api, definitions):
+def establish(api, definitions, user="lab-admin"):
     for obj in definitions:
         name = obj["metadata"]["name"]
         target = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/" + name
-        apply(api, target, obj)
+        apply(api, target, obj, user)
         deadline = time.monotonic() + 30
         while not any(c["type"] == "Established" and c["status"] == "True"
                       for c in (api.request(target).get("status", {}).get("conditions") or [])):
@@ -44,59 +55,173 @@ def establish(api, definitions):
             time.sleep(.1)
 
 
-def verify(api, projects, crds):
-    """Caller must supply the private lab server, never an ambient kubeconfig."""
-    objects = [obj for items, _ in projects for obj in items]
-    # No Flux controller runs here. It cannot prune a production inventory,
-    # reach an external source or install a Helm chart.
-    namespaces = [obj for obj in objects if obj["kind"] == "Namespace"]
-    declared = {obj["metadata"]["name"] for obj in namespaces}
-    wanted = {obj["metadata"]["namespace"] for obj in objects if "namespace" in obj["metadata"]}
-    for name in sorted(wanted - declared - {"default", "kube-system", "kube-public"}):
-        apply(api, "/api/v1/namespaces/" + name,
-              {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": name}})
-    for obj in namespaces:
-        apply(api, "/api/v1/namespaces/" + obj["metadata"]["name"], obj)
-    establish(api, crds + [obj for obj in objects if obj["kind"] == "CustomResourceDefinition"])
-    resources = discovery(api, objects)
-    release = next(obj["data"] for obj in objects if obj["kind"] == "ConfigMap"
+def bind_controller(api, project):
+    """Install the compiler output verbatim and bind only this lab principal."""
+    rbac = "rbac.authorization.k8s.io"
+    for role in project.roles:
+        name = role["metadata"]["name"]
+        namespace = role["metadata"].get("namespace")
+        base = f"/apis/{rbac}/v1"
+        metadata = {"name": name}
+        if namespace:
+            base += "/namespaces/" + namespace
+            metadata["namespace"] = namespace
+        kind = role["kind"]
+        if kind != ("Role" if namespace else "ClusterRole") or name != "apsides-" + project.name:
+            raise ValueError("unexpected controller RBAC scope")
+        apply(api, f"{base}/{kind.lower()}s/{name}", role)
+        binding = {"apiVersion": rbac + "/v1", "kind": kind + "Binding", "metadata": metadata,
+                   "roleRef": {"kind": kind, "name": name, "apiGroup": rbac},
+                   "subjects": [{"kind": "User", "name": project.name, "apiGroup": rbac}]}
+        apply(api, f"{base}/{kind.lower()}bindings/{name}", binding)
+    # Wait for the RBAC watch cache, without silently retrying failed applies.
+    ns = project.ir["domain"]["controlNamespace"]
+    probe = {"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
+             "spec": {"resourceAttributes": {"namespace": ns, "group": "",
+                                             "resource": "configmaps", "verb": "get",
+                                             "name": "apsides-activation-" + project.name}}}
+    deadline = time.monotonic() + 30
+    while not api.request("/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", "POST",
+                          probe, user=project.name)["status"]["allowed"]:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("controller RBAC did not become ready for " + project.name)
+        time.sleep(.1)
+    outsider = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "unowned"}}
+    apply(api, "/api/v1/namespaces/unowned", outsider, project.name, denied=True)
+
+
+def exercise_updates(api, projects, resources):
+    """Use synthetic revisions to verify API effects. No images are fetched."""
+    def target(obj):
+        return path(obj, resources[(obj["apiVersion"], obj["kind"])])
+
+    def revision(obj, user, desired):
+        key = "data" if obj["kind"] == "ConfigMap" else "spec"
+        current = api.request(target(obj))
+        result = apply(api, target(obj), desired, user)
+        observed = api.request(target(obj))
+        if (observed["metadata"]["uid"] != current["metadata"]["uid"] or
+                observed[key] == current[key] or observed[key] != result[key]):
+            raise ValueError(f"revision was lost or replaced {target(obj)}")
+        if key == "spec" and observed["metadata"]["generation"] != current["metadata"]["generation"] + 1:
+            raise ValueError("expected one new generation")
+
+    # Reconcile only the changed objects selected by the verified plan diff.
+    # The Waddle release ConfigMap must precede the consuming custom resource
+    # on upgrade and on rollback.
+    for project in projects:
+        previous = {target(o): o for o in project.objects}
+        ordered = sorted(project.updated, key=lambda o: o["kind"] != "ConfigMap")
+        originals = {target(o): api.request(target(o)) for o in ordered}
+        for obj in ordered:
+            revision(previous[target(obj)], project.name, obj)
+        if project.name == "waddle":
+            record, cr = (api.request(target(o)) for o in ordered)
+            check_coordinates(record, cr)
+        for obj in ordered:
+            prior = previous[target(obj)]
+            revision(prior, project.name, prior)
+            key = "data" if prior["kind"] == "ConfigMap" else "spec"
+            if api.request(target(obj))[key] != originals[target(obj)][key]:
+                raise ValueError(f"rollback lost fields in {target(obj)}")
+
+
+EXTENSIONS = ("AI_CHATBOT", "GITHUB", "JEV_JUDGMENTS")
+
+
+def check_coordinates(release, server):
+    modules = server["spec"]["extensions"]["modules"]
+    if ([m["digest"] for m in modules] != [release["data"][f"WADDLE_NEXT_EXT_{key}_DIGEST"] for key in EXTENSIONS] or
+            server["spec"]["image"]["digest"] != release["data"]["WADDLE_NEXT_SERVER_IMAGE_DIGEST"]):
+        raise ValueError("Waddle release substitutions changed")
+
+
+def restricted_pod(api, objects):
+    """Exercise admission on a Pod, where restricted enforcement takes effect."""
+    app = next(o for o in objects if o["kind"] == "Deployment" and
+               o["metadata"].get("namespace") == "guardrails")
+    prefix = "/api/v1/namespaces/guardrails"
+    apply(api, prefix + "/serviceaccounts/default", {"apiVersion": "v1", "kind": "ServiceAccount",
+          "metadata": {"name": "default", "namespace": "guardrails"}})
+    pod = copy.deepcopy(app["spec"]["template"])
+    pod.update({"apiVersion": "v1", "kind": "Pod"})
+    pod["metadata"].update({"name": "site-check", "namespace": "guardrails"})
+    url = prefix + "/pods?dryRun=All&fieldValidation=Strict"
+    api.request(url, "POST", pod)
+    pod["spec"]["containers"][0]["securityContext"].update(privileged=True, allowPrivilegeEscalation=True)
+    rejection = api.request(url, "POST", pod, expect=(403,))
+    if "violates PodSecurity" not in rejection["message"] or "privileged" not in rejection["message"]:
+        raise ValueError("expected restricted admission to reject privilege")
+
+
+def verify_waddle(api, objects, resources):
+    release = next(obj for obj in objects if obj["kind"] == "ConfigMap"
                    and obj["metadata"]["name"] == "waddle-next-server-image")
     server = next(obj for obj in objects if obj["kind"] == "WaddleServer")
-    modules = server["spec"]["extensions"]["modules"]
-    if ([m["digest"] for m in modules] != [release[f"WADDLE_NEXT_EXT_{key}_DIGEST"] for key in
-                                          ("AI_CHATBOT", "GITHUB", "JEV_JUDGMENTS")] or
-            server["spec"]["image"]["digest"] != release["WADDLE_NEXT_SERVER_IMAGE_DIGEST"]):
-        raise ValueError("Waddle release substitutions changed")
+    check_coordinates(release, server)
     invalid = copy.deepcopy(server)
     invalid["spec"]["extensions"]["modules"][0]["digest"] = "sha256:" + "0" * 64
     rejected = api.request(path(server, resources[(server["apiVersion"], server["kind"])])
                            + "?fieldManager=apsides-gitops-test&dryRun=All", "PATCH", invalid,
-                           expect=(422,), content_type="application/apply-patch+yaml")
+                           user="waddle", expect=(422,), content_type="application/apply-patch+yaml")
     if "spec.extensions.modules[0].digest" not in rejected["message"]:
         raise ValueError("expected rejection of Waddle's placeholder digest")
+
+
+def verify(api, projects, crds):
+    """Caller must supply the private lab server, never an ambient kubeconfig."""
+    if api.request("/api/v1/nodes")["items"]:
+        raise RuntimeError("network bootstrap lab requires a node-free API")
+    users = [p.name for p in projects]
+    objects = [obj for project in projects for obj in project.objects]
+    used = {(obj["apiVersion"].split("/")[0], obj["kind"]) for obj in objects}
+    crds = [d for d in crds if (d["spec"]["group"], d["spec"]["names"]["kind"]) in used]
+    # No Flux controller runs here. It cannot prune a production inventory,
+    # reach an external source or install a Helm chart.
+    wanted = {obj["metadata"]["namespace"] for obj in objects if "namespace" in obj["metadata"]}
+    wanted.update(obj["metadata"]["name"] for obj in objects if obj["kind"] == "Namespace")
+    wanted.update(p.ir["domain"]["controlNamespace"] for p in projects)
+    for name in sorted(wanted - {"default", "kube-system", "kube-public"}):
+        apply(api, "/api/v1/namespaces/" + name,
+              {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": name}})
+    establish(api, crds)
+    for project in projects:
+        bind_controller(api, project)
+        establish(api, [obj for obj in project.objects if obj["kind"] == "CustomResourceDefinition"], project.name)
+    resources = discovery(api, objects)
+    evidence = {}
+    if "waddle" in users:
+        verify_waddle(api, objects, resources)
+        evidence.update(placeholderDigest="rejected", diskPoolContract="node and disks")
     targets = set()
-    for items, ir in projects:
-        for resource in ir["resources"]:
+    for project in projects:
+        for resource in project.ir["resources"]:
             identity = (resource["apiVersion"], resource["kind"])
             descriptor = resource.get("apiResource")
             mapping = resources[identity]
             if descriptor and (descriptor["plural"] != mapping["name"] or
                                (descriptor["scope"] == "Namespaced") != mapping["namespaced"]):
                 raise ValueError(f"incorrect API mapping for {identity}")
-        for obj in items:
+        for obj in sorted(project.objects, key=lambda o: o["kind"] in ("RoleBinding", "ClusterRoleBinding")):
             mapping = resources[(obj["apiVersion"], obj["kind"])]
             target = path(obj, mapping)
             if target in targets:
                 raise ValueError(f"two owners at {target}")
             targets.add(target)
-            first = apply(api, target, obj)
-            again = apply(api, target, obj)
+            first = apply(api, target, obj, project.name)
+            again = apply(api, target, obj, project.name)
             observed = api.request(target)
             if any(v["metadata"]["uid"] != first["metadata"]["uid"] or
                    v["metadata"].get("generation") != first["metadata"].get("generation") or
                    v.get("spec") != first.get("spec") or v.get("data") != first.get("data")
                    for v in [again, observed]):
                 raise ValueError(f"unstable API readback for {target}")
+    if "guardrails" in users:
+        restricted_pod(api, objects)
+        evidence.update(restrictedPod="accepted", privilegedVariant="rejected")
+    exercise_updates(api, projects, resources)
     return {"server": api.request("/version")["gitVersion"], "strictApplyAndReadback": len(targets),
-            "operatorSchemas": len(crds) - 1, "diskPoolContract": "node and disks",
-            "placeholderDigest": "rejected"}
+            "apiUpdateAndRollback": [p.name for p in projects if p.updated],
+            "controllerIdentities": users, "unownedNamespacesDenied": len(projects),
+            "operatorSchemas": sum(d["metadata"]["name"] != "diskpools.openebs.io" for d in crds),
+            **evidence}
