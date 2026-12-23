@@ -31,6 +31,21 @@ for (const field of ["containers", "initContainers", "ephemeralContainers"]) {
     /pinned container image/);
 }
 
+{
+  const target = {apiVersion: "apps/v1", kind: "Deployment", name: "web", namespace: "apps",
+    path: "/spec/template/spec/volumes/0/image/reference"};
+  const project = (reference: string) => [{
+    apiVersion: "apps/v1", kind: "Deployment", metadata: {name: "web", namespace: "apps"},
+    spec: {template: {spec: {containers: [{name: "app", image: "app:dev"}],
+      volumes: [{name: "model", image: {reference}}]}}},
+  }];
+  const parameters = {model: [target]};
+  const pinned = project("model@sha256:" + "a".repeat(64));
+  Parameters.checkPromotion(parameters, project("model:v1"), pinned);
+  Parameters.checkPromotion(parameters, pinned, project("model@sha256:" + "b".repeat(64)));
+  assert.throws(() => Parameters.checkPromotion(parameters, pinned, project("model:latest")), /pinned volume image/);
+}
+
 const root = await mkdtemp(join(tmpdir(), "aps-values-"));
 try {
   const domain = {id: "releases", namespace: "apps", controlNamespace: "system",

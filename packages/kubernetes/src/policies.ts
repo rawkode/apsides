@@ -89,7 +89,7 @@ export function requireLabels(...keys: string[]): KubernetesPolicy {
   });
 }
 
-const volumeSources = new Set(["configMap", "csi", "downwardAPI", "emptyDir", "ephemeral", "persistentVolumeClaim", "projected", "secret"]);
+const volumeSources = new Set(["configMap", "csi", "downwardAPI", "emptyDir", "ephemeral", "image", "persistentVolumeClaim", "projected", "secret"]);
 const allowedProfiles = new Set(["RuntimeDefault", "Localhost"]);
 const seLinuxTypes = new Set(["container_t", "container_init_t", "container_kvm_t", "container_engine_t"]);
 // Kubernetes 1.34 Pod Security Standards, Baseline sysctls.
@@ -201,8 +201,15 @@ export function pinnedImage(value: string): PinnedImage {
 }
 const pinnedImages = definePolicy("supply-chain/images", ({resource, deny}) => {
   const pod = podOf(resource);
-  if (pod) containers(pod, (c, path) => {
+  if (!pod) return;
+  containers(pod, (c, path) => {
     if (!isPinnedImage(c.image)) deny(path + ".image", "pin a non-placeholder sha256 image digest");
+  });
+  list(pod.spec.volumes).forEach((volume, index) => {
+    const image = fields(volume).image;
+    if (image != null && !isPinnedImage(fields(image).reference)) {
+      deny(`${pod.path}.volumes[${index}].image.reference`, "pin the volume's OCI artifact by sha256 digest");
+    }
   });
 });
 

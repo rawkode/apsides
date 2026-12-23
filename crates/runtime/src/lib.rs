@@ -967,6 +967,18 @@ impl RuntimeClient for KubeRuntimeClient {
     }
 }
 
+/// A strict apply can succeed with the requested OCI volume removed.
+/// Check the projection before dispatch and the response before recording success.
+fn validate_image_volumes(resource: &Resource, object: &DynamicObject) -> Result<(), RuntimeError> {
+    if resource.preserves_image_volumes(&object.data) {
+        return Ok(());
+    }
+    Err(RuntimeError::Kubernetes(format!(
+        "image-volume-mismatch:{}/{} (check the ImageVolume feature gate and admission policy)",
+        resource.kind, resource.name
+    )))
+}
+
 pub(crate) async fn apply_absent_with_list_version(
     api: &Api<DynamicObject>,
     resource: &Resource,
@@ -995,18 +1007,20 @@ pub(crate) async fn apply_absent_with_list_version(
     // A strong empty exact-name list supplies a snapshot revision. Reusing
     // that nonzero revision makes an SSA create conflict if another object
     // of this identity appears before either request.
-    api.patch(
-        &resource.name,
-        &request.dry_run_params(),
-        &Patch::Apply(request.payload()),
-    )
-    .await
-    .map_err(|error| {
-        RuntimeError::Kubernetes(format!(
-            "conditional SSA create dry-run {}/{}: {error}",
-            resource.kind, resource.name
-        ))
-    })?;
+    let projected = api
+        .patch(
+            &resource.name,
+            &request.dry_run_params(),
+            &Patch::Apply(request.payload()),
+        )
+        .await
+        .map_err(|error| {
+            RuntimeError::Kubernetes(format!(
+                "conditional SSA create dry-run {}/{}: {error}",
+                resource.kind, resource.name
+            ))
+        })?;
+    validate_image_volumes(resource, &projected)?;
     let created = api
         .patch(
             &resource.name,
@@ -1021,6 +1035,7 @@ pub(crate) async fn apply_absent_with_list_version(
             ))
         })?;
     validate_exact_apply_owner(&created, resource, manager, "conditional SSA create")?;
+    validate_image_volumes(resource, &created)?;
     Ok(created)
 }
 
@@ -1056,6 +1071,7 @@ async fn apply_existing_owned(
                 resource.kind, resource.name
             ))
         })?;
+    validate_image_volumes(resource, &projected)?;
     if apply_is_unchanged(&existing, &projected, resource, manager)? {
         return Ok(existing);
     }
@@ -1075,6 +1091,7 @@ async fn apply_existing_owned(
             ))
         })?;
     validate_exact_apply_owner(&applied, resource, manager, "conditional SSA")?;
+    validate_image_volumes(resource, &applied)?;
     Ok(applied)
 }
 
@@ -1625,6 +1642,49 @@ mod tests {
                 .and_then(Value::as_str),
             Some(expected_version)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_image_volume_stops_create_and_update_before_the_write() -> TestResult {
+        let mut projected = json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": object("", "7", "apsides-example")["metadata"],
+            "spec": {"containers": [{"name":"app","image":"app:v1"}]}
+        });
+        projected["metadata"]["managedFields"][0]["fieldsV1"] = json!({"f:spec":{}});
+        let mut desired = projected.clone();
+        desired["metadata"] = json!({"name":"config","namespace":"workload"});
+        desired["spec"]["volumes"] = json!([{"name":"data","image":{"reference":"model:v1"}}]);
+        let mut pod = resource(desired.clone());
+        pod.kind = "Pod".into();
+        pod.api_resource = Some(ApiResourceMapping {
+            plural: "pods".into(),
+            scope: ApiResourceScope::Namespaced,
+            schema_sha256: format!("sha256:{}", "a".repeat(64)),
+        });
+        let mut accepted = projected.clone();
+        accepted["spec"].clone_from(&desired["spec"]);
+        for items in [vec![], vec![projected.clone()]] {
+            let mut list = object_list(&items, "7");
+            list["kind"] = json!("PodList");
+            for (responses, expected_calls) in [
+                (vec![list.clone(), projected.clone()], 2),
+                // Admission can also change between projection and dispatch.
+                (vec![list, accepted.clone(), projected.clone()], 3),
+            ] {
+                let (client, calls) = wire_client(responses);
+                let result = client.apply_ssa(&pod, &desired).await;
+                assert!(
+                    matches!(&result, Err(RuntimeError::Kubernetes(message))
+                        if message.contains("image-volume-mismatch:Pod/config")),
+                    "{result:?}"
+                );
+                let calls = calls.lock().map_err(|_| "wire calls lock poisoned")?;
+                assert_eq!(calls.len(), expected_calls);
+                assert!(calls[1].uri.contains("dryRun=All"));
+            }
+        }
         Ok(())
     }
 

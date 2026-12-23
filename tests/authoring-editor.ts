@@ -11,6 +11,7 @@ import { previewEdits } from "./authoring-preview.ts";
 const crd = "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml";
 const cnpg = 'import { Cluster, type ClusterSpec } from "./.aps/crds/cnpg.ts";\n';
 const apps = 'import { Deployment } from "@apsides/kubernetes/apps/v1.ts";\n';
+const volume = 'import type { Volume } from "@apsides/kubernetes/core/v1.ts";\n';
 const net = 'import { NetworkPolicy } from "@apsides/kubernetes/networking.k8s.io/v1.ts";\n';
 const policy = 'import { resourcePolicy, resourcesOf, policies, policyProfiles, matchesSelector } from "@apsides/kubernetes";\n';
 const scaling = 'import { HorizontalPodAutoscaler } from "@apsides/kubernetes/autoscaling/v2.ts";\n';
@@ -61,6 +62,9 @@ function verify(project: string) {
     assert.deepEqual(service.getSemanticDiagnostics(join(project, "program.tsx")).map(d => d.code), []);
     assert.deepEqual(diagnostics(release + http + 'import { pinnedImage } from "@apsides/kubernetes";\n' +
       'const image: HttpServiceProps["image"] = pinnedImage(values.image);'), []);
+    assert.deepEqual(diagnostics(release + volume + 'import { pinnedImage } from "@apsides/kubernetes";\n' +
+      'const model = {name: "model", image: {reference: pinnedImage(values.image), pullPolicy: "IfNotPresent"}} satisfies Volume;'), []);
+    assert(diagnostics(volume + 'const model: Volume = {name: "model", image: {reference: 42}};').includes(2322));
     assert(diagnostics(release + 'const replicas: number = values.image;').includes(2322));
     assert.deepEqual(diagnostics(http + 'const replicas: HttpServiceProps["replicas"] = "external";'), []);
     assert(diagnostics(http + 'const replicas: HttpServiceProps["replicas"] = "3";').includes(2322));
@@ -73,6 +77,7 @@ function verify(project: string) {
       ["storage", cnpg + "const spec: ClusterSpec = { storage: { /*cursor*/ } };", ["size", "storageClass", "resizeInUseVolumes"]],
       ["jsx-storage", cnpg + `const x = <Cluster ${metadata} spec={{ storage: { /*cursor*/ } }} />;`, ["size", "storageClass"]],
       ["pod", apps + `const x = <Deployment ${metadata} spec={{template: {spec: { /*cursor*/ }}}} />;`, ["containers", "securityContext", "serviceAccountName"]],
+      ["image-volume", volume + 'const data: Volume = {name: "model", image: { /*cursor*/ }};', ["reference", "pullPolicy"]],
       ["network", net + `const x = <NetworkPolicy ${metadata} spec={{ /*cursor*/ }} />;`, ["podSelector", "egress", "ingress", "policyTypes"]],
       ["lifecycle", apps + "const x = <Deployment /*cursor*/ />;", ["metadata", "spec", "deletionPolicy", "rolloutOn"]],
       ["http", http + "const x = <HttpService /*cursor*/ />;", ["containerPort", "readinessPath", "resources", "rolloutOn"]],

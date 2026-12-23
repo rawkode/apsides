@@ -383,7 +383,7 @@ fn diff_images_flags_unpinned_head() -> TestResult {
     base.images = vec![SurfaceImage {
         resource: "api".into(),
         container: "api".into(),
-        image: "nginx@sha256:aaaa".into(),
+        image: format!("nginx@sha256:{}", "a".repeat(64)),
         pinned: true,
     }];
     let mut head = empty_surface();

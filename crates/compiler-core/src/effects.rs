@@ -4,10 +4,14 @@
 //! powerful object is reported rather than refused.
 use crate::{DeletionPolicy, Resource, resource_api::KNOWN_APIS};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The Pod specification inside any known type that creates Pods.
 pub(crate) fn pod_spec(resource: &Resource) -> Option<&Value> {
+    pod_spec_in(resource, &resource.desired)
+}
+
+fn pod_spec_in<'a>(resource: &Resource, object: &'a Value) -> Option<&'a Value> {
     let path = match (resource.api_version.as_str(), resource.kind.as_str()) {
         ("v1", "Pod") => "/spec",
         ("v1", "PodTemplate") => "/template/spec",
@@ -17,15 +21,51 @@ pub(crate) fn pod_spec(resource: &Resource) -> Option<&Value> {
         ("batch/v1", "CronJob") => "/spec/jobTemplate/spec/template/spec",
         _ => return None,
     };
-    resource.desired.pointer(path)
+    object.pointer(path)
 }
 
 /// Every container of a Pod, those that run to completion first included.
 pub(crate) fn pod_containers(pod: &Value) -> impl Iterator<Item = &Value> {
-    ["initContainers", "containers"]
+    ["initContainers", "containers", "ephemeralContainers"]
         .into_iter()
         .filter_map(|field| pod[field].as_array())
         .flatten()
+}
+
+pub(crate) fn volume_images(pod: &Value) -> impl Iterator<Item = (&str, &str)> {
+    pod["volumes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|volume| !volume["image"].is_null())
+        .map(|volume| {
+            (
+                volume["name"].as_str().unwrap_or_default(),
+                volume["image"]["reference"].as_str().unwrap_or_default(),
+            )
+        })
+}
+
+impl Resource {
+    /// Kubernetes can silently drop image volumes when `ImageVolume` is off,
+    /// even with strict field validation. Admission may reorder the volumes.
+    #[must_use]
+    pub fn preserves_image_volumes(&self, observed: &Value) -> bool {
+        let Some(pod) = pod_spec(self) else {
+            return true;
+        };
+        let mut expected = volume_images(pod).peekable();
+        if expected.peek().is_none() {
+            return true;
+        }
+        let Some(actual) = pod_spec_in(self, observed) else {
+            return false;
+        };
+        let by_name: BTreeMap<_, _> = volume_images(actual).collect();
+        expected.all(|(name, image)| {
+            !name.is_empty() && !image.is_empty() && by_name.get(name) == Some(&image)
+        })
+    }
 }
 
 /// `Kind/namespace/name`, or `Kind/name` for a cluster-scoped object.
@@ -70,7 +110,9 @@ pub(crate) fn risks(resource: &Resource, risks: &mut BTreeSet<String>) {
             if spec
                 .get("type")
                 .is_some_and(|service| service != "ClusterIP")
-                || spec.get("externalIPs").is_some()
+                || spec["externalIPs"]
+                    .as_array()
+                    .is_some_and(|addresses| !addresses.is_empty())
             {
                 risks.insert(format!("network-exposure:{object}"));
             }
@@ -116,6 +158,9 @@ fn pod_risks(pod: &Value, object: &str, risks: &mut BTreeSet<String>) {
     }
     if volumes().any(uses_secret_volume) {
         risks.insert("workload-secret-reference".into());
+    }
+    if volume_images(pod).any(|(_, image)| !immutable_image(image)) {
+        risks.insert("mutable-workload-image".into());
     }
     for container in pod_containers(pod) {
         if container["image"]
@@ -169,12 +214,20 @@ fn container_uses_secret(container: &Value) -> bool {
         || entries("env").any(|value| value.pointer("/valueFrom/secretKeyRef").is_some())
 }
 
+/// Match `isPinnedImage` in the TypeScript SDK. This checks the digest
+/// format, not the existence or provenance of the referenced content.
 pub(crate) fn immutable_image(image: &str) -> bool {
     image
-        .rsplit_once("@sha256:")
+        .split_once("@sha256:")
         .is_some_and(|(prefix, digest)| {
             !prefix.is_empty()
+                && !prefix.contains(['@', '\u{feff}'])
+                && !prefix.contains(char::is_whitespace)
+                && !prefix.starts_with('/')
+                && !prefix.ends_with('/')
+                && !prefix.contains("//")
                 && digest.len() == 64
+                && digest.bytes().any(|c| c != b'0')
                 && digest
                     .bytes()
                     .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))

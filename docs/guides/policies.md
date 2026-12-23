@@ -80,7 +80,7 @@ Diagnostics can include private source text.
 | --- | --- |
 | `security` | Pod hardening across workloads, init and ephemeral containers, broad RBAC rules and bindings, ClusterRole rules granting unrestricted ConfigMap writes or Secret access |
 | `reliability` | CPU and memory requests, memory limits, request and limit comparisons, readiness probes for serving containers |
-| `gitops` | Image digests and immutable references for supported Flux and Argo CD sources |
+| `gitops` | Digests for container images and OCI image volumes, plus immutable references for supported Flux and Argo CD sources |
 | `production` | All three groups, also the default for `aps lint` |
 | `application` | Production checks plus backend selectors and ports, replica ownership and disruption budgets in a complete application |
 
@@ -333,9 +333,10 @@ and host overrides on probes and hooks. Linux-only controls account for
 `spec.os.name`. Use Pod Security Admission on the target and dry-run against
 the exact API server, CRDs and admission configuration you deploy to.
 
-The GitOps rules check digest pins on container images and Flux OCI sources,
-full Git revisions, explicit Helm chart versions and Argo CD single or multiple
-application sources. Verify signatures and review source ownership separately.
+The GitOps rules check digest pins on container images, image volumes and
+Flux OCI sources. They also check full Git revisions, explicit Helm chart
+versions and single or multiple Argo CD application sources. Verify
+signatures and review source ownership separately.
 A digest identifies bytes. It gives no guarantee about who built them.
 
 Author-selected rules travel with the source and can be removed in a source
