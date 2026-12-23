@@ -191,6 +191,7 @@ class PackageCliTests(unittest.TestCase):
                 selected = package_cli._build_cli(root, root / "target", "dev", "a" * 64)
             self.assertEqual(selected, executable)
             self.assertIn("dev", run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs["timeout"], 2 * 60 * 60)
             env = run.call_args.kwargs["env"]
             self.assertEqual(env["RUSTC_WORKSPACE_WRAPPER"], "")
             self.assertEqual(env["APS_REMAP_ROOT"], str(root.resolve()))
