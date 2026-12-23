@@ -137,10 +137,13 @@ provenance and the rollout gate with the release job.
 
 ## Let CI change release values
 
-Tartan runs the same release in its OAuth key preparation and web containers.
-A job should update both together. Use
+Tartan uses one image for two init containers and the application. The
+collector and stateful engine ship independently. During initial review,
+combine the
 [`academy.parameters.json`](../../compatibility/gitops/academy.parameters.json)
-to bind both exact image fields to one value. Install the
+app selectors with the [companion selectors](../../compatibility/gitops/companions.parameters.json).
+That gives the project four typed release values. Keep the narrower app map
+for routine CI jobs. Install the
 [rehearsal tools](#academy-and-waddle-rehearsal) and run these commands from
 the Apsides checkout. Use a fresh directory for each rehearsal.
 
@@ -148,8 +151,9 @@ the Apsides checkout. Use a fresh directory for each rehearsal.
 cuenv task gitopsFixtures
 python3 -B compatibility/gitops_check.py --output work/rehearsal
 kubectl kustomize work/rehearsal/academy/projects/tartan/gitops > work/tartan.yaml
-target/debug/aps import --file work/tartan.yaml --id tartan --namespace tartan \
-  --parameters compatibility/gitops/academy.parameters.json \
+jq -s 'add' compatibility/gitops/{academy,companions}.parameters.json > work/baseline.json
+target/debug/aps import --file work/tartan.yaml --id tartan --namespace tartan-rehearsal \
+  --parameters work/baseline.json \
   --api-resources work/rehearsal/schemas.json --directory work/tartan
 ```
 
@@ -167,17 +171,37 @@ It preserves unselected fields even when their contents match.
 
 The project now includes `release.values.json`, an ordinary source input
 with a digest in the lock. Commit that file with the TSX and lock. It holds
-public configuration only. A promotion job can edit it with a JSON tool
-using an image reference supplied by the release build.
+public configuration only. For the initial baseline, obtain full image
+references with reviewed SHA-256 digests from the release jobs. Keep the
+engine on its own release. Supply the full app commit as the telemetry
+revision. These Bash commands use jq and publish only to new local directories.
 
 ```sh
 set -eu
-: "${TARTAN_IMAGE:?set a reviewed image reference including its digest}"
+: "${TARTAN_IMAGE:?}" "${TARTAN_REVISION:?}" "${TARTAN_ENGINE_IMAGE:?}" "${OTEL_COLLECTOR_IMAGE:?}"
 aps=target/debug/aps
 entry=work/tartan/program.tsx
 values=work/tartan/release.values.json
+"$aps" compile --source "$entry" --output work/imported
+jq --arg app "$TARTAN_IMAGE" --arg rev "$TARTAN_REVISION" \
+  --arg engine "$TARTAN_ENGINE_IMAGE" --arg collector "$OTEL_COLLECTOR_IMAGE" \
+  '.TARTAN_IMAGE = $app | .TARTAN_REVISION = $rev |
+   .TARTAN_ENGINE_IMAGE = $engine | .OTEL_COLLECTOR_IMAGE = $collector' "$values" > "$values.next"
+mv "$values.next" "$values"
+"$aps" lock --source "$entry" --refresh --values-only
 "$aps" compile --source "$entry" --output work/before
-jq --arg image "$TARTAN_IMAGE" '.TARTAN_IMAGE = $image' "$values" > "$values.next"
+"$aps" diff --base work/imported --head work/before --desired
+"$aps" render --artifact work/before --profile gitops --base work/imported \
+  --parameters work/baseline.json --directory work/reviewed-baseline
+```
+
+For the next app release, use the reviewed checkout and the approved
+`work/before` artifact. Set `NEXT_IMAGE` and `NEXT_REVISION` from the new build.
+Only the application image and its telemetry revision may change.
+
+```sh
+jq --arg image "${NEXT_IMAGE:?}" --arg rev "${NEXT_REVISION:?}" \
+  '.TARTAN_IMAGE = $image | .TARTAN_REVISION = $rev' "$values" > "$values.next"
 mv "$values.next" "$values"
 "$aps" lock --source "$entry" --refresh --values-only
 "$aps" compile --source "$entry" --output work/after
@@ -189,7 +213,7 @@ mv "$values.next" "$values"
 
 Keep the base artifact and parameter map in the protected part of the
 pipeline. `render --base ... --parameters ...` checks both verified plans
-before emitting any objects. Tartan's init container and application must
+before emitting any objects. Tartan's two init containers and application must
 use the same reference on each side. A replica edit, a partial image
 change or an additional ConfigMap key fails the check. An unchanged
 release can be replayed. The directory receipt records the base IR
@@ -201,10 +225,10 @@ types and agree with other fields bound to the same parameter. Source paths
 and non-values digests, API mappings, lifecycle, effects and access must
 stay the same. A release may remove an indirect risk category, such as
 mutable workload images. Introducing a new category requires separate
-review. The same check applies in reverse. After Tartan moves from tags
-to digests, a rollback to its previous tag fails. Use a reviewed digest
-for the old image. Run the policy profile too, since an existing category
-can cover more than one resource. For a source upgrade or an intentional
+review. The check also protects each selected container image against
+losing its digest, including when another workload already uses tags.
+A rollback to a previous tag fails. Use a reviewed digest for the old
+image. Keep the policy profile enabled to catch pre-existing risks. For a source upgrade or an intentional
 inventory change, review a new baseline.
 
 Start from a reviewed commit and protect the source lock. `--values-only`
@@ -296,14 +320,14 @@ export PATH="$PWD/work/api-bin:$PATH"
 cuenv task gitopsTest
 ```
 
-The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/32890d005a20983db02192934b3cb52c63ebbc86/projects)
+The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/05c31c44aaa25f3aa0496b42bbe2f1fd4ed5fe3a/projects)
 and [Waddle source](https://github.com/waddle-social/waddle/tree/09208bb21aaba76767b4c5cb7b3f27a190c4060e/infrastructure/waddle.cloud/gitops)
 at fixed commits. These are the four inventories under test.
 
 | Inventory | Objects | What the rehearsal checks |
 | --- | ---: | --- |
 | Academy Cilium and Flux bootstrap | 47 | Eight optional nulls omitted and one CPU quantity converted to a string. Host access is flagged for review. |
-| Academy cloud and Tartan | 12 | Both Kustomize roots, cluster administrator access flagged, both Tartan images updated together. |
+| Academy platform, configuration and Tartan | 51 | Three Kustomize roots, cluster administrator access flagged, three Tartan images and the revision updated together. |
 | Waddle | 94 | Sixteen Kustomize roots, operator RBAC, image and source policy findings, server and extension digests matched to their release ConfigMap. |
 | Guardrails example | 5 | Restricted Pod accepted and a privileged variant denied by admission. |
 
@@ -336,6 +360,17 @@ Kubernetes to track. The native apply request adds `apsides.dev/managed`
 to those objects so the next pass can prove ownership. The static GitOps
 render preserves the original fields.
 
+The platform includes a ServiceAccount token Secret with no token value
+and a second Secret whose only value is the public path
+`/var/run/secrets/infisical/token`. The unfiltered input must fail import.
+The [Academy adapter](../../compatibility/gitops/academy.py) checks the
+complete path Secret, retains its metadata and rejects other payloads.
+In the native lab a separate principal can patch only that name and
+cannot use GET to read the Secret. A second reconciliation must preserve
+the path. The OCI publication adds the exact path in an outer Kustomize
+patch and compares both roots with their upstream builds. Neither the
+Apsides plan nor its release values contain the Secret payload.
+
 The lab uses 18 pinned upstream operator CRDs and Waddle's two CRDs. To prepare
 the cache, the lab runs the [OpenEBS 4.4.0](https://github.com/openebs/openebs/blob/v4.4.0/charts/Chart.yaml)
 DiskPool operator's schema export in a networkless container. The operator
@@ -351,18 +386,21 @@ It preserves the publication boundaries of the three workflows.
 
 | Workflow | Flux CLI | What the rehearsal publishes |
 | --- | --- | --- |
-| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/32890d005a20983db02192934b3cb52c63ebbc86/.github/workflows/rawkode-cloud.yml) | 2.10.2 | Five objects in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
-| [Tartan](https://github.com/rawkode-academy/rawkode-academy/blob/32890d005a20983db02192934b3cb52c63ebbc86/.github/workflows/tartan-container.yml) | 2.10.2 | Two seven-object releases in `rawkode-academy/tartan/gitops`, tagged with the respective source commits and aliased to `latest`. |
+| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/05c31c44aaa25f3aa0496b42bbe2f1fd4ed5fe3a/.github/workflows/rawkode-cloud.yml) | 2.10.2 | 23 objects at `./` and seven at `./config` in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
+| [Tartan](https://github.com/rawkode-academy/rawkode-academy/blob/05c31c44aaa25f3aa0496b42bbe2f1fd4ed5fe3a/.github/workflows/tartan-container.yml) | 2.10.2 | Two 21-object releases in `rawkode-academy/tartan/gitops`, tagged with the respective source commits and aliased to `latest`. |
 | Waddle Next | 2.8.5 | Two successive releases of a single ConfigMap at `waddle-social/waddle/gitops-waddle-next-server-image:latest`. |
 
-Tartan's two image references use the same Git commit tag. The result must
+Tartan's three app image references use the same Git commit tag. The
+workflow sets `TARTAN_REVISION` to the same commit. The result must
 match a separate build of the existing Kustomize source after the workflow's
-image substitution, including the ConfigMap generated from `forge.cue`.
-Both commit tags still fail the image digest rule. The digest-based
-promotion above demonstrates how to pass that rule.
+substitutions, including the ConfigMap generated from `rehearsal.cue`
+under the key `forge.cue`. Both releases still fail the image digest rule.
+A separate synthetic baseline pins all seven images, tests that an app
+job cannot introduce companion changes, then promotes only the app.
+The pinned variants stay local and use test digests.
 
 The test checks every manifest's source and revision, retrieves each release
-by digest after tagging, compares both files byte for byte and rebuilds the
+by digest after tagging, compares every file byte for byte and rebuilds the
 Kubernetes objects. No artifact is pushed outside the lab.
 
 On a third private Kubernetes API, a publisher can apply only the recovered
@@ -401,24 +439,27 @@ by one while preserving all 21 UIDs. The controller has named write access
 and cannot list Secrets in the workload namespace.
 
 A separate private API exercises a Tartan configuration change. Between the
-[base revision](https://github.com/rawkode-academy/rawkode-academy/tree/797c477bd57e44d2d2658780a4f7c4ee99dc748d/projects/tartan/gitops)
-and the pinned Academy revision, `forge.cue` added `app.infisical.com:443` to
-the destinations CI jobs can reach. The lab checks the configuration without
-contacting Infisical. Kustomize hashes its contents into the ConfigMap name
+[base revision](https://github.com/rawkode-academy/rawkode-academy/tree/06c2c8f7b0e04ec6c9d3f4b4b2af882122814f42/projects/tartan/gitops)
+and the pinned Academy revision, the rehearsal configuration enabled
+GitHub usernames. Kustomize hashes its contents into the ConfigMap name
 and changes the Deployment's volume reference. `aps diff --desired` must
-show exactly the two image changes,
+show exactly the three app image changes, the telemetry revision,
 the volume reference and the old and new ConfigMap. The native controller's
 named permissions for `create`, `list` and `patch` must move to the new name.
 Review this permission change before approving the release.
 
-The lab supplies a Flux owner for the complete Tartan root.
+The lab supplies a Flux owner for the complete Tartan root. Its Role
+allows named patch and create because Kubernetes checks both permissions
+on a first apply. A collection POST, an unrelated patch, a Secret read
+and deletion of the engine must all return HTTP 403.
 The controller may prune only the two reviewed ConfigMaps. Each revision
-must preserve the six stable UIDs and leave exactly seven inventory entries.
+must preserve 20 stable UIDs and leave exactly 21 inventory entries.
+The engine StatefulSet and collector Deployment must stay on generation one.
 On promotion and rollback, Flux must remove the retired ConfigMap, create
 the required one and advance the Deployment generation exactly once.
 
 The Tartan lab sets `wait: false` to check API convergence on a node-free
-server. It verifies every declared field, including both container images,
+server. It verifies every declared field, including every container image,
 the configuration data and its volume reference. It cannot verify persistent
 volume binding, secret materialization or application readiness. Keep workload
 health checks in the deployment environment.

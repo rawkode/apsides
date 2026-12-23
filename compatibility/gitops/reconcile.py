@@ -10,7 +10,7 @@ from flux_local.controllers import KINDS, READ, SOURCE, controllers, rule
 from pins import LIVE
 
 from . import api, native, oci, sources
-from .consumer import CONFIG, GROUP, NAMESPACE, RELEASE, grant
+from .consumer import CONFIG, GROUP, NAMESPACE, RELEASE
 
 NAMES = ("source-controller", "kustomize-controller")
 OWNER = "infra-" + RELEASE
@@ -43,7 +43,7 @@ def prepare(server, cache, release, owner, *, config_write=False, extra_sources=
         if group == GROUP and config_write:
             rules.append({**rule("", ["configmaps"], ["create", "patch", "update", "delete"]),
                           "resourceNames": [release]})
-        grant(server, user, rules)
+        api.grant(server, user, rules, namespace=NAMESPACE)
         server.request("/api/v1/secrets", user=user, expect=(403,))
         other = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "other", "namespace": NAMESPACE}}
         api.apply(server, CONFIG.replace(RELEASE, "other"), other, user, denied=True)

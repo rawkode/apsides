@@ -15,23 +15,6 @@ GROUP = "kustomize.toolkit.fluxcd.io"
 CONFIG = f"/api/v1/namespaces/{NAMESPACE}/configmaps/{RELEASE}"
 
 
-def grant(server, name, rules, *, namespace=NAMESPACE):
-    group = "rbac.authorization.k8s.io"
-    prefix = f"/apis/{group}/v1/"
-    role = "Role" if namespace else "ClusterRole"
-    base = {"apiVersion": f"{group}/v1", "metadata": {"name": name}}
-    if namespace:
-        prefix += f"namespaces/{namespace}/"
-        base["metadata"]["namespace"] = namespace
-    api.apply(server, prefix + role.lower() + "s/" + name, {**base, "kind": role, "rules": rules})
-    api.apply(server, prefix + role.lower() + "bindings/" + name, {
-        **base, "kind": role + "Binding",
-        "roleRef": {"apiGroup": group, "kind": role, "name": name},
-        "subjects": [{"apiGroup": group, "kind": "User", "name": name}],
-    })
-    api.wait_access(server, name, namespace, rules[0])
-
-
 def verify(server, cache, root, definitions, project, bundle, releases):
     """Keep the publisher and consumer separate from the native controller lab."""
     [crd] = [d for d in definitions if d["metadata"]["name"] == "kustomizations." + GROUP]
@@ -56,9 +39,9 @@ def verify(server, cache, root, definitions, project, bundle, releases):
         [role] = [item for item in roles if item["metadata"]["namespace"] == NAMESPACE]
         if role["rules"] != [{**config, "verbs": ["create", "list", "patch"]}]:
             raise ValueError("unexpected release publisher permissions")
-    grant(server, "publisher", role["rules"])
-    grant(server, "consumer", [{**config, "verbs": ["get"]}, {
-        "apiGroups": [GROUP], "resources": ["kustomizations"], "resourceNames": [OWNER], "verbs": ["get"]}])
+    api.grant(server, "publisher", role["rules"], namespace=NAMESPACE)
+    api.grant(server, "consumer", [{**config, "verbs": ["get"]}, {
+        "apiGroups": [GROUP], "resources": ["kustomizations"], "resourceNames": [OWNER], "verbs": ["get"]}], namespace=NAMESPACE)
     kubeconfig = server.kubeconfig("consumer")
     directory = root / "waddle/infrastructure/waddle.cloud/gitops/waddle-next"
     expected_ids = [native.identity(o) for o in sources.documents(bundle["waddle-next"])]

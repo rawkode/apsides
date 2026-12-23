@@ -6,7 +6,7 @@ from control_plane import control_plane
 from flux_local.controllers import rule
 
 from . import api, native, reconcile
-from .consumer import GROUP, NAMESPACE, OWNER, RELEASE, grant
+from .consumer import GROUP, NAMESPACE, OWNER, RELEASE
 
 APP = "waddle-next"
 REPO = "apsides-lab/waddle-bootstrap"
@@ -36,7 +36,7 @@ def access(server, definitions, objects):
     # Pre-create the one namespace so Flux can use a namespaced Role.
     api.apply(server, "/api/v1/namespaces/" + APP, {
         "apiVersion": "v1", "kind": "Namespace", "metadata": {"name": APP}})
-    grant(server, USER, [{**rule("", ["namespaces"], ["get", "patch"]), "resourceNames": [APP]}],
+    api.grant(server, USER, [{**rule("", ["namespaces"], ["get", "patch"]), "resourceNames": [APP]}],
           namespace=None)
     rules = []
     for version, kind, namespace, name in map(native.identity, objects):
@@ -47,7 +47,7 @@ def access(server, definitions, objects):
             raise ValueError("unexpected Waddle Next authority")
         group = version.rpartition("/")[0]
         rules.append({**rule(group, [resource["name"]], ["get", "create", "patch"]), "resourceNames": [name]})
-    grant(server, USER, rules, namespace=APP)
+    api.grant(server, USER, rules, namespace=APP)
     server.request(f"/api/v1/namespaces/{APP}/secrets", user=USER, expect=(403,))
     server.request(f"/api/v1/namespaces/{APP}/configmaps/other?dryRun=All", "DELETE", user=USER, expect=(403,))
     return resources

@@ -1,11 +1,12 @@
 """Exercise the exact rendered objects against an isolated Kubernetes API."""
 
+import base64
 import copy
 import time
 from typing import NamedTuple
 from urllib.parse import quote
 
-from . import native
+from . import academy, native
 
 
 class Release(NamedTuple):
@@ -86,6 +87,23 @@ def wait_access(api, user, namespace, rule):
         if time.monotonic() >= deadline:
             raise RuntimeError(f"{user} RBAC did not become ready for {attrs}")
         time.sleep(.1)
+
+
+def grant(server, name, rules, *, namespace):
+    group = "rbac.authorization.k8s.io"
+    prefix = f"/apis/{group}/v1/"
+    role = "Role" if namespace else "ClusterRole"
+    base = {"apiVersion": f"{group}/v1", "metadata": {"name": name}}
+    if namespace:
+        prefix += f"namespaces/{namespace}/"
+        base["metadata"]["namespace"] = namespace
+    apply(server, prefix + role.lower() + "s/" + name, {**base, "kind": role, "rules": rules})
+    apply(server, prefix + role.lower() + "bindings/" + name, {
+        **base, "kind": role + "Binding",
+        "roleRef": {"apiGroup": group, "kind": role, "name": name},
+        "subjects": [{"apiGroup": group, "kind": "User", "name": name}],
+    })
+    wait_access(server, name, namespace, rules[0])
 
 
 def bind_controller(api, project, *, bootstrap):
@@ -205,6 +223,28 @@ def verify_waddle(api, objects, resources):
         raise ValueError("expected rejection of Waddle's placeholder digest")
 
 
+def supply_path(api):
+    """Exercise the sole field kept outside the Academy plan under separate RBAC."""
+    secret = academy.PATH_SECRET
+    name = secret["metadata"]["name"]
+    namespace = secret["metadata"]["namespace"]
+    user = "path-provider"
+    grant(api, user, [{"apiGroups": [""], "resources": ["secrets"], "verbs": ["patch"],
+                       "resourceNames": [name]}], namespace=namespace)
+    base = f"/api/v1/namespaces/{namespace}/secrets/"
+    other = {**secret, "metadata": {"namespace": namespace, "name": "infisical-token"}}
+    apply(api, base + "infisical-token", other, user, denied=True)
+    api.request(base + name, user=user, expect=(403,))
+    before = api.request(base + name)
+    if before.get("data"):
+        raise ValueError("unexpected Secret data before path injection")
+    apply(api, base + name, secret, user)
+    current = api.request(base + name)
+    expected = base64.b64encode(secret["stringData"]["path"].encode()).decode()
+    if current["metadata"]["uid"] != before["metadata"]["uid"] or current["data"] != {"path": expected}:
+        raise ValueError("external path injection failed")
+
+
 def verify(api, projects, crds, binary):
     """Caller must supply the private lab server, never an ambient kubeconfig."""
     if api.request("/api/v1/nodes")["items"]:
@@ -255,6 +295,9 @@ def verify(api, projects, crds, binary):
         targets.update(paths)
         native.apply(binary, api, project.name, project.plan,
                      [o for o in ordered if o["kind"] not in foundations])
+        if project.name == "academy":
+            supply_path(api)
+            evidence.update(pathProvider="named-patch-only")
         first = {target: api.request(target) for target in paths}
         native.apply(binary, api, project.name, project.plan, ordered)
         for target, prior in first.items():
