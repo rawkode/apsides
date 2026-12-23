@@ -14,16 +14,21 @@ import yaml
 
 # Only these directories are ever materialised for review. No chart,
 # component, build script, workflow or controller from a checkout is executed.
-# Both releases use the same namespace and storage. The earlier Fly.io
-# rehearsal has a different inventory and is not a rollback target.
-TARTAN_BASE = "43c962a101fdb3cb07b051d37004312465d73e5b"
 TARTAN_ROOT = "projects/tartan/gitops"
 PROJECTS = {
-    "academy": ("rawkode-academy/rawkode-academy", "ada75f2594217b60b01e3bcd53d4215c1d9cec55",
+    "academy": ("rawkode-academy/rawkode-academy", "caea1c4dee7262c97cfab31d3121e34ef07fe78c",
                 ("projects/rawkode.cloud/gitops", TARTAN_ROOT, "projects/rawkode.cloud/manifests")),
     "waddle": ("waddle-social/waddle", "5c58b27c65dec022f21570bc214633f773ac2659",
                ("infrastructure/waddle.cloud/gitops",)),
 }
+
+# All three releases use the same namespace and storage on rawkode.cloud.
+# The second changes only the app. The third also rotates forge.cue.
+TARTAN_RELEASES = (
+    ("tartan-base", "43c962a101fdb3cb07b051d37004312465d73e5b"),
+    ("tartan-app", "ada75f2594217b60b01e3bcd53d4215c1d9cec55"),
+    ("tartan", PROJECTS["academy"][1]),
+)
 
 SCHEMAS = {
     "cert-manager.yaml": (
@@ -160,7 +165,7 @@ def fetch_projects(cache):
         # cache. Offline reads always use the pinned tree, never the checkout.
         revisions = [(commit, paths)]
         if name == "academy":
-            revisions.append((TARTAN_BASE, (TARTAN_ROOT,)))
+            revisions.extend((sha, (TARTAN_ROOT,)) for _, sha in TARTAN_RELEASES[:-1])
         for revision, directories in revisions:
             try:
                 git(path, "cat-file", "-e", revision, offline=True)
@@ -246,7 +251,8 @@ def projects(cache, kubectl, directory):
             raise ValueError(f"expected {count} Kustomize roots in {project}")
         yield project, (dict(substitute(bundles)) if project == "waddle" else bundles)
         if project == "academy":
-            roots(cache / project, directory / "academy-base", TARTAN_BASE, [TARTAN_ROOT])
+            for name, sha in TARTAN_RELEASES[:-1]:
+                roots(cache / project, directory / name, sha, [TARTAN_ROOT])
             # Keep the rendered network stack and the OCI bootstrap separate
             # from the three GitOps roots. cilium-values.yaml is Helm input.
             base = directory / project / "projects/rawkode.cloud/manifests"

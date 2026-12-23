@@ -296,9 +296,10 @@ operator. It can create other ConfigMaps. The separate image release
 publisher is restricted to one named ConfigMap.
 
 The Flux tests use disposable APIs and a loopback registry. They check
-Waddle image promotion and rollback, downstream substitutions, two Tartan
-releases and a separate synthetic configuration rotation. They do not run
-workloads or contact the live clusters.
+Waddle image promotion and rollback, downstream substitutions and three
+Tartan releases. The Tartan check isolates the configuration change in
+a local review plan before promoting the new app. The tests do not run
+upstream workloads or contact the live clusters.
 
 The [operator lab](../../compatibility/operators/README.md) runs cert-manager,
 External Secrets, Prometheus and Grafana on disposable kind clusters with

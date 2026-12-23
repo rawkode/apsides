@@ -1,4 +1,4 @@
-"""Rehearse two actual Tartan GitOps builds and the generated config rotation."""
+"""Rehearse three upstream Tartan releases, including a generated ConfigMap rotation."""
 
 import json
 
@@ -84,11 +84,10 @@ def exercise(cache, directory, address, repo, definitions, published):
     base, head, rotation = published
     initial, current, rotated = (config_name(release.objects) for release in published)
     if initial != current or current == rotated:
-        raise ValueError("only the configuration fixture may rotate the ConfigMap")
+        raise ValueError("only the third Tartan release may rotate the ConfigMap")
     configs = {current, rotated}
     stable = set()
-    commit = sources.PROJECTS["academy"][1]
-    for release, sha in ((base, sources.TARTAN_BASE), (head, commit), (rotation, commit)):
+    for release, (_, sha) in zip(published, sources.TARTAN_RELEASES, strict=True):
         [app] = [o for o in release.objects if native.identity(o) == ("apps/v1", "Deployment", TARGET, APP)]
         academy.check_release(app, academy.IMAGE + ":" + sha, sha)
         stable.update(o["metadata"]["name"] for o in release.objects if o["kind"] == "ConfigMap")
