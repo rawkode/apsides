@@ -106,6 +106,34 @@ try {
   assert.equal(person.apiResource.plural, "people");
   assert.equal(person.apiResource.scope, "Cluster");
 
+  // The UTF-8 size exceeds one module even though the two string lengths
+  // add up to fewer than 500,000 code units. Both use the same release input.
+  const large = join(root, "large");
+  await mkdir(large);
+  const parts = ["ü".repeat(280_000), "☁".repeat(187_000)].map((text, i) => ({
+    apiVersion: "v1", kind: "ConfigMap", metadata: {name: `part-${i}`, namespace: "blog"},
+    data: {message: "hello", text},
+  }));
+  const message = parts.map(({apiVersion, kind, metadata}) => ({apiVersion, kind, ...metadata, path: "/data/message"}));
+  const items = [...parts, custom];
+  await importProject(large, {
+    domain, discovery: JSON.stringify(api), parameters: {MESSAGE: message},
+    manifests: JSON.stringify({apiVersion: "v1", kind: "List", items}),
+  });
+  const largeLock = JSON.parse(await readFile(join(large, "apsides.lock.json"), "utf8"));
+  assert.deepEqual(largeLock.inputs.map((input: {path: string}) => input.path),
+    ["program.tsx", "release.values.json", "resources-1.tsx", "resources-2.tsx", "resources.ts"]);
+  for (const {path} of largeLock.inputs) assert((await readFile(join(large, path))).length <= 1_048_576);
+  await compileApsides(join(large, "program.tsx"), join(large, "compiled"));
+  const plan = JSON.parse(await readFile(join(large, "compiled/ir.json"), "utf8"));
+  assert.equal(plan.resources.length, items.length);
+  for (const item of items) {
+    const row = plan.resources.find((r: {name: string}) => r.name === item.metadata.name);
+    assert.deepEqual(row.desired, item);
+    assert.match(row.source.file, /^resources-[12]\.tsx$/);
+  }
+  await reject([{...config, data: {text: "x".repeat(1_048_576)}}], /object 1 exceeds the 1 MiB/);
+
   // Different groups may expose the same kind and object name. Even
   // within one group, namespace/name boundaries can yield the same ID.
   const records = [

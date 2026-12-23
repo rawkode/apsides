@@ -64,8 +64,16 @@ adopting the project. An explicit null in an apply patch can request
 deletion. Keep such patches outside this conversion. The option leaves
 custom resources, CRD definitions and null entries in maps untouched.
 
-Use at most 256 resources in one controller. Each locked module has a 1 MiB
-budget. Split a larger release along ownership and readiness boundaries.
+When the TSX would exceed 1 MiB, the importer splits it between objects
+in input order. `program.tsx` still declares one controller. The
+`resources-1.tsx`, `resources-2.tsx` and subsequent components import
+their bindings and any shared release values from `resources.ts`.
+Compiler findings point to the component that declares the object.
+An individual object must still fit in one 1 MiB source module. The
+limits are 256 resources, 128 locked files and 8 MiB each for the
+input stream and the bundled program. For larger releases, split
+along ownership and readiness boundaries.
+
 A static render can carry an object describing a Flux Kustomization or a
 HelmRelease. It cannot execute a Helm hook, watch a ConfigMap, run a handler,
 force ownership or implement controller deletion. Use the appropriate owner
@@ -233,8 +241,10 @@ before applying dependent objects.
 
 ## Reproduce the authoring project
 
-Commit the reviewed TSX, source lock, TypeScript configuration and ignore
-rules. Keep the SDK and generated CRD modules under `.aps/` out of Git.
+Keep all reviewed `.ts`, `.tsx` and `.values.json` files listed in
+`apsides.lock.json` outside `.aps/` together with the lock, TypeScript
+configuration and ignore rules. Keep the SDK and generated CRD modules
+under `.aps/` out of Git.
 Store the original CRD definitions with the project's pinned inputs. Include
 any CRDs declared inline in the release. Preserve their property order.
 Run the following inside a fresh checkout with `aps` on your path.
