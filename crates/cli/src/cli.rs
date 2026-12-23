@@ -106,7 +106,7 @@ pub enum Command {
     Prepare(Prepare),
     /// Turn rendered YAML or JSON into a locked TypeScript project.
     Import(Import),
-    /// Emit validated static manifests for a GitOps owner or kubectl.
+    /// Emit validated static manifests for a `GitOps` owner or `kubectl`.
     Render(Render),
     /// Refresh the source lock for an authoring program.
     Lock(Lock),
@@ -164,7 +164,7 @@ pub struct Import {
     /// Destination for the new project. Existing project files are never overwritten.
     #[arg(long)]
     pub directory: PathBuf,
-    /// Local YAML or JSON containing CRDs or Kubernetes APIResourceList documents.
+    /// Local YAML or JSON containing CRDs or Kubernetes `APIResourceList` documents.
     #[arg(long)]
     pub api_resources: Option<PathBuf>,
     /// Report and omit optional null fields and quote numeric quantities on built-in objects.

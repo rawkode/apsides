@@ -28,7 +28,7 @@ pub fn lint(arguments: &cli::Lint) -> Result<()> {
             arguments
                 .source
                 .as_deref()
-                .unwrap_or(Path::new("program.tsx")),
+                .unwrap_or_else(|| Path::new("program.tsx")),
             arguments.diagnostics,
         )?,
     };

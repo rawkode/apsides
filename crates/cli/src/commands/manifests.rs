@@ -1,4 +1,4 @@
-//! Static GitOps interchange. Keep the controller's validation and never discard
+//! Static `GitOps` interchange. Keep the controller's validation and never discard
 //! behavior that would require the runtime to stay active.
 
 use super::{compile, init};
@@ -169,7 +169,7 @@ pub fn render(arguments: &cli::Render) -> Result<()> {
             arguments
                 .source
                 .as_deref()
-                .unwrap_or(Path::new("program.tsx")),
+                .unwrap_or_else(|| Path::new("program.tsx")),
             false,
         )?,
     };
