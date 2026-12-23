@@ -153,31 +153,43 @@ impl CleanupPair {
                 }),
             "cleanup pair is not the bounded CNPG last-type removal",
         )?;
-        let runtime = ceiling(&predecessor.plan);
-        let mut cleanup = runtime.clone();
-        let mut capabilities = cleanup.capabilities.into_iter().collect::<BTreeSet<_>>();
-        for verb in ["get", "delete"] {
-            capabilities.insert(Capability {
-                namespace: WORKLOAD_NAMESPACE.into(),
-                api_group: CLEANUP_GROUP.into(),
-                resource: CLEANUP_RESOURCE.into(),
-                subresource: None,
-                verb: verb.into(),
-                names: vec![CLEANUP_NAME.into()],
-            });
-        }
-        cleanup.capabilities = capabilities.into_iter().collect();
+        let policy = removal_policy(&predecessor.plan, &removed)?;
         Ok(Self {
             predecessor,
             successor,
-            policy: PolicyState {
-                image_pull_secrets: Vec::new(),
-                schema_version: platform::SCHEMA_VERSION.into(),
-                runtime_ceiling: runtime,
-                cleanup_ceiling: cleanup,
-            },
+            policy,
         })
     }
+}
+
+/// The policy both generations of a removal deploy under: `plan`'s runtime
+/// ceiling, and a cleanup ceiling that also allows reading and deleting exactly
+/// `removed`.
+///
+/// # Errors
+/// Fails when a resource has no API identity.
+pub fn removal_policy(plan: &CompiledPlan, removed: &[&Resource]) -> Result<PolicyState> {
+    let mut policy = policy(plan);
+    let mut capabilities = policy
+        .cleanup_ceiling
+        .capabilities
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    for resource in removed {
+        let identity = deploy::resource_identity(resource)?;
+        for verb in ["get", "delete"] {
+            capabilities.insert(Capability {
+                namespace: identity.namespace.clone(),
+                api_group: identity.api_group.clone(),
+                resource: identity.resource.clone(),
+                subresource: None,
+                verb: verb.into(),
+                names: vec![identity.name.clone()],
+            });
+        }
+    }
+    policy.cleanup_ceiling.capabilities = capabilities.into_iter().collect();
+    Ok(policy)
 }
 
 /// A runtime ceiling allowing exactly `plan`'s capabilities, gaps and risks.

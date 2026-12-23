@@ -1,7 +1,6 @@
 //! Building and signing what the scenarios deploy.
 //!
-//! `acceptance-prepare` builds releases of `examples/cnpg/initial`,
-//! `examples/cnpg`, `examples/cnpg/cleanup` and the `cnpg-owner` program with
+//! `acceptance-prepare` builds a release of every program in `RELEASES` with
 //! `aps build` and `aps release`, exactly as a user's pipeline would, from a build profile written per run from the repository's
 //! pins. It attests each release's `release.json` through an in-process
 //! Sigstore stand-in created for this run alone ([`test_sigstore`]), as a
@@ -34,7 +33,7 @@ const IMAGE_REPOSITORY: &str = "localhost/apsides/cnpg-controller";
 pub(crate) const BUILD_TIMEOUT: Duration = Duration::from_mins(45);
 /// Every program the scenarios deploy, by the directory prepare writes its
 /// release to, in the order `inputs.json` names them.
-const RELEASES: [(&str, &str); 6] = [
+const RELEASES: [(&str, &str); 8] = [
     ("initial", "examples/cnpg/initial/program.tsx"),
     ("successor", "examples/cnpg/program.tsx"),
     ("cleanup", "examples/cnpg/cleanup/program.tsx"),
@@ -44,6 +43,14 @@ const RELEASES: [(&str, &str); 6] = [
         "crates/acceptance/programs/handler-output/program.tsx",
     ),
     ("reactive", "examples/reactive/program.tsx"),
+    (
+        "cluster-wide",
+        "crates/acceptance/programs/cluster-wide/program.tsx",
+    ),
+    (
+        "cluster-wide-reduced",
+        "crates/acceptance/programs/cluster-wide/reduced/program.tsx",
+    ),
 ];
 
 /// Where prepare reads from and writes to.
@@ -131,6 +138,8 @@ pub async fn prepare(options: &Options) -> Result<Inputs> {
         owner_release,
         handler_output_release,
         reactive_release,
+        cluster_wide_release,
+        cluster_wide_reduced_release,
     ] = releases.as_slice()
     else {
         return infrastructure("expected one release per program");
@@ -144,6 +153,8 @@ pub async fn prepare(options: &Options) -> Result<Inputs> {
         owner_release: owner_release.clone(),
         handler_output_release: handler_output_release.clone(),
         reactive_release: reactive_release.clone(),
+        cluster_wide_release: cluster_wide_release.clone(),
+        cluster_wide_reduced_release: cluster_wide_reduced_release.clone(),
         trust_policy,
         operator_manifest,
         results: output.join("results"),

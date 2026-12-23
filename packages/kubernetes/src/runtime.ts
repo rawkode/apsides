@@ -21,17 +21,18 @@ export interface ObservedReference { readonly data: DataProjection; readonly cha
  * via `.data` in `rolloutOn`, and -- to chain handlers -- as another
  * `<On>`'s input and, via `.changed`, its trigger. */
 export interface HandlerOutputRef { readonly [handlerOutputBrand]: true; readonly data: DataProjection; readonly changed: ChangeEvent }
-type ResourceKind = "ConfigMap" | "Deployment" | "Service";
+type ResourceKind = "ConfigMap" | "Deployment" | "PersistentVolumeClaim" | "Service";
 type LifecycleProps = { readonly deletionPolicy?: "orphan" | "delete"; readonly force?: boolean };
 export type ControllerProps = Omit<model.DomainOptions, "provenance"> & { readonly children?: ApsidesNode };
 export type ConfigMapProps = model.ConfigMapDefinition & LifecycleProps & { readonly ref?: ResourceRef<"ConfigMap"> };
 export type ServiceProps = model.ServiceDefinition & LifecycleProps & { readonly ref?: ResourceRef<"Service"> };
+export type PersistentVolumeClaimProps = model.PersistentVolumeClaimDefinition & LifecycleProps & { readonly ref?: ResourceRef<"PersistentVolumeClaim"> };
 export type DeploymentProps = model.DeploymentDefinition & LifecycleProps & {
   readonly ref?: ResourceRef<"Deployment">;
   readonly rolloutOn?: readonly DataProjection[];
 };
-export type NamespacedResourceProps<Spec> = model.NamespacedResourceDefinition<Spec> & LifecycleProps;
-export type NamespacedResourceComponent<Spec> = Component<NamespacedResourceProps<Spec>>;
+export type ResourceProps<Body, Scope extends model.ResourceScope = "Namespaced"> = model.ResourceDefinition<Body, Scope> & LifecycleProps;
+export type ResourceComponent<Body, Scope extends model.ResourceScope = "Namespaced"> = Component<ResourceProps<Body, Scope>>;
 export interface ObserveProps { readonly id?: string; readonly name: string; readonly namespace?: string }
 export interface HandlerOutputProps { readonly id?: string; readonly name: string; readonly namespace?: string }
 /**
@@ -62,18 +63,20 @@ const builtin = (): never => { throw new Error("Apsides components must be rende
 export const Controller = (_props: ControllerProps): ApsidesElement => { return builtin(); };
 export const ConfigMap = (_props: ConfigMapProps): ApsidesElement => { return builtin(); };
 export const Service = (_props: ServiceProps): ApsidesElement => { return builtin(); };
+/** `deletionPolicy` stays `orphan` unless it is set here: `prune` does not apply. */
+export const PersistentVolumeClaim = (_props: PersistentVolumeClaimProps): ApsidesElement => { return builtin(); };
 export const Deployment = (_props: DeploymentProps): ApsidesElement => { return builtin(); };
 /** A Brigade-style event handler element; see {@link HandlerProps}. */
 export const On = (_props: HandlerProps): ApsidesElement => { return builtin(); };
 export const Fragment = Symbol("Apsides.Fragment");
 
-const namespacedResources = new WeakMap<Function, model.NamespacedResourceDescriptor>();
+const resourceTypes = new WeakMap<Function, model.ResourceDescriptor>();
 
-/** Defines a typed JSX component for one namespaced Kubernetes custom resource. */
-export const defineNamespacedResource = <Spec>(descriptor: model.NamespacedResourceDescriptor): NamespacedResourceComponent<Spec> => {
-  const resource = model.validateNamespacedResourceDescriptor(snapshotNativeData(descriptor));
-  const component = (_props: NamespacedResourceProps<Spec>): ApsidesElement => builtin();
-  namespacedResources.set(component, resource);
+/** Defines a typed JSX component for one Kubernetes resource type. */
+export const defineResource = <Body, Scope extends model.ResourceScope = "Namespaced">(descriptor: model.ResourceDescriptor<Scope>): ResourceComponent<Body, Scope> => {
+  const resource = model.validateResourceDescriptor(snapshotNativeData(descriptor));
+  const component = (_props: ResourceProps<Body, Scope>): ApsidesElement => builtin();
+  resourceTypes.set(component, resource);
   return component;
 };
 
@@ -140,7 +143,7 @@ const makeChangeEvent = (state: ProjectionState): ChangeEvent => {
 };
 export const useResourceRef = <K extends ResourceKind>(kind: K): ResourceRef<K> => {
   const { state } = requireFrame();
-  if (kind !== "ConfigMap" && kind !== "Deployment" && kind !== "Service") throw new Error("unsupported resource reference kind");
+  if (kind !== "ConfigMap" && kind !== "Deployment" && kind !== "PersistentVolumeClaim" && kind !== "Service") throw new Error("unsupported resource reference kind");
   const reference: ReferenceState = { owner: state, kind };
   const value = Object.freeze(kind === "ConfigMap" ? { data: makeProjection({ owner: state, ref: reference }), changed: makeChangeEvent({ owner: state, ref: reference }) } : {});
   references.set(value, reference);
@@ -234,25 +237,25 @@ export const renderTree = (root: unknown, provenance: model.DomainOptions["prove
         visit(children, state, source, depth + 1);
         return;
       }
-      const customResource = typeof type === "function" ? namespacedResources.get(type) : undefined;
-      if (customResource !== undefined) {
+      const resourceType = typeof type === "function" ? resourceTypes.get(type) : undefined;
+      if (resourceType !== undefined) {
         if (!current) throw new Error("resources require Controller");
         if (!source) throw new Error("resource JSX requires compiler source information");
         const { deletionPolicy, force, ...definition } = props;
         const options = { source, ...(deletionPolicy === undefined ? {} : { deletionPolicy }), ...(force === undefined ? {} : { force }) } as model.ManageOptions;
-        const resource = new model.NamespacedResource(customResource, snapshotNativeData(definition) as model.NamespacedResourceDefinition<unknown>);
+        const resource = new model.ApiResource(resourceType, snapshotNativeData(definition));
         current.domain.manage(resource, options);
         return;
       }
-      if (type === ConfigMap || type === Service || type === Deployment) {
+      if (type === ConfigMap || type === Service || type === PersistentVolumeClaim || type === Deployment) {
         if (!current) throw new Error("resources require Controller");
         if (!source) throw new Error("resource JSX requires compiler source information");
         const { ref, deletionPolicy, force, rolloutOn, ...definition } = props;
         const options = { source, ...(deletionPolicy === undefined ? {} : { deletionPolicy }), ...(force === undefined ? {} : { force }) } as model.ManageOptions;
         if (type !== Deployment && rolloutOn !== undefined) throw new Error("rolloutOn is supported only on Deployment");
         const desired = snapshotNativeData(definition);
-        const kind = type === ConfigMap ? "ConfigMap" : type === Service ? "Service" : "Deployment";
-        const resource = type === ConfigMap ? new model.ConfigMap(desired as model.ConfigMapDefinition) : type === Service ? new model.Service(desired as model.ServiceDefinition) : new model.Deployment(desired as model.DeploymentDefinition);
+        const kind = type === ConfigMap ? "ConfigMap" : type === Service ? "Service" : type === PersistentVolumeClaim ? "PersistentVolumeClaim" : "Deployment";
+        const resource = type === ConfigMap ? new model.ConfigMap(desired as model.ConfigMapDefinition) : type === Service ? new model.Service(desired as model.ServiceDefinition) : type === PersistentVolumeClaim ? new model.PersistentVolumeClaim(desired as model.PersistentVolumeClaimDefinition) : new model.Deployment(desired as model.DeploymentDefinition);
         const managed = current.domain.manage(resource, options);
         bindReference(ref, current, managed, kind);
         if (rolloutOn !== undefined) {

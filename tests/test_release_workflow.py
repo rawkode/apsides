@@ -170,7 +170,7 @@ class ReleaseTests(unittest.TestCase):
             "replacement-processes-fresh-input-without-rollout",
         }
         self.assertEqual(gate.SCENARIOS["reactive-shop"], expected)
-        self.assertEqual(len(gate.SCENARIOS), 9)
+        self.assertEqual(len(gate.SCENARIOS), 10)
         report = results / "reactive-shop/report.json"
         value = json.loads(report.read_bytes())
         for name in expected:
@@ -273,7 +273,7 @@ class ReleaseTests(unittest.TestCase):
                         "-out", public], check=True)
         return private, public
 
-    def test_review_requires_the_exact_candidate_and_nine_reports(self):
+    def test_review_requires_the_exact_candidate_and_ten_reports(self):
         reports = self.reports()
         evidence = gate.receipt(reports, self.prefix, self.expected, self.context)
         receipt = self.dist / gate.RECEIPT

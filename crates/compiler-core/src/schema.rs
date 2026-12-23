@@ -1,16 +1,33 @@
-//! Kubernetes field shapes come from pinned upstream generated types. The
-//! allowlist below defines Apsides's smaller effect vocabulary, not a competing
-//! Kubernetes schema. API admission and defaulting are checked only against a
-//! live API server, never here.
-use crate::{Error, REVISION_ANNOTATION, Resource, Result};
+//! Structural checks for managed objects.
+//!
+//! Known types must match the pinned upstream generated types, so a misspelled
+//! field cannot disappear. Every other type is checked by the live API server's
+//! strict dry run. What an object may do is classified in [`crate::effects`],
+//! never refused here field by field.
+use crate::{
+    ApiResourceScope, Error, REVISION_ANNOTATION, Resource, Result, effects::pod_spec,
+    resolve_resource_api,
+};
 use k8s_openapi::api::{
-    apps::v1::Deployment,
-    core::v1::{ConfigMap, Service},
+    admissionregistration::v1::{
+        MutatingWebhookConfiguration, ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding,
+        ValidatingWebhookConfiguration,
+    },
+    apps::v1::{DaemonSet, Deployment, ReplicaSet, StatefulSet},
+    autoscaling::v2::HorizontalPodAutoscaler,
+    batch::v1::{CronJob, Job},
+    core::v1::{
+        ConfigMap, Namespace, PersistentVolumeClaim, Pod, PodTemplate, ReplicationController,
+        Secret, Service, ServiceAccount,
+    },
+    networking::v1::{Ingress, NetworkPolicy},
+    policy::v1::PodDisruptionBudget,
+    rbac::v1::{ClusterRole, ClusterRoleBinding, Role, RoleBinding},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-mod workload;
+const MAX_ITEMS: usize = 1024;
 
 fn invalid(path: &str, message: &str) -> Error {
     Error::Invalid(format!("{path}: {message}"))
@@ -20,7 +37,7 @@ pub(crate) fn string_map(value: &Value, path: &str) -> Result<()> {
     let map = value
         .as_object()
         .ok_or_else(|| invalid(path, "expected string map"))?;
-    if map.len() > 1024
+    if map.len() > MAX_ITEMS
         || map
             .iter()
             .any(|(key, value)| key.is_empty() || key.len() > 253 || !value.is_string())
@@ -43,10 +60,10 @@ fn preserved(input: &Value, output: &Value) -> bool {
 }
 
 fn upstream_shape<T: DeserializeOwned + Serialize>(value: &Value, path: &str) -> Result<()> {
-    let typed: T = serde_json::from_value(value.clone()).map_err(|_| {
+    let typed: T = serde_json::from_value(value.clone()).map_err(|error| {
         invalid(
             path,
-            "resource does not match the pinned Kubernetes structural schema",
+            &format!("resource does not match the pinned Kubernetes structural schema: {error}"),
         )
     })?;
     let roundtrip = serde_json::to_value(typed)
@@ -62,77 +79,47 @@ fn upstream_shape<T: DeserializeOwned + Serialize>(value: &Value, path: &str) ->
     Ok(())
 }
 
-fn allowed_fields(path: &str, kind: &str) -> Option<&'static [&'static str]> {
-    match path {
-        "" if kind == "ConfigMap" => Some(&["apiVersion", "kind", "metadata", "data"]),
-        "" => Some(&["apiVersion", "kind", "metadata", "spec"]),
-        "/metadata" => Some(&["name", "namespace", "labels", "annotations"]),
-        "/spec" if kind == "Service" => Some(&["selector", "ports", "type"]),
-        "/spec/ports/*" => Some(&["name", "port", "targetPort", "protocol"]),
-        "/spec" => Some(&["replicas", "revisionHistoryLimit", "selector", "template"]),
-        "/spec/selector" if kind == "Deployment" => Some(&["matchLabels"]),
-        "/spec/template" => Some(&["metadata", "spec"]),
-        "/spec/template/metadata" => Some(&["labels", "annotations"]),
-        "/spec/template/spec" => Some(&[
-            "serviceAccountName",
-            "automountServiceAccountToken",
-            "volumes",
-            "containers",
-            "securityContext",
-        ]),
-        "/spec/template/spec/volumes/*" => Some(&["name", "emptyDir"]),
-        "/spec/template/spec/volumes/*/emptyDir" => Some(&["medium", "sizeLimit"]),
-        "/spec/template/spec/securityContext" => {
-            Some(&["runAsNonRoot", "runAsUser", "runAsGroup", "seccompProfile"])
+fn known_shape(api_group: &str, kind: &str, value: &Value, path: &str) -> Result<()> {
+    let check = match (api_group, kind) {
+        ("", "ConfigMap") => upstream_shape::<ConfigMap>,
+        ("", "Namespace") => upstream_shape::<Namespace>,
+        ("", "PersistentVolumeClaim") => upstream_shape::<PersistentVolumeClaim>,
+        ("", "Pod") => upstream_shape::<Pod>,
+        ("", "PodTemplate") => upstream_shape::<PodTemplate>,
+        ("", "ReplicationController") => upstream_shape::<ReplicationController>,
+        ("", "Secret") => upstream_shape::<Secret>,
+        ("", "Service") => upstream_shape::<Service>,
+        ("", "ServiceAccount") => upstream_shape::<ServiceAccount>,
+        ("apps", "DaemonSet") => upstream_shape::<DaemonSet>,
+        ("apps", "Deployment") => upstream_shape::<Deployment>,
+        ("apps", "ReplicaSet") => upstream_shape::<ReplicaSet>,
+        ("apps", "StatefulSet") => upstream_shape::<StatefulSet>,
+        ("batch", "CronJob") => upstream_shape::<CronJob>,
+        ("batch", "Job") => upstream_shape::<Job>,
+        ("autoscaling", "HorizontalPodAutoscaler") => upstream_shape::<HorizontalPodAutoscaler>,
+        ("policy", "PodDisruptionBudget") => upstream_shape::<PodDisruptionBudget>,
+        ("networking.k8s.io", "Ingress") => upstream_shape::<Ingress>,
+        ("networking.k8s.io", "NetworkPolicy") => upstream_shape::<NetworkPolicy>,
+        ("rbac.authorization.k8s.io", "ClusterRole") => upstream_shape::<ClusterRole>,
+        ("rbac.authorization.k8s.io", "ClusterRoleBinding") => upstream_shape::<ClusterRoleBinding>,
+        ("rbac.authorization.k8s.io", "Role") => upstream_shape::<Role>,
+        ("rbac.authorization.k8s.io", "RoleBinding") => upstream_shape::<RoleBinding>,
+        ("admissionregistration.k8s.io", "MutatingWebhookConfiguration") => {
+            upstream_shape::<MutatingWebhookConfiguration>
         }
-        "/spec/template/spec/containers/*" => Some(&[
-            "name",
-            "image",
-            "imagePullPolicy",
-            "ports",
-            "envFrom",
-            "env",
-            "resources",
-            "command",
-            "args",
-            "volumeMounts",
-            "readinessProbe",
-            "livenessProbe",
-            "securityContext",
-        ]),
-        "/spec/template/spec/containers/*/volumeMounts/*" => Some(&["name", "mountPath"]),
-        "/spec/template/spec/containers/*/readinessProbe"
-        | "/spec/template/spec/containers/*/livenessProbe" => Some(&["httpGet", "periodSeconds"]),
-        "/spec/template/spec/containers/*/readinessProbe/httpGet"
-        | "/spec/template/spec/containers/*/livenessProbe/httpGet" => Some(&["path", "port"]),
-        "/spec/template/spec/containers/*/ports/*" => Some(&["name", "containerPort", "protocol"]),
-        "/spec/template/spec/containers/*/envFrom/*" => {
-            Some(&["configMapRef", "secretRef", "prefix"])
+        ("admissionregistration.k8s.io", "ValidatingWebhookConfiguration") => {
+            upstream_shape::<ValidatingWebhookConfiguration>
         }
-        "/spec/template/spec/containers/*/envFrom/*/configMapRef"
-        | "/spec/template/spec/containers/*/envFrom/*/secretRef" => Some(&["name"]),
-        "/spec/template/spec/containers/*/env/*" => Some(&["name", "value", "valueFrom"]),
-        "/spec/template/spec/containers/*/env/*/valueFrom" => {
-            Some(&["secretKeyRef", "configMapKeyRef", "fieldRef"])
+        ("admissionregistration.k8s.io", "ValidatingAdmissionPolicy") => {
+            upstream_shape::<ValidatingAdmissionPolicy>
         }
-        "/spec/template/spec/containers/*/env/*/valueFrom/secretKeyRef"
-        | "/spec/template/spec/containers/*/env/*/valueFrom/configMapKeyRef" => {
-            Some(&["name", "key"])
+        ("admissionregistration.k8s.io", "ValidatingAdmissionPolicyBinding") => {
+            upstream_shape::<ValidatingAdmissionPolicyBinding>
         }
-        "/spec/template/spec/containers/*/env/*/valueFrom/fieldRef" => {
-            Some(&["apiVersion", "fieldPath"])
-        }
-        "/spec/template/spec/containers/*/resources" => Some(&["requests", "limits"]),
-        "/spec/template/spec/containers/*/resources/requests"
-        | "/spec/template/spec/containers/*/resources/limits" => Some(&["cpu", "memory"]),
-        "/spec/template/spec/containers/*/securityContext" => Some(&[
-            "runAsNonRoot",
-            "allowPrivilegeEscalation",
-            "readOnlyRootFilesystem",
-            "capabilities",
-        ]),
-        _ => None,
-    }
+        // CRD schemas are open-ended, so only the API server checks them.
+        _ => return Ok(()),
+    };
+    check(value, path)
 }
 
 fn reserved_annotations(
@@ -159,71 +146,37 @@ fn reserved_annotations(
     Ok(())
 }
 
-fn effect_vocabulary(value: &Value, path: &str, kind: &str, source: &str) -> Result<()> {
+/// Bound the document and keep out fields another component owns.
+fn document(value: &Value, path: &str, source: &str) -> Result<()> {
     match value {
         Value::Object(map) => {
-            if allowed_fields(path, kind)
-                .is_some_and(|allowed| map.keys().any(|key| !allowed.contains(&key.as_str())))
+            if path == "/metadata"
+                && let Some(field) = map.keys().find(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "name" | "namespace" | "labels" | "annotations"
+                    )
+                })
             {
-                return Err(invalid(
-                    source,
-                    &format!("unsupported effect field at {path}"),
-                ));
+                return Err(invalid(source, &format!("unsupported metadata.{field}")));
             }
             reserved_annotations(map, path, source)?;
-            for (key, value) in map {
-                effect_vocabulary(value, &format!("{path}/{key}"), kind, source)?;
-            }
-        }
-        Value::Array(values) => {
-            if values.len() > 128 {
-                return Err(invalid(source, "array exceeds supported cardinality"));
-            }
-            for value in values {
-                effect_vocabulary(value, &format!("{path}/*"), kind, source)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn custom_effect_vocabulary(value: &Value, path: &str, source: &str) -> Result<()> {
-    match value {
-        Value::Object(map) => {
-            let allowed = match path {
-                "" => Some(&["apiVersion", "kind", "metadata", "spec"][..]),
-                "/metadata" => Some(&["name", "namespace", "labels", "annotations"][..]),
-                _ => None,
-            };
-            if allowed.is_some_and(|fields| map.keys().any(|key| !fields.contains(&key.as_str()))) {
-                return Err(invalid(
-                    source,
-                    &format!("unsupported custom resource field at {path}"),
-                ));
-            }
-            reserved_annotations(map, path, source)?;
-            if map.len() > 1024 || map.keys().any(|key| key.is_empty() || key.len() > 253) {
-                return Err(invalid(source, "custom resource object is oversized"));
+            if map.len() > MAX_ITEMS || map.keys().any(|key| key.is_empty() || key.len() > 253) {
+                return Err(invalid(source, "resource object is oversized"));
             }
             for (key, child) in map {
-                custom_effect_vocabulary(child, &format!("{path}/{key}"), source)?;
+                document(child, &format!("{path}/{key}"), source)?;
             }
         }
         Value::Array(values) => {
-            if values.len() > 128 {
+            if values.len() > MAX_ITEMS {
                 return Err(invalid(source, "array exceeds supported cardinality"));
             }
             for child in values {
-                custom_effect_vocabulary(child, &format!("{path}/*"), source)?;
+                document(child, &format!("{path}/*"), source)?;
             }
         }
-        Value::Null => {
-            return Err(invalid(
-                source,
-                "null custom resource fields are unsupported",
-            ));
-        }
+        Value::Null => return Err(invalid(source, "null resource fields are unsupported")),
         _ => {}
     }
     Ok(())
@@ -234,252 +187,61 @@ pub(crate) fn validate_resource(resource: &Resource) -> Result<()> {
         "{}:{}:{} resource {}",
         resource.source.file, resource.source.line, resource.source.column, resource.id
     );
+    let api = resolve_resource_api(resource)?;
     let value = &resource.desired;
+    let namespace = value["metadata"].get("namespace");
     if value["apiVersion"] != resource.api_version
         || value["kind"] != resource.kind
         || value["metadata"]["name"] != resource.name
-        || value["metadata"]["namespace"] != resource.namespace
+        || match api.scope {
+            ApiResourceScope::Namespaced => {
+                namespace.and_then(Value::as_str) != Some(resource.namespace.as_str())
+            }
+            ApiResourceScope::Cluster => namespace.is_some(),
+        }
     {
         return Err(invalid(
             &source,
             "desired identity differs from declared fixed identity",
         ));
     }
-    match (resource.kind.as_str(), resource.api_resource.is_some()) {
-        ("ConfigMap", false) => upstream_shape::<ConfigMap>(value, &source)?,
-        ("Service", false) => upstream_shape::<Service>(value, &source)?,
-        ("Deployment", false) => upstream_shape::<Deployment>(value, &source)?,
-        (_, true) => {
-            if !value.is_object()
-                || !value.get("spec").is_some_and(Value::is_object)
-                || !value.get("metadata").is_some_and(Value::is_object)
-            {
-                return Err(invalid(
-                    &source,
-                    "custom managed resource requires object metadata and spec",
-                ));
-            }
-            for field in ["labels", "annotations"] {
-                if let Some(map) = value.pointer(&format!("/metadata/{field}")) {
-                    string_map(map, &format!("{source} metadata.{field}"))?;
-                }
-            }
-            custom_effect_vocabulary(value, "", &source)?;
+    if value.get("status").is_some() {
+        return Err(invalid(&source, "status is written by the cluster"));
+    }
+    for field in ["labels", "annotations"] {
+        if let Some(map) = value["metadata"].get(field) {
+            string_map(map, &format!("{source} metadata.{field}"))?;
         }
-        _ => return Err(invalid(&source, "unsupported managed type")),
     }
-    if resource.api_resource.is_none() {
-        effect_vocabulary(value, "", &resource.kind, &source)?;
-    }
-    if resource.kind == "Service"
-        && value["spec"]
-            .get("type")
-            .is_some_and(|kind| kind != "ClusterIP")
+    document(value, "", &source)?;
+    known_shape(&api.api_group, &api.kind, value, &source)?;
+    if api.api_group.is_empty()
+        && api.kind == "Secret"
+        && (value.get("data").is_some() || value.get("stringData").is_some())
     {
         return Err(invalid(
             &source,
-            "only ClusterIP Service effects are supported",
+            "a managed Secret cannot carry values; another component must fill it",
         ));
     }
-    if resource.kind == "Deployment" {
-        deployment_contract(value, &source)?;
+    if pod_spec(resource).is_some() && api.api_group == "apps" {
+        selector_matches_template(value, &source)?;
     }
     Ok(())
 }
 
-fn deployment_contract(value: &Value, source: &str) -> Result<()> {
-    let selector = value
+fn selector_matches_template(value: &Value, source: &str) -> Result<()> {
+    let labels = value.pointer("/spec/template/metadata/labels");
+    let matches = value
         .pointer("/spec/selector/matchLabels")
         .and_then(Value::as_object)
-        .ok_or_else(|| invalid(source, "explicit matchLabels selector is required"))?;
-    for (key, label) in selector {
-        if value
-            .pointer("/spec/template/metadata/labels")
-            .and_then(|labels| labels.get(key))
-            != Some(label)
-        {
-            return Err(invalid(
-                source,
-                "Deployment selector does not match its Pod template",
-            ));
-        }
-    }
-    if selector.is_empty() {
-        return Err(invalid(source, "empty selector is unsupported"));
-    }
-    if value
-        .pointer("/spec/replicas")
-        .is_some_and(|replicas| replicas.as_u64().is_none_or(|n| n > 10000))
-    {
-        return Err(invalid(source, "replicas exceeds supported range"));
-    }
-    if value
-        .pointer("/spec/revisionHistoryLimit")
-        .is_some_and(|limit| limit.as_u64().is_none_or(|n| n > i32::MAX as u64))
-    {
-        return Err(invalid(source, "invalid Deployment revisionHistoryLimit"));
-    }
-    deployment_env_contract(value, source)?;
-    let containers = value
-        .pointer("/spec/template/spec/containers")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid(source, "containers are required"))?;
-    if containers.is_empty() {
-        return Err(invalid(source, "at least one container is required"));
-    }
-    workload::validate(&value["spec"]["template"]["spec"], containers, source)?;
-    let mut names = std::collections::BTreeSet::new();
-    for container in containers {
-        if container["name"].as_str().is_none_or(str::is_empty)
-            || container["image"].as_str().is_none_or(str::is_empty)
-            || !names.insert(container["name"].as_str())
-        {
-            return Err(invalid(
-                source,
-                "container names/images must be present and names unique",
-            ));
-        }
-        if let Some(security) = container.get("securityContext").and_then(Value::as_object) {
-            for (key, value) in security {
-                if key == "capabilities" && *value == serde_json::json!({"drop":["ALL"]}) {
-                    continue;
-                }
-                if value != &Value::Bool(key != "allowPrivilegeEscalation") {
-                    return Err(invalid(
-                        source,
-                        "only restrictive container security values are supported",
-                    ));
-                }
-            }
-        }
-    }
-    if let Some(policy) = value.pointer("/spec/template/spec/securityContext") {
-        for key in ["runAsUser", "runAsGroup"] {
-            if policy.get(key).is_some_and(|v| {
-                v.as_i64()
-                    .is_none_or(|id| !(1..=2_147_483_647).contains(&id))
-            }) {
-                return Err(invalid(
-                    source,
-                    "only positive non-root user and group IDs are supported",
-                ));
-            }
-        }
-        if policy
-            .get("seccompProfile")
-            .is_some_and(|profile| *profile != serde_json::json!({"type":"RuntimeDefault"}))
-        {
-            return Err(invalid(source, "only RuntimeDefault seccomp is supported"));
-        }
-    }
-    if value
-        .pointer("/spec/template/spec/securityContext/runAsNonRoot")
-        .is_some_and(|value| value != true)
-    {
-        return Err(invalid(source, "runAsNonRoot must be true when declared"));
+        .is_none_or(|selector| {
+            selector
+                .iter()
+                .all(|(key, label)| labels.and_then(|labels| labels.get(key)) == Some(label))
+        });
+    if !matches {
+        return Err(invalid(source, "selector does not match its Pod template"));
     }
     Ok(())
-}
-
-fn valid_env_source(source: &Value) -> bool {
-    let Some(fields) = source.as_object().filter(|fields| fields.len() == 1) else {
-        return false;
-    };
-    if let Some(field) = fields.get("fieldRef") {
-        return field["fieldPath"] == "metadata.uid"
-            && field.get("apiVersion").is_none_or(|v| v == "v1");
-    }
-    let Some(reference) = fields
-        .get("configMapKeyRef")
-        .or_else(|| fields.get("secretKeyRef"))
-    else {
-        return false;
-    };
-    reference["name"].as_str().is_some_and(|name| {
-        name.len() <= 253
-            && name
-                .split('.')
-                .all(|part| crate::validate::dns_label(part, 63))
-    }) && reference["key"].as_str().is_some_and(|key| {
-        (1..=253).contains(&key.len())
-            && key != "."
-            && !key.starts_with("..")
-            && key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
-    })
-}
-
-fn deployment_env_contract(value: &Value, source: &str) -> Result<()> {
-    let containers = value
-        .pointer("/spec/template/spec/containers")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid(source, "Deployment containers are required"))?;
-    for container in containers {
-        let Some(env) = container.get("env").and_then(Value::as_array) else {
-            continue;
-        };
-        let mut names = std::collections::BTreeSet::new();
-        for variable in env {
-            let valid = match (variable.get("value"), variable.get("valueFrom")) {
-                (Some(value), None) => value.is_string(),
-                (None, Some(from)) => valid_env_source(from),
-                _ => false,
-            };
-            if !valid
-                || variable["name"].as_str().is_none_or(|n| {
-                    n.is_empty()
-                        || !n.bytes().all(|b| (b' '..=b'~').contains(&b) && b != b'=')
-                        || !names.insert(n)
-                })
-            {
-                return Err(invalid(
-                    source,
-                    "Deployment env requires unique names and exactly one supported value or reference",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::deployment_contract;
-    use serde_json::json;
-
-    #[test]
-    fn restrictive_security_fields_do_not_enable_other_security_values() -> crate::Result<()> {
-        let mut d = json!({"spec":{"selector":{"matchLabels":{"app":"x"}},"template":{
-            "metadata":{"labels":{"app":"x"}},"spec":{
-            "securityContext":{"runAsUser":101,"runAsGroup":101,"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}},
-            "containers":[{"name":"app","image":"repo/image","securityContext":{"capabilities":{"drop":["ALL"]},"allowPrivilegeEscalation":false}}]
-        }}}});
-        deployment_contract(&d, "test")?;
-        for (path, bad) in [
-            ("/spec/template/spec/securityContext/runAsUser", json!(0)),
-            ("/spec/template/spec/securityContext/runAsGroup", json!(-1)),
-            (
-                "/spec/template/spec/securityContext/seccompProfile",
-                json!({"type":"Unconfined"}),
-            ),
-            (
-                "/spec/template/spec/containers/0/securityContext/capabilities",
-                json!({"drop":["ALL"],"add":["SYS_ADMIN"]}),
-            ),
-            (
-                "/spec/template/spec/containers/0/securityContext/allowPrivilegeEscalation",
-                json!(true),
-            ),
-        ] {
-            let field = d
-                .pointer_mut(path)
-                .ok_or_else(|| crate::Error::Invalid("missing test field".into()))?;
-            let previous = std::mem::replace(field, bad);
-            assert!(deployment_contract(&d, "test").is_err(), "{path}");
-            *d.pointer_mut(path)
-                .ok_or_else(|| crate::Error::Invalid("missing test field".into()))? = previous;
-        }
-        Ok(())
-    }
 }

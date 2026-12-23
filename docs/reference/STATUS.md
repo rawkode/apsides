@@ -29,13 +29,24 @@ its jobs complete on the candidate under review.
   moves a copy of the packaged CLI and verifies the moved project after
   both compilation prefixes and output paths disappear. The test retains
   the original distribution for comparison. The source checkout remains readable.
-- Imported namespaced resources retain their explicit plural, scope and schema
+- Any built-in or custom resource type can be managed, including cluster-wide
+  objects, roles, CRDs, webhooks and Secrets without values. `aps compile`
+  writes `rbac.json`, the roles that hold what the compiled program needs. The
+  academy's Tartan, External Secrets, Cilium and access-role manifests (100
+  objects) were applied to a real v1.34.3 API server by an identity holding
+  only those roles, which could not widen a managed role or write other
+  objects. On a kind cluster running v1.34.3, a deployed controller applied a
+  program with a CRD and its object, a ClusterRole and its binding, a
+  PriorityClass and objects in two namespaces. After an upgrade, the new
+  controller deleted the ones the program had dropped and kept the rest.
+- Imported resources retain their explicit plural, scope and schema
   digest through compilation and deployment review. Force apply remains a
   per-resource choice requiring explicit policy acceptance, including custom
-  resources. Managed Secrets remain unsupported; Secret inputs are observed.
+  resources. Secret inputs are observed.
 - `@apsides/kubernetes` provides the bounded TSX authoring surface for Controllers,
-  ConfigMaps, Services, Deployments, declared inputs, rollout reactions, and
-  event handlers (`<On>`, `useHandlerOutput`). IR schema `apsides.dev/ir/v2`
+  every built-in Kubernetes type, declared inputs,
+  rollout reactions, and event handlers (`<On>`, `useHandlerOutput`). IR schema
+  `apsides.dev/ir/v2`
   carries `handlers`, `outputs`, `output`-mode inputs and
   `domain.minKubernetesVersion`; see the [IR contract](/reference/ir-contract/).
 - The compiler bundles each handler module from the source lock, twice, and
@@ -336,6 +347,10 @@ records are described in [resource inventory](/reference/inventory/#current-limi
   approval before signing. The approval key has no enrolled value. Complete
   protected-runner, reviewer and hosted attestation qualification. Record
   native reproducibility and engine parity separately.
+- **Fleet delivery of cluster-wide objects.** `aps fleet` refuses a deployment
+  identity that can create a `ClusterRoleBinding`, and deploying a program with
+  cluster-wide objects needs exactly that. Deliver such programs with
+  `aps deploy` until the fleet check can tell a bounded grant from an open one.
 - **Federation.** The [deployment workflow](../../examples/fleet/ci/README.md)
   has no activating caller in this repository. A [local exchange](../../examples/fleet/exchange/README.md)
   with a synthetic issuer and a Kubernetes TokenRequest exercises the protocol.

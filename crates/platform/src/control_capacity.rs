@@ -106,6 +106,7 @@ pub(crate) fn control_object_ceilings(
         &next_resources,
         crate::ActivationStatus::Inactive,
         true,
+        &plan.cleanup,
     )?)?
     .len();
     let mut inventory_bytes = canonical_bytes(&maximum_inventory(
@@ -143,6 +144,7 @@ pub(crate) fn control_object_ceilings(
                 &prior_resources,
                 crate::ActivationStatus::Draining,
                 false,
+                &[],
             )?)?
             .len(),
         );
@@ -165,6 +167,7 @@ fn maximum_activation(
     resources: &[(deploy::ResourceIdentity, compiler_core::DeletionPolicy)],
     status: crate::ActivationStatus,
     next: bool,
+    removals: &[deploy::CleanupItem],
 ) -> Result<ActivationState> {
     let uid = "\0".repeat(128);
     let allocation = if next {
@@ -193,11 +196,30 @@ fn maximum_activation(
             allow_create: false,
         })
         .collect();
+    let approved_removals = removals
+        .iter()
+        .filter(|item| {
+            item.policy == compiler_core::DeletionPolicy::Delete && item.expected_uid.is_some()
+        })
+        .map(|item| crate::ApprovedRemoval {
+            claim: deploy::ProtectedClaim {
+                identity: item.identity.clone(),
+                domain_id: binding.domain_id.clone(),
+                generation_id: item.prior_generation_id.clone(),
+                transition_id: allocation.transition_id.clone(),
+                state: deploy::ClaimState::Releasing,
+                uid: item.expected_uid.clone(),
+            },
+            api_version: item.api_version.clone(),
+            kind: item.kind.clone(),
+        })
+        .collect();
     Ok(ActivationState {
         schema_version: crate::SCHEMA_VERSION.into(),
         binding: binding.clone(),
         status,
         approved_claims,
+        approved_removals,
         rollout_key_id: Some("k".repeat(253)),
     })
 }

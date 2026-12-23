@@ -61,26 +61,70 @@ resolves these at startup. A reference grants no controller permission to read
 the object. Reserve the environment profile and binding for platform checks.
 Declare `rolloutOn` separately to replace Pods when the effective data changes.
 
-For a read-only root filesystem you can request one memory-backed `emptyDir`
-with a positive whole MiB limit such as `4Mi`. Mount it once at `/tmp` and
-include the scratch budget in the container memory limit. Shared mounts and
-additional volume sources fail compilation.
+Every Pod field is available, checked against the types of the pinned
+Kubernetes release and then by the cluster's own dry run. Some raise a risk
+that the platform policy must accept before deployment:
 
-For HTTP `readinessProbe` and `livenessProbe`, use a local path such as `/`
-or `/health/ready`. A segment accepts letters, numbers, hyphens and underscores.
-Use a port number or name such as `http` that resolves to one declared TCP
-port in that container. A name may contain up to 15 lowercase ASCII letters,
-digits and interior hyphens. Include at least one letter and avoid consecutive
-hyphens. Quoted numbers, host overrides, custom headers and other probe actions
-fail compilation.
+| Risk | Raised by |
+| --- | --- |
+| `privileged-workload:<object>` | privileged containers, added capabilities, privilege escalation, disabled confinement |
+| `host-access:<object>` | host paths, host namespaces, host ports |
+| `workload-secret-reference` | a Secret in `env`, `envFrom` or a volume |
+| `mutable-workload-image` | an image without a digest |
+
 A failing readiness probe removes the Pod from ready endpoints. A failing
 liveness probe can restart the container. Keep external dependencies out of
-liveness checks.
+liveness checks. A startup probe holds back the other two until it passes.
 
 An optional `spec.revisionHistoryLimit` on a Deployment controls how many
 old ReplicaSets Kubernetes may keep after a rollout completes. Zero removes
 rollback history after cleanup. Omission leaves the server default in effect.
 Keep [release archives](../../crates/fleet/RETENTION.md) independently.
+
+## Other Kubernetes resources
+
+Import any other built-in type from its API group and version:
+
+```tsx
+import { StatefulSet } from "@apsides/kubernetes/apps/v1.ts";
+import { ServiceAccount } from "@apsides/kubernetes/core/v1.ts";
+import { ClusterRole } from "@apsides/kubernetes/rbac.authorization.k8s.io/v1.ts";
+
+<ClusterRole
+  metadata={{ name: "pod-reader" }}
+  rules={[{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list"] }]}
+/>
+```
+
+Cluster-wide objects take no `namespace`. Every other object names one, which can
+be any namespace except the Controller's control namespace. Every namespace a program uses must exist before the deployment that
+first uses it, because the controller's Role is created there, so do not declare
+it in the same program. For types defined by a
+CRD, see [custom resources](/guides/custom-resources/).
+
+A `Secret` takes no `data` or `stringData`: the values would be readable in the
+controller image. Let something in the cluster fill it.
+
+`aps compile` writes `rbac.json`, the access the controller needs for all of
+this. To manage a role, the controller must hold every permission in it. The
+review lists `role-administration:<object>` for each managed role or binding,
+and `role-escalation:<object>` where the controller could gain more than the
+program shows, such as by binding `cluster-admin`.
+
+## Keeping data
+
+`PersistentVolumeClaim` accepts `accessModes`, `storageClassName` and a storage
+request. Removing it from the program leaves the claim
+and its data in the cluster. The Controller's `prune` default does not change
+that. Set `deletionPolicy="delete"` on the claim itself to have it deleted, and
+expect the review to report `persistent-data-deletion`.
+
+A `ReadWriteOnce` claim attaches to one node. Give its Deployment
+`strategy: { type: "Recreate" }` so that the old Pod releases the claim before
+the new one starts. Choose it before the first deployment: Kubernetes refuses
+the change on a Deployment that already carries rolling update settings.
+
+## Commands and cluster tests
 
 `command` and `args` are reviewed string arrays. Treat values and flags as
 data. Do not interpolate user input into code. The shop fixture validates the
@@ -90,9 +134,9 @@ constant. Never serve credentials or sensitive configuration this way.
 For generic cluster tests the compiler seeds matching observed ConfigMap and
 Secret keys. It leaves handler-owned data to the handler. The test driver
 reports `FixtureRequired` before creating a cluster for unavailable keys,
-custom commands, arguments or health probes that the generic fixture
-image cannot satisfy. Exercise application behavior with the original image
-in a dedicated acceptance scenario.
+custom commands, arguments, health probes, init containers, claims or mounted
+files that the generic fixture image cannot satisfy. Exercise application
+behavior with the original image in a dedicated acceptance scenario.
 
 ## Hooks declare inputs
 

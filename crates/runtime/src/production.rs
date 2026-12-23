@@ -38,6 +38,8 @@ use crate::{
     block_reason, insert_revision, manager_main_resource_entries, validate_exact_apply_owner,
 };
 
+mod removals;
+
 const MAX_DIAGNOSTIC_CONDITIONS: usize = 256;
 const MAX_POLL_MILLIS: u64 = 30_000;
 const MAX_BACKOFF_MILLIS: u64 = 60_000;
@@ -1162,13 +1164,15 @@ impl ProductionController {
         } else {
             BTreeSet::new()
         };
-        for resource in self
+        let mut remaining: Vec<_> = self
             .plan
             .ir
             .resources
             .iter()
             .filter(|resource| resource.kind != "ConfigMap")
-        {
+            .collect();
+        remaining.sort_by_key(|resource| kind_order(&resource.kind));
+        for resource in remaining {
             let mut desired = resource.desired.clone();
             let mut reactions = self
                 .plan
@@ -1210,6 +1214,7 @@ impl ProductionController {
                 Err(error) => conditions.push(condition_for(resource, &error)),
             }
         }
+        conditions.extend(self.remove_approved(verified).await?);
         conditions.truncate(MAX_DIAGNOSTIC_CONDITIONS);
         Ok(CycleResult {
             observations: observations.into_values().collect(),
@@ -1461,6 +1466,25 @@ async fn apply_preflight_result(
     Ok((object, false))
 }
 
+/// Write what other objects depend on first, and what intercepts their writes
+/// last. An object whose type or namespace is not ready yet is reported and
+/// retried in the next cycle, so this only avoids needless failures.
+fn kind_order(kind: &str) -> u8 {
+    match kind {
+        "Namespace" => 0,
+        "CustomResourceDefinition" => 1,
+        "ServiceAccount" => 2,
+        "ClusterRole" | "Role" => 3,
+        "ClusterRoleBinding" | "RoleBinding" => 4,
+        "APIService"
+        | "MutatingWebhookConfiguration"
+        | "ValidatingAdmissionPolicy"
+        | "ValidatingAdmissionPolicyBinding"
+        | "ValidatingWebhookConfiguration" => 6,
+        _ => 5,
+    }
+}
+
 async fn apply_absent_claimed(
     controller: &ProductionController,
     api: &kube::Api<DynamicObject>,
@@ -1545,7 +1569,7 @@ async fn apply_existing_claimed(
     field_manager: &str,
 ) -> Result<DynamicObject, RuntimeError> {
     if existing.metadata.name.as_deref() != Some(resource.name.as_str())
-        || existing.metadata.namespace.as_deref() != Some(resource.namespace.as_str())
+        || !platform::in_scope(existing.metadata.namespace.as_deref(), &resource.namespace)
         || existing.metadata.uid.as_deref() != Some(expected_uid)
     {
         return Err(RuntimeError::Kubernetes(format!(
@@ -2099,6 +2123,7 @@ mod tests {
     use tower::service_fn;
 
     mod environment;
+    mod removals;
     mod signal_loop;
 
     #[test]
@@ -2175,6 +2200,7 @@ mod tests {
                 max_handler_heap_bytes: 0,
             },
             status: ActivationStatus::Active,
+            approved_removals: vec![],
             approved_claims: vec![ApprovedClaim {
                 claim: ProtectedClaim {
                     identity: ResourceIdentity {
@@ -2909,6 +2935,7 @@ mod tests {
                 max_handler_heap_bytes: 0,
             },
             status: ActivationStatus::Active,
+            approved_removals: vec![],
             approved_claims: vec![ApprovedClaim {
                 claim: ProtectedClaim {
                     identity: ResourceIdentity {
@@ -3512,6 +3539,7 @@ mod tests {
                 },
                 status: ActivationStatus::Active,
                 approved_claims,
+                approved_removals: vec![],
                 rollout_key_id: None,
             })
         }

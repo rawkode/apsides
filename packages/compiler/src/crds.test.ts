@@ -19,9 +19,17 @@ const fixture = {
 const generated = await generateCrdTypes(JSON.stringify(fixture), "Cluster", "v1");
 assert.match(generated, /instances: number/);
 assert.match(generated, /size\?: string/);
-assert.match(generated, /defineNamespacedResource<ClusterSpec>/);
+assert.match(generated, /defineResource<ClusterBody, "Namespaced">/);
 assert.match(generated, /"plural": "clusters"/);
-await assert.rejects(generateCrdTypes(JSON.stringify({ ...fixture, spec: { ...fixture.spec, scope: "Cluster" } }), "Cluster"));
+const clusterWide = await generateCrdTypes(JSON.stringify({ ...fixture, spec: { ...fixture.spec, scope: "Cluster" } }), "Cluster");
+assert.match(clusterWide, /defineResource<ClusterBody, "Cluster">/);
+await assert.rejects(generateCrdTypes(JSON.stringify({ ...fixture, spec: { ...fixture.spec, scope: "Global" } }), "Cluster"));
+const specless = structuredClone(fixture);
+Object.assign(specless.spec.versions[0]?.schema.openAPIV3Schema ?? {}, { required: ["value"], properties: {
+  metadata: { type: "object" }, status: { type: "object" }, value: { type: "string" },
+} });
+const speclessTypes = await generateCrdTypes(JSON.stringify(specless), "Cluster");
+assert.match(speclessTypes, /interface ClusterBody \{\n\s*value: string;\n\}/);
 await assert.rejects(generateCrdTypes(JSON.stringify(fixture), "Cluster", "v2"));
 await assert.rejects(generateCrdTypes(`${JSON.stringify(fixture)}\n---\n${JSON.stringify(fixture)}`, "Cluster"));
 // Gateway API's HTTPRoute nests bounded arrays (rules, matches, headers). Item

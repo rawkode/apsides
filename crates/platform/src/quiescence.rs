@@ -35,16 +35,25 @@ impl PlatformClient {
                 && stored.record.executor_id == executor
                 && stored.upgrade_drain.is_some()
             {
-                self.transition_event(
-                    &registry,
-                    transition,
-                    executor,
-                    Event::Blocked {
-                        event_id: format!("blocked-quiesce-{}", stored.record.verification_epoch),
-                        reason: reason.clone(),
-                    },
-                )
-                .await?;
+                let recorded = self
+                    .transition_event(
+                        &registry,
+                        transition,
+                        executor,
+                        Event::Blocked {
+                            event_id: format!(
+                                "blocked-quiesce-{}",
+                                stored.record.verification_epoch
+                            ),
+                            reason: reason.clone(),
+                        },
+                    )
+                    .await;
+                if let Err(error) = recorded {
+                    return Err(invalid(&format!(
+                        "{reason} (and the transition was not recorded as blocked: {error})"
+                    )));
+                }
             }
         }
         result
@@ -339,7 +348,7 @@ impl PlatformClient {
                 _ => return Err(invalid("recorded identity key invalid")),
             };
             let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(group, version, kind));
-            let api: Api<DynamicObject> = Api::namespaced_with(self.client.clone(), namespace, &ar);
+            let api: Api<DynamicObject> = crate::scoped_api(&self.client, namespace, &ar);
             if let Some(object) = api.get_opt(name).await? {
                 if object.metadata.uid.as_ref() != Some(uid) {
                     return Err(invalid("obsolete credential identity was replaced"));

@@ -220,16 +220,37 @@ fn require_fixture_workloads(plan: &CompiledPlan, fixtures: &Value) -> Result<()
         .ir
         .resources
         .iter()
-        .filter(|item| item.kind == "Deployment")
+        .filter(|item| matches!(item.kind.as_str(), "Deployment" | "PersistentVolumeClaim"))
     {
+        if resource.kind == "PersistentVolumeClaim" {
+            return input(format!(
+                "FixtureRequired: {} needs storage that the test cluster does not provide",
+                resource.id
+            ));
+        }
         let spec = &resource.desired["spec"]["template"]["spec"];
-        let containers = ["containers", "initContainers"]
+        // The generic image never exits, so an init container would hold the
+        // Pod, and the test cluster provides no claims or mounted files.
+        if spec.get("initContainers").is_some()
+            || spec["volumes"]
+                .as_array()
+                .is_some_and(|volumes| volumes.iter().any(|v| v.get("emptyDir").is_none()))
+        {
+            return input(format!(
+                "FixtureRequired: {} needs workload-specific init containers or volumes",
+                resource.id
+            ));
+        }
+        for container in spec["containers"].as_array().into_iter().flatten() {
+            if [
+                "command",
+                "args",
+                "startupProbe",
+                "readinessProbe",
+                "livenessProbe",
+            ]
             .iter()
-            .flat_map(|field| spec[field].as_array().cloned().unwrap_or_default());
-        for container in containers {
-            if ["command", "args", "readinessProbe", "livenessProbe"]
-                .iter()
-                .any(|field| container.get(*field).is_some())
+            .any(|field| container.get(*field).is_some())
             {
                 return input(format!(
                     "FixtureRequired: {} needs a workload-specific command or health probe",
@@ -499,6 +520,19 @@ mod tests {
                 Err(error) if error.to_string().contains("FixtureRequired")),
                 "{key}"
             );
+        }
+        let mut changed = ir.clone();
+        let pod = &mut changed["resources"][1]["desired"]["spec"]["template"]["spec"];
+        pod["initContainers"] = json!([{"name":"prepare","image":FIXTURE_IMAGE}]);
+        let init = compiler_core::parse_and_validate(&changed.to_string())?;
+        let mut changed = ir.clone();
+        let pod = &mut changed["resources"][1]["desired"]["spec"]["template"]["spec"];
+        pod["volumes"] = json!([{"name":"config","configMap":{"name":"external"}}]);
+        pod["containers"][0]["volumeMounts"] = json!([{"name":"config","mountPath":"/etc/api"}]);
+        let mounted = compiler_core::parse_and_validate(&changed.to_string())?;
+        for plan in [init, mounted] {
+            assert!(matches!(require_fixture_workloads(&plan, &fixtures),
+                Err(error) if error.to_string().contains("FixtureRequired")));
         }
         Ok(())
     }

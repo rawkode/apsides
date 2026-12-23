@@ -21,7 +21,7 @@ impl PlatformClient {
         identity.value.validate(
             &identity.value.domain_id,
             &self.cluster_binding,
-            &self.workload_namespace,
+            &self.control_namespace,
         )?;
         if !scalar(&identity.uid, 1024)
             || !scalar(&identity.resource_version, 1024)
@@ -49,7 +49,7 @@ impl PlatformClient {
         issued
             .identity
             .value
-            .validate(domain, &self.cluster_binding, &self.workload_namespace)?;
+            .validate(domain, &self.cluster_binding, &self.control_namespace)?;
         if expiration(&issued.expires_at)? <= k8s_openapi::jiff::Timestamp::now() {
             return Err(invalid("deployment credential expired"));
         }

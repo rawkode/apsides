@@ -415,7 +415,9 @@ jobs:
             work/acceptance/cnpg-operator.yaml \
             work/acceptance/initial/release work/acceptance/successor/release \
             work/acceptance/cleanup/release work/acceptance/owner/release \
-            work/acceptance/handlers/release work/acceptance/reactive/release
+            work/acceptance/handlers/release work/acceptance/reactive/release \
+            work/acceptance/cluster-wide/release \
+            work/acceptance/cluster-wide-reduced/release
       - name: Upload the prepared inputs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

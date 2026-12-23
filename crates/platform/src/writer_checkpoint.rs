@@ -119,10 +119,13 @@ impl WriterCheckpoint {
                 [
                     "rbac.authorization.k8s.io",
                     "v1",
-                    "RoleBinding",
+                    kind @ ("ClusterRoleBinding" | "RoleBinding"),
                     namespace,
                     name,
-                ] if *name == account && crate::valid_namespace(namespace) => {
+                ] if *name == account
+                    && *kind == role_binding_kind(namespace)
+                    && crate::valid_scope(namespace) =>
+                {
                     if !namespaces.insert((*namespace).to_owned()) {
                         return Err(invalid("duplicate retirement namespace"));
                     }
@@ -233,6 +236,14 @@ impl WriterCheckpoint {
             ));
         }
         Ok(())
+    }
+}
+
+pub(crate) const fn role_binding_kind(namespace: &str) -> &'static str {
+    if namespace.is_empty() {
+        "ClusterRoleBinding"
+    } else {
+        "RoleBinding"
     }
 }
 
@@ -388,14 +399,20 @@ pub(crate) fn select_retirement_identities<'a>(
     staged: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
     let mut expected: BTreeSet<String> = namespaces
-        .map(|namespace| format!("rbac.authorization.k8s.io/v1/RoleBinding/{namespace}/{name}"))
+        .map(|namespace| {
+            format!(
+                "rbac.authorization.k8s.io/v1/{}/{namespace}/{name}",
+                role_binding_kind(namespace)
+            )
+        })
         .collect();
     expected.insert(format!("v1/ServiceAccount/{control}/{name}"));
     if staged.keys().any(|key| {
         let parts: Vec<_> = key.split('/').collect();
         let is_binding = matches!(
             parts.as_slice(),
-            [_, _, "RoleBinding", _, _] | [_, "RoleBinding", _, _]
+            [_, _, "ClusterRoleBinding" | "RoleBinding", _, _]
+                | [_, "ClusterRoleBinding" | "RoleBinding", _, _]
         );
         is_binding && !expected.contains(key)
     }) {

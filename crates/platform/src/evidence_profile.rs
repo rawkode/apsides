@@ -419,13 +419,11 @@ fn validate_retirement(profile: &EvidenceProfile, drain: &UpgradeDrainState) -> 
             ["v1", "ServiceAccount", namespace, name] => {
                 crate::valid_namespace(namespace) && crate::valid_name(name)
             }
-            [
-                "rbac.authorization.k8s.io",
-                "v1",
-                "RoleBinding",
-                namespace,
-                name,
-            ] => crate::valid_namespace(namespace) && crate::valid_name(name),
+            ["rbac.authorization.k8s.io", "v1", kind, namespace, name] => {
+                *kind == crate::writer_checkpoint::role_binding_kind(namespace)
+                    && crate::valid_scope(namespace)
+                    && crate::valid_name(name)
+            }
             _ => false,
         };
         if !valid {
@@ -638,6 +636,18 @@ mod tests {
                 "u".repeat(126),
             );
         }
+        let mut cluster_wide = complete.clone();
+        let mut retire = |key: &str| {
+            cluster_wide.retired_identity_uids = BTreeMap::from([(key.into(), "uid".into())]);
+            profile().validate_drain(&cluster_wide).is_ok()
+        };
+        assert!(retire(
+            "rbac.authorization.k8s.io/v1/ClusterRoleBinding//retired"
+        ));
+        assert!(!retire("rbac.authorization.k8s.io/v1/RoleBinding//retired"));
+        assert!(!retire(
+            "rbac.authorization.k8s.io/v1/ClusterRoleBinding/workload/retired"
+        ));
         let bytes = compiler_core::canonical_bytes(&complete)?.len();
         let mut exact = profile();
         exact.max_drain_bytes = u32::try_from(bytes)?;

@@ -29,11 +29,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The gap a Secret-key change demonstrates rather than a request.
 pub const SENSITIVE_REVISION: &str = "sensitive-revision-change-observable";
-const CREATE_GAP: &str = "rbac-create-not-name-restricted";
 const PATCH_GAP: &str = "rbac-patch-not-field-restricted";
 const UPDATE_GAP: &str = "rbac-update-not-field-restricted";
 /// The gaps this sweep knows how to demonstrate.
-const KNOWN_GAPS: [&str; 4] = [CREATE_GAP, PATCH_GAP, UPDATE_GAP, SENSITIVE_REVISION];
+const KNOWN_GAPS: [&str; 3] = [PATCH_GAP, UPDATE_GAP, SENSITIVE_REVISION];
 /// The name of every object the sweep asks about but must never exist.
 const PROBE_NAME: &str = "aps-credential-probe";
 /// The annotation the broader patch and update requests add.
@@ -88,6 +87,8 @@ impl Probe {
 /// Every request, and the gaps they demonstrate.
 pub struct Sweep {
     pub probes: Vec<Probe>,
+    /// Allowed access that is only reviewed, not exercised.
+    pub reviewed: Vec<Access>,
     /// The disclosed gaps the requests demonstrate.
     pub demonstrated: BTreeSet<&'static str>,
     /// Whether the plan also declares [`SENSITIVE_REVISION`], which a
@@ -181,6 +182,7 @@ pub fn sweep(plan: &CompiledPlan, live: &BTreeMap<Target, Value>) -> Result<Swee
     builder.out_of_scope(plan)?;
     let Builder {
         probes,
+        reviewed,
         demonstrated,
     } = builder;
     if let Some(undeclared) = demonstrated.iter().find(|gap| !declared.contains(*gap)) {
@@ -198,6 +200,7 @@ pub fn sweep(plan: &CompiledPlan, live: &BTreeMap<Target, Value>) -> Result<Swee
     }
     Ok(Sweep {
         probes,
+        reviewed,
         demonstrated,
         sensitive_revision: declared.contains(SENSITIVE_REVISION),
     })
@@ -206,6 +209,7 @@ pub fn sweep(plan: &CompiledPlan, live: &BTreeMap<Target, Value>) -> Result<Swee
 #[derive(Default)]
 struct Builder {
     probes: Vec<Probe>,
+    reviewed: Vec<Access>,
     demonstrated: BTreeSet<&'static str>,
 }
 
@@ -260,8 +264,8 @@ impl Builder {
             "the sweep cannot exercise a subresource capability",
         )?;
         ensure(
-            (verb == "create") == names.is_empty(),
-            format!("{verb} {group}/{resource} has an unsupported name scope"),
+            !names.is_empty(),
+            format!("{verb} {group}/{resource} is not limited to named objects"),
         )?;
         match verb.as_str() {
             "get" | "list" | "watch" => self.reads(capability),
@@ -378,14 +382,21 @@ impl Builder {
     }
 
     /// A create of a desired object of the same type under a name the program
-    /// never declares.
+    /// never declares. The declared objects exist, so their create is reviewed
+    /// rather than sent.
     fn create(&mut self, capability: &Capability, desired: &BTreeMap<Target, Value>) -> Result {
         let Capability {
             namespace,
             api_group: group,
             resource,
+            names,
             ..
         } = capability;
+        self.reviewed.extend(
+            names
+                .iter()
+                .map(|name| access("create", group, resource, namespace, Some(name))),
+        );
         let Some(template) = desired.iter().find_map(|((g, r, n, _), body)| {
             (g == group && r == resource && n == namespace).then_some(body)
         }) else {
@@ -402,9 +413,9 @@ impl Builder {
             query: vec![("dryRun", "All".into())],
             body: Some(body),
             content_type: "application/json",
-            expected: 201,
+            expected: 403,
             access: access("create", group, resource, namespace, None),
-            gap: Some(CREATE_GAP),
+            gap: None,
         });
         Ok(())
     }
@@ -831,12 +842,15 @@ pub async fn review_access(
 ) -> Result<Vec<(Access, bool, bool)>> {
     let reviews: Api<SubjectAccessReview> = Api::all(admin.clone());
     let mut expected = BTreeMap::new();
-    for probe in &sweep.probes {
-        let allowed = probe.allowed();
-        if expected.insert(probe.access.clone(), allowed) == Some(!allowed) {
+    let probes = sweep
+        .probes
+        .iter()
+        .map(|probe| (&probe.access, probe.allowed()));
+    let reviewed = sweep.reviewed.iter().map(|access| (access, true));
+    for (access, allowed) in probes.chain(reviewed) {
+        if expected.insert(access.clone(), allowed) == Some(!allowed) {
             return Err(Error::Check(format!(
-                "the sweep expects both outcomes for {:?}",
-                probe.access
+                "the sweep expects both outcomes for {access:?}"
             )));
         }
     }
@@ -935,7 +949,7 @@ mod tests {
 
     fn declared() -> Vec<Capability> {
         vec![
-            capability("default", "", "configmaps", "create", &[]),
+            capability("default", "", "configmaps", "create", &["config"]),
             capability("default", "", "configmaps", "list", &["config"]),
             capability("default", "", "configmaps", "patch", &["config"]),
             capability(
@@ -952,17 +966,11 @@ mod tests {
     #[test]
     fn every_declared_capability_and_gap_becomes_a_request() -> Result {
         let sweep = sweep(
-            &plan(
-                declared(),
-                &[CREATE_GAP, PATCH_GAP, UPDATE_GAP, SENSITIVE_REVISION],
-            )?,
+            &plan(declared(), &[PATCH_GAP, UPDATE_GAP, SENSITIVE_REVISION])?,
             &inventory(),
         )?;
         assert!(sweep.sensitive_revision);
-        assert_eq!(
-            sweep.demonstrated,
-            BTreeSet::from([CREATE_GAP, PATCH_GAP, UPDATE_GAP])
-        );
+        assert_eq!(sweep.demonstrated, BTreeSet::from([PATCH_GAP, UPDATE_GAP]));
         let find = |label: &str| {
             sweep
                 .probes
@@ -973,11 +981,21 @@ mod tests {
         let create = find("undeclared-name-create")?;
         assert_eq!(
             (create.method, create.path.as_str(), create.expected),
-            ("POST", "/api/v1/namespaces/default/configmaps", 201)
+            ("POST", "/api/v1/namespaces/default/configmaps", 403)
         );
         assert_eq!(
             create.body.as_ref().map(|body| &body["metadata"]["name"]),
             Some(&json!(PROBE_NAME))
+        );
+        assert_eq!(
+            sweep.reviewed,
+            [access(
+                "create",
+                "",
+                "configmaps",
+                "default",
+                Some("config")
+            )]
         );
         let update = find("undeclared-field-update")?;
         let body = update.body.clone().unwrap_or_default();
@@ -1014,7 +1032,7 @@ mod tests {
 
     #[test]
     fn gaps_must_match_what_the_capabilities_demonstrate() -> Result {
-        let undisclosed = sweep(&plan(declared(), &[CREATE_GAP, PATCH_GAP])?, &inventory());
+        let undisclosed = sweep(&plan(declared(), &[PATCH_GAP])?, &inventory());
         assert!(
             matches!(&undisclosed, Err(Error::Check(message)) if message.contains(UPDATE_GAP)),
             "{:?}",

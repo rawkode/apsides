@@ -1,9 +1,9 @@
 use crate::{
-    Capability, CompiledPlan, Effect, Error, HANDLER_OUTPUT_LABEL, HANDLER_TRIGGER_INPUT_CHANGED,
-    Handler, IR_SCHEMA, Input, InputMode, Ir, MAX_EGRESS_HOSTS, MAX_EGRESS_ROWS,
-    MAX_HANDLER_HEAP_BYTES, MAX_HANDLER_TIMEOUT_MILLIS, MAX_HANDLERS, Output, PermissionCeiling,
-    Provenance, Request, Resource, Result, SourceLocation, TestCase, canonical_bytes, digest,
-    parse_strict, resolve_resource_api,
+    ApiResourceScope, Capability, CompiledPlan, Effect, Error, HANDLER_OUTPUT_LABEL,
+    HANDLER_TRIGGER_INPUT_CHANGED, HELD_FOR_ROLES, Handler, IR_SCHEMA, Input, InputMode, Ir,
+    MAX_EGRESS_HOSTS, MAX_EGRESS_ROWS, MAX_HANDLER_HEAP_BYTES, MAX_HANDLER_TIMEOUT_MILLIS,
+    MAX_HANDLERS, Output, PermissionCeiling, Provenance, Request, Resource, Result, SourceLocation,
+    TestCase, canonical_bytes, digest, parse_strict, resolve_resource_api,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,8 +32,24 @@ pub(crate) fn dns_label(value: &str, max: usize) -> bool {
             .all(|v| v.is_ascii_lowercase() || v.is_ascii_digit() || v == b'-')
 }
 
-fn object_name(value: &str) -> bool {
+pub(crate) fn object_name(value: &str) -> bool {
     value.len() <= 253 && value.split('.').all(|part| dns_label(part, 63))
+}
+
+/// RBAC names are path segments, such as `system:auth-delegator`.
+pub(crate) fn role_name(value: &str) -> bool {
+    (1..=253).contains(&value.len())
+        && value != "."
+        && value != ".."
+        && value
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || b"-._:".contains(&v))
+}
+
+/// Whether Kubernetes accepts this name for an object in this API group.
+#[must_use]
+pub fn valid_object_name(api_group: &str, name: &str) -> bool {
+    object_name(name) || api_group == "rbac.authorization.k8s.io" && role_name(name)
 }
 
 fn source_valid(source: &SourceLocation, provenance: &Provenance) -> bool {
@@ -92,11 +108,9 @@ fn resolved_request(
             resource: resource.into(),
             subresource: None,
             verb: verb.into(),
-            names: if verb == "create" {
-                vec![]
-            } else {
-                vec![name.into()]
-            },
+            // A server-side apply names its object, so even its create
+            // authorization is limited to that name.
+            names: vec![name.into()],
         },
         field_selector: matches!(verb, "list" | "watch").then(|| format!("metadata.name={name}")),
     });
@@ -214,7 +228,7 @@ fn validate_domain(ir: &Ir) -> Result<()> {
         "resource/input/reaction budgets must be in 1..=256",
     )?;
     require(
-        (1024..=262_144).contains(&b.max_object_bytes)
+        (1024..=crate::MAX_OBJECT_BYTES).contains(&b.max_object_bytes)
             && (1..=1024).contains(&b.max_queue_depth)
             && (1..=32).contains(&b.max_concurrent_requests),
         "invalid object, queue, or concurrency budget",
@@ -259,6 +273,12 @@ fn validate_domain(ir: &Ir) -> Result<()> {
     Ok(())
 }
 
+/// A domain may use any namespace but the one holding its controller. Which
+/// ones it may actually reach is for the platform's permission ceiling.
+fn workload_namespace(domain: &crate::Domain, namespace: &str) -> bool {
+    dns_label(namespace, 63) && namespace != domain.control_namespace
+}
+
 fn validate_resources(ir: &Ir) -> Result<BTreeMap<String, &Resource>> {
     let mut resources = BTreeMap::new();
     let mut identities = BTreeSet::new();
@@ -268,11 +288,13 @@ fn validate_resources(ir: &Ir) -> Result<BTreeMap<String, &Resource>> {
                 && resources.insert(resource.id.clone(), resource).is_none(),
             "invalid or duplicate resource id",
         )?;
-        require(
-            object_name(&resource.name) && resource.namespace == ir.domain.namespace,
-            "resource identity is outside the fixed workload scope",
-        )?;
         let api = resolve_resource_api(resource)?;
+        require(
+            valid_object_name(&api.api_group, &resource.name)
+                && (api.scope == ApiResourceScope::Cluster
+                    || workload_namespace(&ir.domain, &resource.namespace)),
+            "resource identity is outside the workload scope",
+        )?;
         require(
             !(api.api_group.is_empty()
                 && api.plural == "configmaps"
@@ -354,8 +376,8 @@ fn validate_outputs<'a>(
             "invalid or duplicate output id",
         )?;
         require(
-            object_name(&output.name) && output.namespace == ir.domain.namespace,
-            "output identity is outside the fixed workload scope",
+            object_name(&output.name) && workload_namespace(&ir.domain, &output.namespace),
+            "output identity is outside the workload scope",
         )?;
         let resource = resources.get(&output.id).ok_or_else(|| {
             Error::Invalid(format!(
@@ -414,8 +436,8 @@ fn validate_inputs<'a>(
             "unsupported observed API type",
         )?;
         require(
-            object_name(&input.name) && input.namespace == ir.domain.namespace,
-            "input identity is outside the fixed workload scope",
+            object_name(&input.name) && workload_namespace(&ir.domain, &input.namespace),
+            "input identity is outside the workload scope",
         )?;
         require(
             input.projection == ["data"] && input.missing == "block-dependent-mutations",
@@ -528,7 +550,7 @@ fn validate_reactions(
         require(
             resources
                 .get(&reaction.target)
-                .is_some_and(|target| target.kind == "Deployment"),
+                .is_some_and(|target| target.is("apps/v1", "Deployment")),
             "rollout target must be a declared Deployment",
         )?;
         let unique: BTreeSet<_> = reaction.inputs.iter().collect();
@@ -903,15 +925,7 @@ fn derive_resources(
 ) -> Result<()> {
     for resource in &ir.resources {
         let api = resolve_resource_api(resource)?;
-        if resource.api_resource.is_some() {
-            risks.insert("opaque-custom-resource-effects".to_owned());
-        }
-        if resource.force {
-            risks.insert(format!(
-                "force-apply:{}/{}/{}",
-                resource.kind, resource.namespace, resource.name
-            ));
-        }
+        crate::effects::risks(resource, risks);
         let mut paths = Vec::new();
         field_paths(&resource.desired, "", &mut paths);
         paths.sort();
@@ -968,50 +982,9 @@ fn derive_resources(
             &resource.name,
             "patch",
         );
-        gaps.insert("rbac-create-not-name-restricted".to_owned());
         gaps.insert("rbac-patch-not-field-restricted".to_owned());
-        if resource.kind == "Deployment" {
-            risks.insert("workload-template-modification".to_owned());
-            risks.insert("workload-service-account-authority".to_owned());
-            if let Some(containers) = resource
-                .desired
-                .pointer("/spec/template/spec/containers")
-                .and_then(Value::as_array)
-            {
-                for container in containers {
-                    if container["image"]
-                        .as_str()
-                        .is_some_and(|image| !immutable_image(image))
-                    {
-                        risks.insert("mutable-workload-image".to_owned());
-                    }
-                    if container_uses_secret(container) {
-                        risks.insert("workload-secret-reference".to_owned());
-                    }
-                }
-            }
-        }
     }
     Ok(())
-}
-
-fn container_uses_secret(container: &Value) -> bool {
-    container
-        .get("envFrom")
-        .and_then(Value::as_array)
-        .is_some_and(|references| {
-            references
-                .iter()
-                .any(|value| value.get("secretRef").is_some())
-        })
-        || container
-            .get("env")
-            .and_then(Value::as_array)
-            .is_some_and(|environment| {
-                environment
-                    .iter()
-                    .any(|value| value.pointer("/valueFrom/secretKeyRef").is_some())
-            })
 }
 
 /// Requests and risks for every input that is read live rather than through
@@ -1115,6 +1088,14 @@ fn derive_plan(ir: &Ir, inputs: &BTreeMap<String, &Input>) -> Result<CompiledPla
         risks.insert("rollout-key-read-authority".to_owned());
         gaps.insert("sensitive-revision-change-observable".to_owned());
     }
+    for capability in crate::delegation::derive(ir, &mut risks)? {
+        requests.push(Request {
+            purpose: HELD_FOR_ROLES.into(),
+            dry_run: false,
+            capability,
+            field_selector: None,
+        });
+    }
     let capabilities: BTreeSet<_> = requests
         .iter()
         .map(|request| request.capability.clone())
@@ -1130,18 +1111,6 @@ fn derive_plan(ir: &Ir, inputs: &BTreeMap<String, &Input>) -> Result<CompiledPla
         indirect_risks: risks.into_iter().collect(),
         test_plan,
     })
-}
-
-fn immutable_image(image: &str) -> bool {
-    image
-        .rsplit_once("@sha256:")
-        .is_some_and(|(prefix, digest)| {
-            !prefix.is_empty()
-                && digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        })
 }
 
 fn test_plan(ir: &Ir) -> Vec<TestCase> {
@@ -1170,20 +1139,8 @@ pub fn validate_ceiling(plan: &CompiledPlan, ceiling: &PermissionCeiling) -> Res
             "policy binding differs from domain, cluster or namespace".into(),
         ));
     }
-    for capability in &ceiling.capabilities {
-        if capability.api_group.contains('*')
-            || capability.resource.contains('*')
-            || capability.namespace.contains('*')
-            || capability.verb.contains('*')
-            || capability
-                .subresource
-                .as_ref()
-                .is_some_and(|s| s.contains('*'))
-            || capability.names.iter().any(|n| n.contains('*'))
-        {
-            return Err(Error::Ceiling("wildcards are unsupported".into()));
-        }
-    }
+    // Coverage is by equality, so a wildcard in a ceiling covers only the same
+    // wildcard in a role the program manages.
     for requested in &plan.capabilities {
         let covered = ceiling.capabilities.iter().any(|allowed| {
             allowed.namespace == requested.namespace

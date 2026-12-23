@@ -211,6 +211,7 @@ fn require_target_authority(
                     && capability.api_group == identity.api_group
                     && capability.resource == identity.resource
                     && capability.subresource.is_none()
+                    && capability.names.contains(&identity.name)
             })
         {
             return Err(invalid("preview claim forbids creating an absent target"));

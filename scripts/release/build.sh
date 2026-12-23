@@ -10,6 +10,9 @@ export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
 # A subsequent frozen resolution needs every locked crate, including non-host ones.
 cargo fetch --locked
+# The distribution ships the generated Kubernetes modules, which Git does not track.
+deno install --frozen
+deno run --allow-all packages/compiler/src/kubernetes.ts
 python3 scripts/package_cli.py --profile release --output "$RUNNER_TEMP/prefix" \
     --target-dir "$RUNNER_TEMP/build-target"
 python3 scripts/release/relocate.py --prefix "$RUNNER_TEMP/prefix" \

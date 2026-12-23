@@ -1,15 +1,15 @@
 export {
-  Controller, ConfigMap, Deployment, Service, Fragment, On,
-  useConfigMap, useSecret, useResourceRef, useHandlerOutput, defineNamespacedResource,
+  Controller, ConfigMap, Deployment, PersistentVolumeClaim, Service, Fragment, On,
+  useConfigMap, useSecret, useResourceRef, useHandlerOutput, defineResource,
 } from "./runtime.ts";
 export type {
   Component, ApsidesNode, ApsidesElement, ControllerProps, ConfigMapProps,
-  DeploymentProps, ServiceProps, ObserveProps, ObservedReference,
+  DeploymentProps, PersistentVolumeClaimProps, ServiceProps, ObserveProps, ObservedReference,
   ResourceRef, DataProjection, ChangeEvent, HandlerProps, HandlerOutputProps, HandlerOutputRef,
-  NamespacedResourceComponent, NamespacedResourceProps,
+  ResourceComponent, ResourceProps,
 } from "./runtime.ts";
 export type {
-  ConfigMapDefinition, DeploymentDefinition, ServiceDefinition, ContainerDefinition,
+  ConfigMapDefinition, DeploymentDefinition, PersistentVolumeClaimDefinition, ServiceDefinition,
   ObjectMetadata, DomainBudgets, DomainOptions, ApsidesIR,
-  NamespacedApiResourceDescriptor, NamespacedResourceDefinition, NamespacedResourceDescriptor,
+  ApiResourceDescriptor, ResourceDefinition, ResourceDescriptor, ResourceScope,
 } from "./model.ts";

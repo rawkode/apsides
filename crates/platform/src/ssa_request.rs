@@ -8,6 +8,9 @@ use serde_json::Value;
 
 use crate::Result;
 
+/// Marks an object that declares nothing else to own.
+pub const MANAGED_ANNOTATION: &str = "apsides.dev/managed";
+
 #[derive(Clone, Copy)]
 pub enum ApplyPrecondition<'a> {
     Absent {
@@ -43,6 +46,9 @@ impl ConditionalApplyRequest {
 
 /// Clone a desired object and add the exact UID/resourceVersion preconditions for strict SSA.
 ///
+/// Kubernetes records no field manager for an apply that sets no field, so an object declaring
+/// none gets a [`MANAGED_ANNOTATION`]: without that record its owner could never be proved again.
+///
 /// The caller remains responsible for authenticated claim checks, fresh absence/existence
 /// evidence, dry-run interpretation, and revalidation immediately before a live write.
 /// The caller must also bind the desired apiVersion/kind to its selected API endpoint.
@@ -58,8 +64,13 @@ pub fn conditional_apply_request(
     force: bool,
     precondition: ApplyPrecondition<'_>,
 ) -> Result<ConditionalApplyRequest> {
-    if !super::valid_name(name)
-        || !super::valid_namespace(namespace)
+    let api_group = desired
+        .get("apiVersion")
+        .and_then(Value::as_str)
+        .and_then(|version| version.split_once('/'))
+        .map_or("", |(group, _)| group);
+    if !compiler_core::valid_object_name(api_group, name)
+        || !super::valid_scope(namespace)
         || field_manager.is_empty()
         || field_manager.len() > 128
         || field_manager.chars().any(char::is_control)
@@ -69,12 +80,13 @@ pub fn conditional_apply_request(
         ));
     }
     let mut payload = desired.clone();
+    let declares_field = declares_field(desired);
     let metadata = payload
         .get_mut("metadata")
         .and_then(Value::as_object_mut)
         .ok_or_else(|| super::invalid("conditional apply desired metadata is invalid"))?;
     if metadata.get("name").and_then(Value::as_str) != Some(name)
-        || metadata.get("namespace").and_then(Value::as_str) != Some(namespace)
+        || !super::in_scope(metadata.get("namespace").and_then(Value::as_str), namespace)
     {
         return Err(super::invalid(
             "conditional apply desired metadata is invalid",
@@ -82,6 +94,12 @@ pub fn conditional_apply_request(
     }
     metadata.remove("uid");
     metadata.remove("resourceVersion");
+    if !declares_field {
+        metadata.insert(
+            "annotations".into(),
+            serde_json::json!({ MANAGED_ANNOTATION: "true" }),
+        );
+    }
     match precondition {
         ApplyPrecondition::Absent {
             list_resource_version,
@@ -110,6 +128,25 @@ pub fn conditional_apply_request(
     let params = PatchParams::apply(field_manager).validation(ValidationDirective::Strict);
     let params = if force { params.force() } else { params };
     Ok(ConditionalApplyRequest { payload, params })
+}
+
+/// Whether `desired` sets anything beyond the object's own identity.
+fn declares_field(desired: &Value) -> bool {
+    let set = |value: &Value, identity: &[&str]| {
+        value.as_object().into_iter().flatten().any(|(key, value)| {
+            !identity.contains(&key.as_str())
+                && match value {
+                    Value::Null => false,
+                    Value::Object(fields) => !fields.is_empty(),
+                    Value::Array(items) => !items.is_empty(),
+                    _ => true,
+                }
+        })
+    };
+    set(desired, &["apiVersion", "kind", "metadata"])
+        || desired
+            .get("metadata")
+            .is_some_and(|metadata| set(metadata, &["name", "namespace", "uid", "resourceVersion"]))
 }
 
 fn validate_version(value: &str) -> Result<()> {
@@ -172,6 +209,42 @@ mod tests {
             Some("Strict")
         );
         assert!(request.dry_run_params().dry_run);
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_object_that_declares_nothing_is_marked() -> Result<()> {
+        let request = |desired: &Value| {
+            conditional_apply_request(
+                desired,
+                "settings",
+                "workload",
+                "apsides-example",
+                false,
+                ApplyPrecondition::Absent {
+                    list_resource_version: "41",
+                },
+            )
+        };
+        let mut bare = json!({
+            "apiVersion": "v1", "kind": "ServiceAccount",
+            "metadata": {"name": "settings", "namespace": "workload", "labels": {}},
+        });
+        assert_eq!(
+            request(&bare)?.payload()["metadata"]["annotations"],
+            json!({MANAGED_ANNOTATION: "true"})
+        );
+        for declared in ["labels", "annotations"] {
+            bare["metadata"][declared] = json!({"a": "b"});
+            let marked = request(&bare)?;
+            assert!(marked.payload()["metadata"]["annotations"][MANAGED_ANNOTATION].is_null());
+            bare["metadata"][declared] = json!({});
+        }
+        bare["automountServiceAccountToken"] = json!(false);
+        assert_eq!(
+            request(&bare)?.payload()["metadata"]["annotations"],
+            json!({})
+        );
         Ok(())
     }
 

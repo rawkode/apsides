@@ -11,7 +11,7 @@ running the deployment protocol.
 
 | Command | Establishes | Does not establish |
 | --- | --- | --- |
-| `aps compile` | validated IR, plan, capabilities, `surface.json`, handler bundles and generated controller source | deployable image or signed release |
+| `aps compile` | validated IR, plan, capabilities, the controller's roles in `rbac.json`, `surface.json`, handler bundles and generated controller source | deployable image or signed release |
 | `aps diff` | what changed between two `surface.json` files, and which review-policy rules the change triggers | that the head surface is the one later deployed |
 | `aps build` | pinned Linux binary, OCI archive, SBOM and compiler closure | approved provenance or deployment authorization |
 | `aps test` | the program's generated semantic scenarios; cases that need a cluster are reported unsupported | cluster behaviour or release trust |

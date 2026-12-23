@@ -211,7 +211,8 @@ async fn fixed_list_and_patch_are_exact_named_strict_dry_run_requests() -> Resul
 #[tokio::test]
 async fn unsupported_or_mismatched_targets_fail_before_transport() -> Result<()> {
     for invalid_target in [
-        PreviewTarget::new("v1", "Secret", "", "secrets", "workload", "settings"),
+        PreviewTarget::new("v1", "Secret", "", "configmaps", "workload", "settings"),
+        PreviewTarget::new("v1", "ConfigMap", "", "configmaps", "", "settings"),
         PreviewTarget::new(
             "v1",
             "ConfigMap",

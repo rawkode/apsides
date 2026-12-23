@@ -183,7 +183,7 @@ class CompileTest(unittest.TestCase):
                         {"verb": "update", "names": [inventory]},
                     ]},
                     {"apiGroup": "", "namespace": namespace, "resource": "configmaps", "verbs": [
-                        {"verb": "create", "allNames": True},
+                        {"verb": "create", "names": [binding]},
                         {"verb": "get", "names": [projection]},
                         {"verb": "list", "names": [projection, binding]},
                         {"verb": "patch", "names": [binding]},

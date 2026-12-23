@@ -45,7 +45,7 @@ pub fn review_documents(plan: &CompiledPlan) -> BTreeMap<&'static str, Value> {
         })
         .collect();
     let apis: BTreeSet<_> = plan
-        .capabilities
+        .exercised_capabilities()
         .iter()
         .map(|c| {
             (
@@ -83,6 +83,7 @@ pub fn review_documents(plan: &CompiledPlan) -> BTreeMap<&'static str, Value> {
             "inputs":ir.inputs.iter().map(|i| (&i.id,&i.source)).collect::<BTreeMap<_,_>>(),
             "reactions":ir.reactions.iter().map(|r| (&r.id,&r.source)).collect::<BTreeMap<_,_>>()}),
         ),
+        ("rbac.json", crate::rbac::controller_roles(plan)),
         ("surface.json", json!(crate::surface::derive_surface(plan))),
     ])
 }

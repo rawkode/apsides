@@ -1,7 +1,8 @@
 import {
+  ApiResource,
   ConfigMap,
   Deployment,
-  NamespacedResource,
+  PersistentVolumeClaim,
   Secret,
   Service,
   defineDomain,
@@ -9,10 +10,10 @@ import {
   defineHandlerOutput,
   fixtureInputData,
   watch,
-  type ContainerDefinition,
   type DomainBudgets,
   type SourceLocation,
 } from "./model.ts";
+import type { Container } from "./api/core/v1.ts";
 
 const assert: (condition: unknown, message: string) => asserts condition = (condition, message) => {
   if (!condition) throw new Error(message);
@@ -78,7 +79,7 @@ const deployment = (id = "api", containers = [{ name: "api", image: "example.tes
   });
 };
 
-const deploymentWithEnv = (env: NonNullable<ContainerDefinition["env"]>) => {
+const deploymentWithEnv = (env: NonNullable<Container["env"]>) => {
   return new Deployment({
     metadata: { name: "postgrest", namespace: "workload" },
     spec: {
@@ -136,7 +137,7 @@ const clusterDescriptor = {
   },
 };
 const custom = domain("custom");
-custom.manage(new NamespacedResource(clusterDescriptor, {
+custom.manage(new ApiResource(clusterDescriptor, {
   id: "database",
   metadata: { name: "database", namespace: "workload" },
   spec: { instances: 2, storage: { size: "1Gi" } },
@@ -148,19 +149,33 @@ equal(customDeclaration.apiResource?.plural, "clusters", "custom discovery metad
 equal(customDeclaration.apiResource?.schemaSha256, `sha256:${sha256}`, "custom schema digest is carried into IR");
 equal((customDeclaration.desired as unknown as { spec: { instances: number } }).spec.instances, 2, "custom spec is preserved as JSON");
 assert(ir.resources.every((resource) => resource.apiResource === undefined), "built-in resources omit custom discovery metadata");
-throws(() => new NamespacedResource(clusterDescriptor, {
+throws(() => new ApiResource(clusterDescriptor, {
   metadata: { name: "bad", namespace: "workload" },
   spec: new Date(),
 }), "plain data object");
-throws(() => new NamespacedResource({
+throws(() => new ApiResource({
   ...clusterDescriptor,
   apiResource: { ...clusterDescriptor.apiResource, schemaSha256: `sha256:${sha256.toUpperCase()}` },
 }, { metadata: { name: "bad", namespace: "workload" }, spec: {} }), "lowercase sha256 digest");
-throws(() => new NamespacedResource({
-  ...clusterDescriptor,
-  kind: "Deployment",
-}, { metadata: { name: "bad", namespace: "workload" }, spec: {} }), "cannot replace built-in");
-throws(() => custom.manage(new NamespacedResource({
+throws(() => new ApiResource(clusterDescriptor, { metadata: { name: "bad", namespace: "workload" }, status: {} }), "unsupported fields: status");
+{
+  const role = { apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", apiResource: { plural: "clusterroles", scope: "Cluster" as const, schemaSha256: `sha256:${sha256}` } };
+  const value = defineDomain({
+    id: "cluster-wide", namespace: "workload", controlNamespace: "apsides-system", clusterBinding: "local-fixture",
+    policyRef: "platform/test", enforcement: "api-bound", budgets, prune: true, provenance: { inputs: [{ path: "domain.ts", sha256 }] },
+  });
+  const managed = value.manage(new ApiResource(role, { metadata: { name: "system:reader" }, rules: [] }), { source });
+  value.manage(new ApiResource({ ...role, apiVersion: "v1", kind: "Namespace", apiResource: { ...role.apiResource, plural: "namespaces" } }, { metadata: { name: "team" } }), { source });
+  const [cluster, namespace] = value.toIR().resources;
+  equal(managed.namespace, "", "a cluster-wide object has no namespace");
+  equal("namespace" in cluster!, false, "the IR omits the namespace of a cluster-wide object");
+  equal(JSON.stringify((cluster!.desired as { rules?: unknown }).rules), "[]", "fields beside metadata need not be a spec");
+  equal(cluster!.lifecycle.deletionPolicy, "delete", "prune covers cluster-wide objects");
+  equal(namespace!.lifecycle.deletionPolicy, "orphan", "prune never deletes a namespace");
+  throws(() => new ApiResource(role, { metadata: { name: "reader", namespace: "workload" } }), "cluster-wide object");
+  throws(() => value.manage(new ApiResource(role, { metadata: { name: "a/b" } }), { source }), "metadata.name");
+}
+throws(() => custom.manage(new ApiResource({
   ...clusterDescriptor,
   apiVersion: "postgresql.cnpg.io/v1beta1",
   kind: "DatabaseCluster",
@@ -202,7 +217,6 @@ equal(publicSeed.public, publicSeed.value, "deterministic selected key");
 for (const other of [{ ...configInput, namespace: "other" }, { ...configInput, name: "other" }]) {
   equal(Object.keys(fixtureInputData(other, secretIr.resources)).join(","), "value", "ignore unrelated consumers");
 }
-throws(() => deploymentWithEnv([{ name: "NOT=NAME", value: "flag" }]), "invalid Deployment environment");
 
 const originalData: Record<string, string> = { key: "before" };
 const snapDomain = domain("snapshot");
@@ -211,15 +225,9 @@ originalData.key = "after";
 equal((snapDomain.toIR().resources[0]?.desired as { data?: { key?: string } }).data?.key, "before", "constructor snapshots author data");
 
 throws(() => new ConfigMap({ metadata: { name: "bad", namespace: "workload" }, data: new Date() as never }), "plain data");
-throws(() => new ConfigMap({ metadata: { name: "bad", namespace: "workload" }, data: { bad: undefined } as never }), "must be a string");
 const accessor = { metadata: { name: "bad", namespace: "workload" } } as { metadata: object; data?: object };
 Object.defineProperty(accessor, "data", { enumerable: true, get: () => ({ secret: "ambient" }) });
 throws(() => new ConfigMap(accessor as never), "data property");
-throws(() => new Deployment({
-  metadata: { name: "bad", namespace: "workload" },
-  spec: { selector: { matchLabels: { app: "bad" } }, template: { metadata: { labels: { app: "bad" }, annotations: { "apsides.dev/revision": "forged" } }, spec: { containers: [{ name: "bad", image: "bad" }] } } },
-}), "reserved");
-
 const tokenless = domain("tokenless");
 tokenless.manage(new Deployment({
   metadata: { name: "api", namespace: "workload" },
@@ -238,20 +246,6 @@ const tokenlessDesired = tokenless.toIR().resources[0]?.desired as unknown as {
   spec: { template: { spec: { automountServiceAccountToken?: boolean } } };
 };
 equal(tokenlessDesired.spec.template.spec.automountServiceAccountToken, false, "disabled ServiceAccount token automount is preserved");
-throws(() => new Deployment({
-  metadata: { name: "bad", namespace: "workload" },
-  spec: {
-    selector: { matchLabels: { app: "bad" } },
-    template: {
-      metadata: { labels: { app: "bad" } },
-      spec: {
-        automountServiceAccountToken: "false",
-        containers: [{ name: "bad", image: "bad" }],
-      },
-    },
-  },
-} as never), "must be a boolean");
-
 const environment = domain("environment");
 environment.manage(deploymentWithEnv([
   { name: "PGRST_DB_SCHEMAS", value: "public" },
@@ -261,42 +255,14 @@ environment.manage(deploymentWithEnv([
   { name: "FEATURE", valueFrom: { configMapKeyRef: { name: "catalogue.v1", key: "flags-1.2" } } },
 ]), { source });
 const normalizedEnv = (environment.toIR().resources[0]?.desired as unknown as {
-  spec: { template: { spec: { containers: readonly ContainerDefinition[] } } };
+  spec: { template: { spec: { containers: readonly Container[] } } };
 }).spec.template.spec.containers[0]?.env;
 equal(normalizedEnv?.[0]?.name, "PGRST_DB_SCHEMAS", "literal environment name is preserved");
 equal("value" in normalizedEnv![1]! ? normalizedEnv![1]!.value : undefined, "", "empty literal environment values are supported");
 equal(normalizedEnv?.[2]?.valueFrom?.secretKeyRef?.key, "uri", "Secret key reference is normalized");
 equal(normalizedEnv?.[3]?.valueFrom?.fieldRef?.fieldPath, "metadata.uid", "Pod identity survives");
 equal(normalizedEnv?.[4]?.valueFrom?.configMapKeyRef?.key, "flags-1.2", "public key survives");
-throws(() => deploymentWithEnv([
-  // @ts-expect-error Arbitrary downward API references are outside the contract.
-  { name: "HOST", valueFrom: { fieldRef: { fieldPath: "status.hostIP" } } },
-]), "v1 Pod UID");
-throws(() => deploymentWithEnv([
-  // @ts-expect-error Exactly one source may supply a variable.
-  { name: "MIX", valueFrom: { fieldRef: { fieldPath: "metadata.uid" }, secretKeyRef: { name: "s", key: "b" } } },
-]), "exactly one reference");
-throws(() => deploymentWithEnv([
-  { name: "RESERVED", valueFrom: { configMapKeyRef: { name: "apsides-environment", key: "profile" } } },
-]), "reserved configuration");
-throws(() => deploymentWithEnv([
-  { name: "BAD", valueFrom: { configMapKeyRef: { name: "catalogue", key: "../other" } } },
-]), "valid key");
 assert(Object.isFrozen(normalizedEnv) && Object.isFrozen(normalizedEnv?.[2]), "environment snapshot is immutable");
-throws(() => deploymentWithEnv([
-  { name: "DUPLICATE", value: "one" },
-  { name: "DUPLICATE", value: "two" },
-]), "duplicate Deployment environment variable name");
-throws(() => deploymentWithEnv([{
-  name: "AMBIGUOUS",
-  value: "plain",
-  valueFrom: { secretKeyRef: { name: "database-app", key: "uri" } },
-} as never]), "exactly one of value or valueFrom");
-throws(() => deploymentWithEnv([{ name: "MISSING" } as never]), "exactly one of value or valueFrom");
-throws(() => deploymentWithEnv([{
-  name: "PGRST_DB_URI",
-  valueFrom: { secretKeyRef: { name: "database-app", key: "" } },
-}]), "must be a nonempty string");
 
 const crossA = domain("a");
 const crossB = domain("b");
@@ -304,7 +270,16 @@ const external = crossA.observe(ConfigMap, { name: "external", namespace: "workl
 const otherTarget = crossB.manage(deployment("other"), { source });
 throws(() => watch(external).project("data").rollout(otherTarget), "cross-domain");
 throws(() => crossA.manage(new ConfigMap({ metadata: { name: "external", namespace: "workload" } }), { source }), "aliases observed");
-throws(() => domain().observe(Secret, { name: "elsewhere", namespace: "other", projection: ["data"], missing: "block-dependent-mutations", source }), "outside domain namespace");
+throws(() => domain().observe(Secret, { name: "elsewhere", namespace: "apsides-system", projection: ["data"], missing: "block-dependent-mutations", source }), "control namespace");
+{
+  const spanning = domain();
+  const here = spanning.manage(new ConfigMap({ metadata: { name: "shared", namespace: "workload" } }), { source });
+  const there = spanning.manage(new ConfigMap({ metadata: { name: "shared", namespace: "other" } }), { source });
+  equal(here.id, "configmap-shared", "the domain's own namespace is not part of a derived id");
+  equal(there.id, "configmap-other-shared", "another namespace is");
+  equal(spanning.toIR().resources.map((resource) => resource.namespace).sort().join(","), "other,workload", "one domain spans namespaces");
+  throws(() => spanning.manage(new ConfigMap({ metadata: { name: "own", namespace: "apsides-system" } }), { source }), "control namespace");
+}
 
 const missingProvenance = defineDomain({
   id: "missing-source",
@@ -649,113 +624,21 @@ throws(() => constrained.manage(new ConfigMap({ metadata: { name: "two", namespa
   equal(value.toIR().handlers.length, 3, "a rejected handler leaves no trace; the acyclic chain is kept");
 }
 
-const hardenedPod = (pod: unknown, container: unknown) => new Deployment({
-  metadata: { name: "api", namespace: "workload" },
-  spec: {
-    selector: { matchLabels: { app: "api" } },
-    template: {
-      metadata: { labels: { app: "api" } },
-      spec: {
-        securityContext: pod,
-        automountServiceAccountToken: false,
-        containers: [{ name: "api", image: "example.test/api", securityContext: container }],
-      },
-    },
-  },
+const claim = (spec = {}) => new PersistentVolumeClaim({
+  metadata: { name: "api-data", namespace: "workload" },
+  spec: { accessModes: ["ReadWriteOnce"], storageClassName: "replicated", resources: { requests: { storage: "20Gi" } }, ...spec },
 } as never);
-const nonRoot = { runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, seccompProfile: { type: "RuntimeDefault" } };
-const noEscalation = { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } };
-hardenedPod(nonRoot, noEscalation);
-throws(() => hardenedPod({ ...nonRoot, runAsUser: 0 }, noEscalation), "runAsUser");
-throws(() => hardenedPod({ ...nonRoot, runAsNonRoot: false }, noEscalation), "non-root");
-throws(() => hardenedPod({ ...nonRoot, seccompProfile: { type: "Unconfined" } }, noEscalation), "RuntimeDefault");
-throws(() => hardenedPod(nonRoot, { ...noEscalation, allowPrivilegeEscalation: true }), "no escalation");
-throws(() => hardenedPod(nonRoot, { ...noEscalation, capabilities: { drop: ["ALL"], add: ["SYS_ADMIN"] } }), "add");
-
-const scratch = { name: "scratch", emptyDir: { medium: "Memory", sizeLimit: "4Mi" } };
-const tmp = { name: "scratch", mountPath: "/tmp" };
-const probe = { path: "/flags", port: 8080 };
-const worker = {
-  name: "worker",
-  image: "example.test/worker",
-  command: ["/bin/serve"],
-  args: ["--port=8080"],
-  ports: [{ containerPort: 8080 }],
-  securityContext: { ...noEscalation, readOnlyRootFilesystem: true },
-  volumeMounts: [tmp],
-  readinessProbe: { httpGet: probe, periodSeconds: 3 },
-};
-const servingPod = (container = {}, volume: unknown = scratch) => new Deployment({
-  metadata: { name: "api", namespace: "workload" },
-  spec: {
-    selector: { matchLabels: { app: "api" } },
-    template: {
-      metadata: { labels: { app: "api" } },
-      spec: { volumes: [volume], containers: [{ ...worker, ...container }] },
-    },
-  },
-} as never);
-servingPod();
-
-const namedHealth = { httpGet: { path: "/", port: "http" } };
-const exposed = { containerPort: 8080, name: "http", protocol: "TCP" };
-const probed = (container: object, options = {}) => new Deployment({
-  metadata: { name: "api", namespace: "workload" },
-  spec: {
-    ...options,
-    selector: { matchLabels: { app: "api" } },
-    template: {
-      metadata: { labels: { app: "api" } },
-      spec: { containers: [{ name: "api", image: "example.test/api", ports: [exposed], ...container }] },
-    },
-  },
-} as never);
-for (const revisionHistoryLimit of [undefined, 0, 3, 2_147_483_647]) {
-  const chart = domain("guestbook");
-  chart.manage(probed({
-    readinessProbe: namedHealth, livenessProbe: { httpGet: probe },
-  }, revisionHistoryLimit === undefined ? {} : { revisionHistoryLimit }), { source });
-  const desired = chart.toIR().resources[0]!.desired as unknown as {
-    spec: { revisionHistoryLimit?: number; template: { spec: { containers: {
-      readinessProbe: typeof namedHealth; livenessProbe: { httpGet: typeof probe };
-    }[] } } };
-  };
-  const app = desired.spec.template.spec.containers[0]!;
-  equal(Object.hasOwn(desired.spec, "revisionHistoryLimit"), revisionHistoryLimit !== undefined, "preserve omission");
-  equal(desired.spec.revisionHistoryLimit, revisionHistoryLimit, "preserve rollback history");
-  equal(app.readinessProbe.httpGet.port, "http", "preserve port name");
-  equal(app.livenessProbe.httpGet.port, 8080, "preserve port number");
-  equal(Object.hasOwn(app.livenessProbe, "periodSeconds"), false, "leave probe defaults to Kubernetes");
+{
+  const storage = defineDomain({
+    id: "storage", namespace: "workload", controlNamespace: "apsides-system",
+    clusterBinding: "local-fixture", policyRef: "platform/test", enforcement: "api-bound",
+    budgets, prune: true, provenance: { inputs: [{ path: "domain.ts", sha256: "0".repeat(64) }] },
+  });
+  storage.manage(claim(), { source });
+  equal(storage.toIR().resources[0]!.lifecycle.deletionPolicy, "orphan", "prune never deletes a claim");
+  storage.manage(new PersistentVolumeClaim({
+    metadata: { name: "cache", namespace: "workload" },
+    spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: "1Gi" } } },
+  }), { source, deletionPolicy: "delete" });
+  equal(storage.toIR().resources[1]!.lifecycle.deletionPolicy, "delete", "a claim can opt in to deletion");
 }
-for (const revisionHistoryLimit of [-1, 2_147_483_648, 0.5, "3", null]) {
-  throws(() => probed({}, { revisionHistoryLimit }), "revisionHistoryLimit");
-}
-for (const field of ["readinessProbe", "livenessProbe"]) {
-  for (const name of ["123", "HTTP", "-bad", "bad-", "bad--port", "bad_port", "a".repeat(16)]) {
-    throws(() => probed({
-      ports: [{ ...exposed, name }], [field]: { httpGet: { path: "/", port: name } },
-    }), "TCP port");
-  }
-  for (const ports of [
-    [{ ...exposed, name: "other" }],
-    [{ ...exposed, protocol: "UDP" }],
-    [exposed, { ...exposed, containerPort: 80 }],
-  ]) throws(() => probed({ ports, [field]: namedHealth }), "TCP port");
-  throws(() => probed({ ports: [exposed, exposed], [field]: { httpGet: probe } }), "TCP port");
-  throws(() => probed({ [field]: { httpGet: { ...probe, host: "other" } } }), "host");
-  throws(() => probed({ [field]: { httpGet: { ...probe, httpHeaders: [] } } }), "httpHeaders");
-  throws(() => probed({ [field]: { exec: { command: ["probe"] } } }), "exec");
-  throws(() => probed({ [field]: { httpGet: probe, periodSeconds: 2_147_483_648 } }), "periodSeconds");
-  throws(() => probed({ [field]: { httpGet: { ...probe, path: "//other" } } }), "local path");
-}
-throws(() => servingPod({}, { name: "scratch", hostPath: { path: "/tmp" } }), "hostPath");
-throws(() => servingPod({}, { ...scratch, emptyDir: { medium: "Memory", sizeLimit: "0Mi" } }), "Mi limit");
-throws(() => servingPod({ volumeMounts: [{ ...tmp, subPath: "config" }] }), "subPath");
-throws(() => servingPod({ volumeMounts: [{ ...tmp, mountPath: "/etc" }] }), "at /tmp");
-throws(() => servingPod({ volumeMounts: [{ ...tmp, name: "wrong" }] }), "must match");
-throws(() => servingPod({ securityContext: { ...noEscalation, readOnlyRootFilesystem: false } }), "must be true");
-throws(() => servingPod({ command: [""] }), "invalid command");
-throws(() => servingPod({ args: ["bad\0word"] }), "invalid command");
-throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, host: "other" } } }), "host");
-throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, port: 80 } } }), "TCP port");
-throws(() => servingPod({ readinessProbe: { httpGet: { ...probe, path: "//other" } } }), "local path");

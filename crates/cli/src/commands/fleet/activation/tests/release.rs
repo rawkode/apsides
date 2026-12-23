@@ -104,6 +104,7 @@ fn assemble(folder: &Path, name: &str, signer: &Authority, actor: &Workload) -> 
         "surface.json",
         "ir-source-map.json",
         "capabilities.json",
+        "rbac.json",
     ] {
         fs::copy(artifact.join(file), root.join(file))?;
     }

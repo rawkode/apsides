@@ -210,6 +210,7 @@ pub fn read_release(root: &Path) -> Result<(ReleaseManifest, CompiledPlan, Vec<u
         "graphs.json",
         "test-plan.json",
         "capabilities.json",
+        "rbac.json",
         "ir-source-map.json",
         "surface.json",
         "apsides-controller",

@@ -107,7 +107,7 @@ impl PlatformClient {
             &resolved.plural,
         );
         let api: Api<DynamicObject> =
-            Api::namespaced_with(self.client.clone(), &resource.namespace, &api_resource);
+            crate::scoped_api(&self.client, &resource.namespace, &api_resource);
         let current = api.get(&resource.name).await?;
         if current.metadata.uid.as_ref() != Some(&approval.observed_uid)
             || current.metadata.resource_version.as_ref()

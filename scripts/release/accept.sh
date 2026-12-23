@@ -13,6 +13,7 @@ curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kin
 echo "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  $RUNNER_TEMP/kind" | sha256sum -c -
 chmod +x "$RUNNER_TEMP/kind"
 deno install --frozen
+deno run --allow-all packages/compiler/src/kubernetes.ts
 # Same locked declaration inputs as cuenv task acceptancePrepare.
 for example in examples/cnpg examples/cnpg/initial examples/cnpg/cleanup; do
     deno run --allow-all packages/compiler/src/crds.ts \

@@ -1,5 +1,5 @@
 //! Holds: `ValidatingAdmissionPolicy` objects that stop `aps deploy` at an
-//! exact point by denying the deployer's next write there.
+//! exact point by denying the next write there.
 //!
 //! A registry hold denies any update of the namespace registry by the
 //! deployer `ServiceAccount` while the stored registry (`oldObject`) records
@@ -7,8 +7,9 @@
 //! phase is admitted, because its old object is still at the phase before;
 //! every later registry write of that run is denied, so the run cannot move
 //! past the phase however it is scheduled. A reservation hold denies every
-//! registry update by the deployer. A deletion hold denies the deployer's
-//! DELETE of one named object.
+//! registry update by the deployer. A deletion hold denies the DELETE of one
+//! named object by every `ServiceAccount` in the control namespace except the
+//! deployer, so its deletion stays pending.
 //!
 //! Admission policies take effect asynchronously. Each hold therefore also
 //! matches a probe `ConfigMap` that nothing else writes, denied for everyone:
@@ -71,7 +72,7 @@ impl Hold {
         }
     }
 
-    /// Deny the deployer's DELETE of `name`, a `resource` of `api_group` in
+    /// Deny every controller's DELETE of `name`, a `resource` of `api_group` in
     /// `namespace`.
     #[must_use]
     pub fn deletion(objects: &Objects, control: &str, target: &Target<'_>) -> Self {
@@ -230,7 +231,7 @@ fn deletion_policy(control: &str, target: &Target<'_>) -> (Value, String) {
     } = target;
     let message = format!("acceptance hold: {resource} {namespace}/{name} is not deleted");
     let matches = format!(
-        "request.userInfo.username == '{}' && request.resource.resource == '{resource}' && request.namespace == '{namespace}' && request.name == '{name}'",
+        "request.userInfo.username.startsWith('system:serviceaccount:{control}:') && request.userInfo.username != '{}' && request.resource.resource == '{resource}' && request.namespace == '{namespace}' && request.name == '{name}'",
         deployer(control)
     );
     let policy = policy(
@@ -334,6 +335,8 @@ mod tests {
             json!({"apiGroups": ["postgresql.cnpg.io"], "apiVersions": ["v1"], "operations": ["DELETE"], "resources": ["backups"]})
         );
         let matches = text(spec, "/matchConditions/0/expression");
+        assert!(matches.contains("startsWith('system:serviceaccount:apsides-system:')"));
+        assert!(matches.contains("!= 'system:serviceaccount:apsides-system:ceiling-deployer'"));
         assert!(matches.contains("request.name == 'cleanup-backup'"));
         assert!(matches.contains(PROBE));
         assert_eq!(

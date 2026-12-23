@@ -1,4 +1,4 @@
-import { ConfigMap, Controller, Deployment, Fragment, On, defineNamespacedResource, useConfigMap, useHandlerOutput, useResourceRef, useSecret, type DataProjection, type DomainOptions, type ApsidesIR } from "./index.ts";
+import { ConfigMap, Controller, Deployment, Fragment, On, defineResource, useConfigMap, useHandlerOutput, useResourceRef, useSecret, type DataProjection, type DomainOptions, type ApsidesIR } from "./index.ts";
 import { jsxDEV } from "./jsx-dev-runtime.ts";
 import { renderExport } from "./compiler.ts";
 
@@ -47,7 +47,7 @@ assert(JSON.stringify(ir) === JSON.stringify(compile(root)), "independent render
 assert(!JSON.stringify(ir).includes("function"), "IR includes no callbacks");
 
 interface ClusterSpec { readonly instances: number; readonly storage: { readonly size: string } }
-const Cluster = defineNamespacedResource<ClusterSpec>({
+const Cluster = defineResource<{ readonly spec: ClusterSpec }>({
   apiVersion: "postgresql.cnpg.io/v1",
   kind: "Cluster",
   apiResource: { plural: "clusters", scope: "Namespaced", schemaSha256: `sha256:${"b".repeat(64)}` },
@@ -63,7 +63,7 @@ assert(custom.apiVersion === "postgresql.cnpg.io/v1" && custom.kind === "Cluster
 assert(custom.apiResource?.plural === "clusters" && custom.apiResource.scope === "Namespaced", "custom discovery descriptor is carried into IR");
 assert((custom.desired as unknown as { spec: { instances: number } }).spec.instances === 2, "typed custom spec lowers to plain JSON");
 assert(custom.source.line === 40 && custom.lifecycle.deletionPolicy === "delete", "custom JSX preserves source and lifecycle controls");
-throws(() => defineNamespacedResource({
+throws(() => defineResource({
   apiVersion: "postgresql.cnpg.io/v1",
   kind: "Cluster",
   apiResource: { plural: "clusters", scope: "Namespaced", schemaSha256: "sha256:bad" },
@@ -72,7 +72,7 @@ throws(() => compile(controller(element(Cluster, {
   metadata: { name: "database", namespace: "workload" },
   apiVersion: "forged/v1",
   spec: { instances: 2, storage: { size: "1Gi" } },
-}))), "unsupported field apiVersion");
+}))), "unsupported fields: apiVersion");
 throws(() => compile(controller(element(Cluster, {
   metadata: { name: "database", namespace: "workload" },
   spec: new Date(),
@@ -98,7 +98,6 @@ throws(() => compile(controller(element(Deployment, { ...deployment, rolloutOn: 
 throws(() => compile(controller(element(Deployment, { ...deployment, rolloutOn: [() => null] }))), "data projection");
 throws(() => compile(controller(element(Deployment, { ...deployment, rolloutOn: [{ data: "private" }] }))), "data projection");
 throws(() => compile(controller(element(ConfigMap, { ...config, onChange: () => null }))), "plain data");
-throws(() => compile(controller(element(ConfigMap, { ...config, unsupported: "field" }))), "unsupported");
 throws(() => compile(controller(element(() => {
   const secret = useSecret({ name: "secret" });
   return element(ConfigMap, { ...config, data: secret.data });

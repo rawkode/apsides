@@ -52,8 +52,14 @@ tasks: {
 		command: "python3"
 		args: ["tests/run_authoring_editor.py", "--aps", "target/debug/aps"]
 	}
-	packageCli: {command: "python3", args: ["scripts/package_cli.py", "--output", "work/aps-distribution", "--target-dir", "work/cli-package-target"]}
-	packageCliTest: {command: "python3", args: ["tests/test_package_cli.py"]}
+	// Installs for itself: packageCliRelocationTest depends on it, and a
+	// dependency chain two tasks deep makes cuenv's module evaluation time out.
+	packageCli: {
+		command: "sh"
+		args: ["-c", "deno install --frozen && deno run --allow-all packages/compiler/src/kubernetes.ts && python3 scripts/package_cli.py --output work/aps-distribution --target-dir work/cli-package-target"]
+		env: {CI: "1"}
+	}
+	packageCliTest: {dependsOn: [install], command: "python3", args: ["tests/test_package_cli.py"]}
 	packageCliRelocationTest: {
 		dependsOn: [packageCli]
 		command: "sh"
@@ -119,9 +125,9 @@ tasks: {
 		args: ["-c", "sh scripts/reactor_fixture.sh examples/web-application/program.tsx work/reactor && rm -rf work/reactor/results && target/debug/aps test --cluster --release work/reactor/release --fixture-image work/reactor/fixture-image.tar --output work/reactor/results"]
 	}
 	// Builds and signs the releases the acceptance suite deploys (the CNPG
-	// initial, successor and cleanup examples, cnpg-owner, handler-output
-	// and the twelve-handler shop), fetches the pinned CNPG operator manifest and
-	// writes
+	// initial, successor and cleanup examples, cnpg-owner, handler-output,
+	// the twelve-handler shop and the cluster-wide pair), fetches the pinned
+	// CNPG operator manifest and writes
 	// work/acceptance/inputs.json. Generates the CNPG types itself rather than
 	// depending on the types tasks: a dependency chain two tasks deep makes
 	// cuenv's module evaluation time out. Needs podman or Docker,
@@ -161,7 +167,7 @@ tasks: {
 	}
 	acceptanceCleanupTest: {
 		command: "sh"
-		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture cleanup::"]
+		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture cleanup:: cluster_wide::"]
 	}
 	acceptanceReactiveTest: {
 		command: "sh"
@@ -234,7 +240,11 @@ tasks: {
 		command: "deno"
 		args: ["task", "--cwd", "docs", "dev"]
 	}
-	install: {command: "deno", args: ["install", "--frozen"], env: {CI: "1"}}
+	install: {
+		command: "sh"
+		args: ["-c", "deno install --frozen && deno run --allow-all packages/compiler/src/kubernetes.ts"]
+		env: {CI: "1"}
+	}
 	// aps compile locks the generated controller offline against the workspace
 	// Cargo.lock, so every crate for every platform must be fetched, not only
 	// those this host builds.

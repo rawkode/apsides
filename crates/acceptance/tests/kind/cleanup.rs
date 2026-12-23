@@ -31,8 +31,8 @@ const PENDING: &str = "cleanup remains pending";
 const REPLACEMENT: &str = "cleanup refuses to delete a replacement UID";
 
 /// Spec §28 "Delete the last resource of a type" and "Hold deletion with a
-/// finalizer": with a test-owned finalizer on the claimed `Backup`, `aps
-/// deploy` of the successor deletes it and reports cleanup pending while the
+/// finalizer": with a test-owned finalizer on the claimed `Backup`, the
+/// successor's controller deletes it and `aps deploy` reports cleanup pending while the
 /// finalizer remains (`aps` is then killed rather than left to its 300 s loop).
 /// Once the finalizer's owner removes it, rerunning `aps deploy` commits, the
 /// `Backup` is gone, an unclaimed `Backup` of the same type is untouched, and
@@ -47,14 +47,14 @@ async fn cleanup_waits_for_a_finalizer_then_commits() -> Result {
         )?;
         let (platform, original, control_uid) = predecessor_committed(scenario, &pair).await?;
         finalizer_held(scenario, &pair, &platform, &original).await?;
-        unrelated_preserved(scenario, &platform, &control_uid).await
+        unrelated_preserved(scenario, &platform, &control_uid, false).await
     })
     .await
 }
 
 /// Spec §28 "Replace a cleanup target's UID": after the successor's cleanup
 /// has pinned the claimed `Backup`'s UID (held in Cleaning by an admission
-/// policy denying the deployer's DELETE), the `Backup` is deleted and
+/// policy denying the controller's DELETE), the `Backup` is deleted and
 /// recreated. Rerunning `aps deploy` must refuse to delete the new UID, keep
 /// the claim Releasing for the original UID in Cleaning, leave the registry
 /// unchanged and the replacement untouched, preserve the unclaimed `Backup`
@@ -69,7 +69,7 @@ async fn cleanup_refuses_a_replacement_uid() -> Result {
         )?;
         let (platform, original, control_uid) = predecessor_committed(scenario, &pair).await?;
         replacement_refused(scenario, &pair, &platform, &original).await?;
-        unrelated_preserved(scenario, &platform, &control_uid).await
+        unrelated_preserved(scenario, &platform, &control_uid, true).await
     })
     .await
 }
@@ -270,24 +270,37 @@ async fn replacement_refused(
     let installed = hold.activate().await?;
     let transition = next_transition(platform).await?;
 
-    note("deploying the successor until its cleanup delete is denied");
-    let run = scenario
-        .deploy(platform, &pair.successor.root, "deploy-successor-held")
-        .await?;
+    note("deploying the successor until its controller's delete is denied");
+    let mut running = scenario.spawn(platform, &pair.successor.root).await?;
+    let pending = wait::until(
+        "the controller's denied delete to leave cleanup pending",
+        Duration::from_secs(280),
+        async || {
+            if running.exited()?.is_some() {
+                return Ok(Some(()));
+            }
+            Ok(
+                (running.stderr().contains(PENDING) && removal_denied(&objects).await?)
+                    .then_some(()),
+            )
+        },
+    )
+    .await;
+    let (stop, output) = running.kill().await?;
+    scenario.document("deploy-successor-held", &output);
     let registry = platform.registry().await?.value;
     let phase = registry
         .transitions
         .get(&transition)
         .map(|stored| stored.record.phase);
-    let denied = hold.denied(&run.stderr);
     let pinned = releasing(&registry.claims, &transition, uid);
     ensure(
-        !run.success && denied && phase == Some(Phase::Cleaning) && pinned,
+        stop == Ending::Killed && phase == Some(Phase::Cleaning) && pinned,
         format!(
-            "unexpected deletion hold result for {transition} (success {}, hold denial {denied}, phase {phase:?}, original UID pinned {pinned}). See aps-deploy-successor-held.stderr.log",
-            run.success
+            "unexpected deletion hold result for {transition} ({stop:?}, phase {phase:?}, original UID pinned {pinned}). See aps-deploy-successor-held.stderr.log"
         ),
     )?;
+    pending?;
 
     note("replacing the claimed Backup");
     let replacement_uid = replace_backup(&objects, pair, uid).await?;
@@ -331,6 +344,21 @@ async fn replacement_refused(
         }),
     );
     Ok(())
+}
+
+/// Whether the controller reports that the API server denied its delete.
+async fn removal_denied(objects: &Objects) -> Result<bool> {
+    let inventory = objects
+        .get(
+            "v1",
+            "ConfigMap",
+            Some(CONTROL_NAMESPACE),
+            &format!("apsides-inventory-{DOMAIN}"),
+        )
+        .await?;
+    Ok(inventory.is_some_and(|inventory| {
+        text(&inventory, "/data/state.json").contains("\"reasonCode\":\"removal-unavailable\"")
+    }))
 }
 
 /// Delete the claimed `Backup` while it still has `uid` and recreate it
@@ -381,12 +409,14 @@ fn releasing(claims: &[ProtectedClaim], transition: &str, uid: &str) -> bool {
             && claim.state == ClaimState::Releasing && claim.uid.as_deref() == Some(uid))
 }
 
-/// The unclaimed `Backup` is untouched and the successor's workload Role
-/// grants nothing on `Backup`s.
+/// The unclaimed `Backup` is untouched, the successor's workload Role grants
+/// nothing on `Backup`s, and its separate access to remove the claimed one is
+/// bound only while that removal is `unfinished`.
 async fn unrelated_preserved(
     scenario: &mut Scenario<'_>,
     platform: &Platform,
     control_uid: &str,
+    unfinished: bool,
 ) -> Result {
     let objects = scenario.objects.clone();
     let unclaimed = backup(&objects, UNCLAIMED)
@@ -406,7 +436,23 @@ async fn unrelated_preserved(
         .max_by_key(|stored| stored.allocation().sequence)
         .map(|stored| stored.allocation().service_account_name.clone())
         .ok_or_else(|| Error::Check("no successor transition".into()))?;
-    let roles = runtime_roles(&objects, &account).await?;
+    let removals = format!("{account}-removals");
+    let (removal_roles, roles): (Vec<_>, Vec<_>) = bound_roles(&objects, &account)
+        .await?
+        .into_iter()
+        .partition(|role| text(role, "/metadata/name") == removals);
+    ensure(
+        removal_roles.len() == usize::from(unfinished),
+        "the successor's access to remove the Backup does not match its transition",
+    )?;
+    ensure(
+        !roles.is_empty() && !roles.iter().any(grants_backups),
+        "the successor has no workload Role, or one granting Backup access",
+    )?;
+    let roles = roles
+        .iter()
+        .map(|role| text(role, "/metadata/name"))
+        .collect::<Vec<_>>();
     scenario.recorder.check(
         "unclaimed-backup-preserved-and-no-backup-access",
         &json!({
@@ -418,25 +464,15 @@ async fn unrelated_preserved(
     Ok(())
 }
 
-/// The names of the workload Roles bound to `account`, after checking none
-/// grants anything on `Backup`s.
-async fn runtime_roles(objects: &Objects, account: &str) -> Result<Vec<String>> {
+/// The workload Roles bound to `account`, by name.
+async fn bound_roles(objects: &Objects, account: &str) -> Result<Vec<Value>> {
+    let api = "rbac.authorization.k8s.io/v1";
     let roles = objects
-        .list(
-            "rbac.authorization.k8s.io/v1",
-            "Role",
-            Some(WORKLOAD_NAMESPACE),
-            None,
-        )
+        .list(api, "Role", Some(WORKLOAD_NAMESPACE), None)
         .await?;
-    let mut names = Vec::new();
+    let mut found = Vec::new();
     for binding in objects
-        .list(
-            "rbac.authorization.k8s.io/v1",
-            "RoleBinding",
-            Some(WORKLOAD_NAMESPACE),
-            None,
-        )
+        .list(api, "RoleBinding", Some(WORKLOAD_NAMESPACE), None)
         .await?
     {
         let bound = binding["subjects"]
@@ -457,37 +493,33 @@ async fn runtime_roles(objects: &Objects, account: &str) -> Result<Vec<String>> 
             .find(|role| text(role, "/metadata/name") == name)
             .filter(|_| binding["roleRef"]["kind"] == "Role")
             .ok_or_else(|| Error::Check("a successor binding names no workload Role".into()))?;
-        let grants_backups = role["rules"].as_array().into_iter().flatten().any(|rule| {
-            let group = rule["apiGroups"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|group| group == "*" || group == CLEANUP_GROUP);
-            let resource = rule["resources"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .any(|resource| {
-                    resource == "*"
-                        || resource == CLEANUP_RESOURCE
-                        || resource.starts_with("backups/")
-                        || resource.starts_with("*/")
-                });
-            group && resource
-        });
-        ensure(
-            !grants_backups,
-            "the successor's workload Role grants Backup access",
-        )?;
-        names.push(name.to_owned());
+        found.push(role.clone());
     }
-    ensure(
-        !names.is_empty(),
-        "the successor has no workload Role binding",
-    )?;
-    names.sort();
-    Ok(names)
+    found.sort_by_key(|role| text(role, "/metadata/name").to_owned());
+    Ok(found)
+}
+
+/// Whether `role` grants anything on `Backup`s.
+fn grants_backups(role: &Value) -> bool {
+    role["rules"].as_array().into_iter().flatten().any(|rule| {
+        let group = rule["apiGroups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|group| group == "*" || group == CLEANUP_GROUP);
+        let resource = rule["resources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|resource| {
+                resource == "*"
+                    || resource == CLEANUP_RESOURCE
+                    || resource.starts_with("backups/")
+                    || resource.starts_with("*/")
+            });
+        group && resource
+    })
 }
 
 async fn backup(objects: &Objects, name: &str) -> Result<Option<Value>> {

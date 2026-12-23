@@ -3,7 +3,7 @@ import { fixtureInputData } from "../../kubernetes/src/model.ts";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Source = { file: string; line: number; column: number };
-type Resource = { force?: boolean; id: string; kind: string; namespace: string; source: Source; desired: Record<string, Json> };
+type Resource = { force?: boolean; id: string; kind: string; namespace?: string; source: Source; desired: Record<string, Json> };
 type Input = { id: string; name: string; namespace: string; kind: "ConfigMap" | "Secret"; mode: "managed" | "observed" | "output"; managedResourceId?: string; sensitive: boolean; source: Source };
 type Reaction = { id: string; op: "rollout"; inputs: string[]; target: string; source: Source };
 type EgressHost = { host: string; port: number };
@@ -60,7 +60,7 @@ export const buildFixtureOutputs = (ir: ProductionIr) => {
   const fixtureDigest = digest(canonicalString(fixtureIr));
   if (productionDigest === fixtureDigest) throw new Error("fixture IR must have an identity distinct from production IR");
   const changes = diff(ir, fixtureIr);
-  const allowed = /^\/resources\/\d+\/desired\/spec\/template\/spec\/containers\/\d+\/(image|imagePullPolicy)$/;
+  const allowed = /^\/resources\/\d+\/desired\/spec\/template\/spec\/(containers|initContainers)\/\d+\/(image|imagePullPolicy)$/;
   for (const change of changes) {
     if (change.path !== "/testOnly" && !allowed.test(change.path)) throw new Error(`fixture overlay changes unsupported field ${change.path}`);
   }
@@ -78,7 +78,7 @@ export const buildFixtureOutputs = (ir: ProductionIr) => {
     },
     limitations: [
       "Fixture images check basic rollout and Pod readiness. Application behavior requires a separate test.",
-      "Every declared container is substituted. Commands, arguments, readiness or liveness probes and unavailable environment keys require a compatible fixture. The generic cluster runner refuses them before cluster creation. Service accounts, mounts and resource requirements are preserved.",
+      "Every declared container is substituted. Commands, arguments, health probes, init containers, mounted volumes and unavailable environment keys require a compatible fixture. The generic cluster runner refuses them before cluster creation. Service accounts, mounts and resource requirements are preserved.",
     ],
   };
   const catalogue = fixtureCatalogue(FIXTURE_IMAGE);
@@ -243,7 +243,8 @@ const deploymentContainers = (resource: Resource): Record<string, Json>[] => {
   const spec = expectRecord(resource.desired.spec, `${resource.id}.spec`);
   const template = expectRecord(spec.template, `${resource.id}.spec.template`);
   const podSpec = expectRecord(template.spec, `${resource.id}.spec.template.spec`);
-  return expectArray(podSpec.containers, `${resource.id} containers`).map((value, index) => expectRecord(value, `${resource.id} container ${index}`) as Record<string, Json>);
+  const init = podSpec.initContainers === undefined ? [] : expectArray(podSpec.initContainers, `${resource.id} initContainers`);
+  return [...init, ...expectArray(podSpec.containers, `${resource.id} containers`)].map((value, index) => expectRecord(value, `${resource.id} container ${index}`) as Record<string, Json>);
 };
 
 const diff = (before: unknown, after: unknown, path = ""): { op: "add" | "remove" | "replace"; path: string; before?: Json; after?: Json }[] => {

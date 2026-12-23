@@ -54,6 +54,10 @@ SCENARIOS = {
         "replacement-uid-refused-with-original-claim-retained",
         "unclaimed-backup-preserved-and-no-backup-access",
     },
+    "cluster-wide": {
+        "controller-applied-every-object",
+        "controller-deleted-only-what-the-program-dropped",
+    },
     "handler-output": {
         "1-first-invocation-writes-exactly-its-keys",
         "1-chained-handler-summarizes-the-committed-output",

@@ -4,7 +4,8 @@
 //! they stay readable and formattable as the languages they are. They sit
 //! inside `src/` because the distribution source closure is exactly the tracked
 //! `crates/*/src` tree. The SDK is embedded from the canonical authoring
-//! package; init never copies it out of an installed tree.
+//! package. Its generated Kubernetes modules are not in Git, so init copies those
+//! from the compiler assets.
 
 pub(super) const PROJECT_FILES: &[(&str, &str)] = &[
     ("program.tsx", include_str!("templates/program.tsx")),

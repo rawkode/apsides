@@ -58,6 +58,13 @@ const KINDS: &[(&str, &str, &str, bool)] = &[
         "customresourcedefinitions",
         false,
     ),
+    (
+        "scheduling.k8s.io/v1",
+        "PriorityClass",
+        "priorityclasses",
+        false,
+    ),
+    ("acceptance.apsides.dev/v1", "Widget", "widgets", true),
     ("postgresql.cnpg.io/v1", "Cluster", "clusters", true),
     ("postgresql.cnpg.io/v1", "Backup", "backups", true),
     (

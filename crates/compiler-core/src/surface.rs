@@ -327,25 +327,19 @@ fn images(plan: &CompiledPlan) -> Vec<SurfaceImage> {
         .ir
         .resources
         .iter()
-        .filter(|resource| resource.kind == "Deployment")
-        .flat_map(|resource| {
-            resource
-                .desired
-                .pointer("/spec/template/spec/containers")
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|container| {
-                    let name = container.get("name")?.as_str()?.to_owned();
-                    let image = container.get("image")?.as_str()?.to_owned();
-                    let pinned = image.contains("@sha256:");
-                    Some(SurfaceImage {
-                        resource: resource.id.clone(),
-                        container: name,
-                        image,
-                        pinned,
-                    })
+        .filter_map(|resource| Some((resource, crate::effects::pod_spec(resource)?)))
+        .flat_map(|(resource, pod)| {
+            crate::effects::pod_containers(pod).filter_map(|container| {
+                let name = container.get("name")?.as_str()?.to_owned();
+                let image = container.get("image")?.as_str()?.to_owned();
+                let pinned = image.contains("@sha256:");
+                Some(SurfaceImage {
+                    resource: resource.id.clone(),
+                    container: name,
+                    image,
+                    pinned,
                 })
+            })
         })
         .collect();
     rows.sort_by(|a, b| (&a.resource, &a.container).cmp(&(&b.resource, &b.container)));

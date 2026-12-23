@@ -1,6 +1,6 @@
 //! Required API access for the fixed deployment executor. This report neither
 //! grants RBAC nor claims that authorization or admission will allow a request.
-use crate::{Result, invalid};
+use crate::{Result, invalid, removal::removal_role_name};
 use compiler_core::Capability;
 use deploy::{TransitionPlan, plan_transition};
 use serde::Serialize;
@@ -54,6 +54,11 @@ struct Requests {
     creates: BTreeSet<CreationTarget>,
 }
 
+/// Access outside any namespace is reported as cluster access.
+fn scope(namespace: &str) -> Option<&str> {
+    (!namespace.is_empty()).then_some(namespace)
+}
+
 impl Requests {
     fn add(
         &mut self,
@@ -73,10 +78,11 @@ impl Requests {
     }
 
     fn stage(&mut self, namespace: &str, group: &str, resource: &str, name: &str) {
-        self.add(Some(namespace), group, resource, "get", Some(name));
+        let scope = scope(namespace);
+        self.add(scope, group, resource, "get", Some(name));
         // Top-level POST authorization cannot restrict names. Admission must
         // constrain the exact objects whose intended names are reported below.
-        self.add(Some(namespace), group, resource, "create", None);
+        self.add(scope, group, resource, "create", None);
         self.creates.insert(CreationTarget {
             namespace: namespace.into(),
             api_group: group.into(),
@@ -92,7 +98,7 @@ impl Requests {
         );
         if capability.names.is_empty() {
             self.add(
-                Some(&capability.namespace),
+                scope(&capability.namespace),
                 &capability.api_group,
                 &resource,
                 &capability.verb,
@@ -101,7 +107,7 @@ impl Requests {
         } else {
             for name in &capability.names {
                 self.add(
-                    Some(&capability.namespace),
+                    scope(&capability.namespace),
                     &capability.api_group,
                     &resource,
                     &capability.verb,
@@ -128,11 +134,9 @@ pub fn deployment_permissions(plan: &TransitionPlan) -> Result<DeploymentPermiss
     }
     let mut requests = Requests::default();
     control_state(plan, &mut requests)?;
-    let roles = stage_generation(plan, &mut requests);
+    let mut roles = stage_generation(plan, &mut requests);
     previous_generation(plan, &mut requests);
-    for capability in &plan.cleanup_capabilities {
-        requests.capability(capability);
-    }
+    roles.extend(removal_access(plan, &mut requests));
     for intent in &plan.request.ownership_intents {
         requests.add(
             Some(crate::OWNERSHIP_INTENT_NAMESPACE),
@@ -144,7 +148,7 @@ pub fn deployment_permissions(plan: &TransitionPlan) -> Result<DeploymentPermiss
         let id = &intent.approval.identity;
         for verb in ["get", "patch"] {
             requests.add(
-                Some(&id.namespace),
+                scope(&id.namespace),
                 &id.api_group,
                 &id.resource,
                 verb,
@@ -246,18 +250,55 @@ fn stage_generation(plan: &TransitionPlan, requests: &mut Requests) -> Vec<RoleD
     }
     requests.add(Some(control), "apps", "deployments", "update", Some(name));
     requests.stage(control, "", "services", &proxy);
+    delegate(&plan.request.next.compiled.capabilities, name, requests)
+}
+
+/// The Role that lets the new controller delete what the program dropped, held
+/// by the deployer because it grants it, and unbound at commit.
+fn removal_access(plan: &TransitionPlan, requests: &mut Requests) -> Vec<RoleDelegation> {
+    for capability in &plan.cleanup_capabilities {
+        requests.capability(capability);
+    }
+    let name = removal_role_name(&plan.generation_reservation.service_account_name);
+    let delegations = delegate(&plan.cleanup_capabilities, &name, requests);
+    for delegation in &delegations {
+        let resource = role_resources(&delegation.namespace)[1];
+        requests.add(
+            scope(&delegation.namespace),
+            "rbac.authorization.k8s.io",
+            resource,
+            "delete",
+            Some(&name),
+        );
+    }
+    delegations
+}
+
+const fn role_resources(namespace: &str) -> [&'static str; 2] {
+    if namespace.is_empty() {
+        ["clusterroles", "clusterrolebindings"]
+    } else {
+        ["roles", "rolebindings"]
+    }
+}
+
+fn delegate(
+    capabilities: &[Capability],
+    name: &str,
+    requests: &mut Requests,
+) -> Vec<RoleDelegation> {
     let mut namespaces: BTreeMap<String, Vec<Capability>> = BTreeMap::new();
-    for capability in &plan.request.next.compiled.capabilities {
+    for capability in capabilities {
         namespaces
             .entry(capability.namespace.clone())
             .or_default()
             .push(capability.clone());
     }
     namespaces.into_iter().map(|(namespace, capabilities)| {
-        for resource in ["roles", "rolebindings"] {
+        for resource in role_resources(&namespace) {
             requests.stage(&namespace, "rbac.authorization.k8s.io", resource, name);
         }
-        RoleDelegation { namespace, role_name: name.clone(), granted_capabilities: capabilities,
+        RoleDelegation { namespace, role_name: name.to_owned(), granted_capabilities: capabilities,
             create_requirement: "hold all granted capabilities in this scope OR be authorized to escalate the Role",
             bind_requirement: "hold all granted capabilities in this scope OR be authorized to bind the Role" }
     }).collect()
@@ -288,11 +329,16 @@ fn previous_generation(plan: &TransitionPlan, requests: &mut Requests) {
     // kube-core 4.2's WebSocket exec request uses HTTP GET, not POST.
     requests.add(Some(control), "", "pods/exec", "get", None);
     for namespace in &previous.retirement_role_binding_namespaces {
+        let resource = if namespace.is_empty() {
+            "clusterrolebindings"
+        } else {
+            "rolebindings"
+        };
         for verb in ["get", "delete"] {
             requests.add(
-                Some(namespace),
+                scope(namespace),
                 "rbac.authorization.k8s.io",
-                "rolebindings",
+                resource,
                 verb,
                 Some(name),
             );
@@ -300,7 +346,7 @@ fn previous_generation(plan: &TransitionPlan, requests: &mut Requests) {
     }
     for resource in &previous.inventory.resources {
         requests.add(
-            Some(&resource.identity.namespace),
+            scope(&resource.identity.namespace),
             &resource.identity.api_group,
             &resource.identity.resource,
             "get",

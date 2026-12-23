@@ -77,7 +77,7 @@ pub fn preview_permissions(plan: &TransitionPlan) -> Result<PreviewPermissions> 
         let identity = resource.identity;
         for verb in ["list", "patch"] {
             required.insert(ResourceAccess {
-                namespace: Some(identity.namespace.clone()),
+                namespace: (!identity.namespace.is_empty()).then(|| identity.namespace.clone()),
                 api_group: identity.api_group.clone(),
                 resource: identity.resource.clone(),
                 verb: verb.into(),
@@ -86,11 +86,11 @@ pub fn preview_permissions(plan: &TransitionPlan) -> Result<PreviewPermissions> 
         }
         if allows_create(&plan.request.next.compiled.capabilities, &identity) {
             required.insert(ResourceAccess {
-                namespace: Some(identity.namespace.clone()),
+                namespace: (!identity.namespace.is_empty()).then(|| identity.namespace.clone()),
                 api_group: identity.api_group.clone(),
                 resource: identity.resource.clone(),
                 verb: "create".into(),
-                resource_names: Vec::new(),
+                resource_names: vec![identity.name.clone()],
             });
             creates.insert(CreationTarget {
                 namespace: identity.namespace.clone(),
@@ -136,6 +136,7 @@ fn allows_create(capabilities: &[compiler_core::Capability], identity: &ReviewId
             && capability.api_group == identity.api_group
             && capability.resource == identity.resource
             && capability.subresource.is_none()
+            && capability.names.contains(&identity.name)
     })
 }
 
@@ -210,7 +211,7 @@ mod tests {
             api_group: String::new(),
             resource: "configmaps".into(),
             verb: "create".into(),
-            resource_names: vec![],
+            resource_names: vec!["config".into()],
         }));
         assert!(permissions.required_resources.contains(&ResourceAccess {
             namespace: Some("control".into()),

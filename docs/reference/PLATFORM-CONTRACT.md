@@ -190,9 +190,12 @@ new generation CA. A live Kubernetes mTLS lifecycle test remains separate eviden
 `activate_upgrade` independently rechecks protected policy, next proxy identity,
 old terminal epoch and retired credentials, then transfers approved claims,
 publishes activation and resets only the generation-bound inventory before starting
-the next controller. `commit_upgrade` invokes actual cleanup internally and uses
-one fresh registry CAS to release only completed claims. Caller-supplied cleanup
-receipts cannot commit a transition.
+the next controller. The activation also names
+the objects the controller must delete, each with its protected UID.
+`commit_upgrade` reads those objects itself, waits until they are gone, removes
+them from the activation, unbinds the Role that allowed the deletions and uses one
+fresh registry CAS to release only completed claims. Neither the controller's
+report nor caller-supplied receipts can commit a transition.
 
 Every activation/resume checks the staged service account and exact derived Roles
 and RoleBindings, including their recorded UIDs and current semantic contents.

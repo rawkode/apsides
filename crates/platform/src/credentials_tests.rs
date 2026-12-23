@@ -52,7 +52,7 @@ fn identity(
 }
 
 fn validate(identity: &DeploymentIdentity) -> Result<()> {
-    identity.validate("example", "cluster-a", "workload")
+    identity.validate("example", "cluster-a", "control")
 }
 
 #[test]
@@ -72,6 +72,7 @@ fn v2_opt_out_or_known_profile_are_valid_and_other_schemas_are_not() -> Result<(
     );
     let all_managed_targets = preview(vec![
         review_target("configmaps", "workload", "settings"),
+        review_target("persistentvolumeclaims", "workload", "data"),
         review_target("services", "workload", "service"),
         deployment_target("workload", "controller"),
     ]);
@@ -132,21 +133,21 @@ fn preview_targets_are_closed_scoped_sorted_unique_and_bounded() {
             "settings",
         )])),
     );
-    assert!(valid.validate("other", "cluster-a", "workload").is_err());
+    assert!(valid.validate("other", "cluster-a", "control").is_err());
     assert!(
         valid
-            .validate("example", "other-cluster", "workload")
+            .validate("example", "other-cluster", "control")
             .is_err()
     );
-    assert!(valid.validate("example", "cluster-a", "other").is_err());
+    assert!(valid.validate("example", "cluster-a", "workload").is_err());
 
     let invalid_targets = [
-        vec![review_target("configmaps", "other", "settings")],
-        vec![review_target("secrets", "workload", "settings")],
+        vec![review_target("configmaps", "control", "settings")],
+        vec![review_target("Secrets", "workload", "settings")],
         vec![review_target("configmaps", "workload", "Invalid")],
         vec![ReviewIdentity {
-            api_group: "apps".into(),
-            resource: "configmaps".into(),
+            api_group: "Apps".into(),
+            resource: "deployments".into(),
             namespace: "workload".into(),
             name: "settings".into(),
         }],

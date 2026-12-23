@@ -190,7 +190,7 @@ fn validate_generation_history(request: &DeploymentRequest) -> Result<()> {
         }
         let mut prior_namespace: Option<&str> = None;
         for namespace in &previous.retirement_role_binding_namespaces {
-            if !valid_namespace(namespace)
+            if !(namespace.is_empty() || valid_namespace(namespace))
                 || prior_namespace.is_some_and(|prior| prior >= namespace.as_str())
             {
                 return Err(Error::Plan(
@@ -256,7 +256,7 @@ fn claims<'a>(
     Ok(claims)
 }
 
-fn valid_namespace(value: &str) -> bool {
+pub(crate) fn valid_namespace(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 63
         && value
@@ -278,15 +278,9 @@ fn bounded_identity(identity: &ResourceIdentity) -> bool {
             .api_group
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
-        && [&identity.resource, &identity.namespace, &identity.name]
-            .iter()
-            .all(|value| {
-                !value.is_empty()
-                    && value.len() <= 253
-                    && value.bytes().all(|b| {
-                        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.')
-                    })
-            })
+        && (identity.namespace.is_empty() || valid_namespace(&identity.namespace))
+        && valid_namespace(&identity.resource)
+        && compiler_core::valid_object_name(&identity.api_group, &identity.name)
 }
 
 fn cleanup_capability(id: &ResourceIdentity, verb: &str) -> Capability {
@@ -298,6 +292,13 @@ fn cleanup_capability(id: &ResourceIdentity, verb: &str) -> Capability {
         verb: verb.into(),
         names: vec![id.name.clone()],
     }
+}
+
+/// Whether the cleanup ceiling lets a controller find and delete `identity`.
+#[must_use]
+pub fn removal_allowed(identity: &ResourceIdentity, ceiling: &PermissionCeiling) -> bool {
+    let capabilities = ["get", "delete"].map(|verb| cleanup_capability(identity, verb));
+    cleanup_allowed(&capabilities, ceiling).is_ok()
 }
 
 fn cleanup_allowed(capabilities: &[Capability], ceiling: &PermissionCeiling) -> Result<()> {

@@ -74,37 +74,42 @@ fn pointer(value: &str) -> bool {
 }
 
 fn resource_api(resource: &ReviewResource) -> Result<compiler_core::ResolvedApiResource> {
-    if resource.kind == "Secret" {
-        return Err(Error::Invalid("review resource API"));
-    }
-    let builtin = match resource.kind.as_str() {
-        "ConfigMap" => Some(("v1", "", "configmaps")),
-        "Service" => Some(("v1", "", "services")),
-        "Deployment" => Some(("apps/v1", "apps", "deployments")),
-        _ => None,
-    };
-    let (api_group, plural) = match (builtin, &resource.api_resource) {
-        (Some((api_version, api_group, plural)), None) if resource.api_version == api_version => {
-            (api_group, plural)
-        }
+    let builtin = compiler_core::builtin_api(&resource.kind)
+        .filter(|(api_version, ..)| *api_version == resource.api_version);
+    let (api_group, plural, scope) = match (builtin, &resource.api_resource) {
+        (Some((_, api_group, plural)), None) => (
+            api_group,
+            plural,
+            compiler_core::ApiResourceScope::Namespaced,
+        ),
         (
             None,
             Some(ReviewApiResourceMapping {
                 plural,
-                scope: ReviewApiResourceScope::Namespaced,
+                scope,
                 schema_sha256,
             }),
-        ) if super::encoding::valid_digest(schema_sha256) => {
-            let api_group = resource
+        ) if super::encoding::valid_digest(schema_sha256) => (
+            resource
                 .api_version
                 .split_once('/')
-                .map_or("", |(group, _)| group);
-            (api_group, plural.as_str())
-        }
+                .map_or("", |(group, _)| group),
+            plural.as_str(),
+            match scope {
+                ReviewApiResourceScope::Namespaced => compiler_core::ApiResourceScope::Namespaced,
+                ReviewApiResourceScope::Cluster => compiler_core::ApiResourceScope::Cluster,
+            },
+        ),
         _ => return Err(Error::Invalid("review resource API")),
     };
-    compiler_core::resolve_namespaced_api(&resource.api_version, &resource.kind, api_group, plural)
-        .map_err(|_| Error::Invalid("review resource API"))
+    compiler_core::resolve_api(
+        &resource.api_version,
+        &resource.kind,
+        api_group,
+        plural,
+        scope,
+    )
+    .map_err(|_| Error::Invalid("review resource API"))
 }
 
 pub(super) fn validate(value: &ReviewMetadata) -> Result<()> {
@@ -132,8 +137,13 @@ pub(super) fn validate(value: &ReviewMetadata) -> Result<()> {
                 && previous_identity.is_none_or(|old| old < identity)
                 && identity.api_group == mapping.api_group
                 && identity.resource == mapping.plural
-                && identity.namespace == scope.workload_namespace
-                && name(&identity.name)
+                && match mapping.scope {
+                    compiler_core::ApiResourceScope::Namespaced => {
+                        scope.manages(&identity.namespace)
+                    }
+                    compiler_core::ApiResourceScope::Cluster => identity.namespace.is_empty(),
+                }
+                && compiler_core::valid_object_name(&identity.api_group, &identity.name)
                 && source(&resource.source)
                 && sorted(&resource.apply_fields)
                 && resource.apply_fields.iter().all(|path| pointer(path)),
@@ -175,7 +185,7 @@ fn validate_outputs(value: &ReviewMetadata) -> Result<BTreeSet<&String>> {
                 && previous.is_none_or(|old| old < &output.id)
                 && ids.insert(&output.id)
                 && name(&output.name)
-                && output.namespace == value.scope.claim_scope.workload_namespace,
+                && value.scope.claim_scope.manages(&output.namespace),
             "review output identity or order",
         )?;
         previous = Some(&output.id);
@@ -234,7 +244,7 @@ fn validate_inputs(
                 && input.api_version == "v1"
                 && matches!(input.kind.as_str(), "ConfigMap" | "Secret")
                 && name(&input.name)
-                && input.namespace == value.scope.claim_scope.workload_namespace
+                && value.scope.claim_scope.manages(&input.namespace)
                 && input.projection == ["data"]
                 && input.missing == "block-dependent-mutations"
                 && input.sensitive == (input.kind == "Secret")

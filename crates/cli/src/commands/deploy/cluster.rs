@@ -134,7 +134,8 @@ fn require_minimum_server_version(
 async fn compatibility(client: &Client, plan: &CompiledPlan) -> Result<Value> {
     let version = client.apiserver_version().await?;
     require_minimum_server_version(&version, &plan.ir.domain.min_kubernetes_version)?;
-    let targets = discovery_targets(&plan.ir.resources, &plan.capabilities)?;
+    let capabilities = externally_served(plan);
+    let targets = discovery_targets(&plan.ir.resources, &capabilities)?;
     let group_versions: BTreeSet<_> = targets.values().flatten().collect();
     let mut served = BTreeMap::new();
     for group_version in group_versions {
@@ -143,7 +144,7 @@ async fn compatibility(client: &Client, plan: &CompiledPlan) -> Result<Value> {
             served_resources(client, group_version).await?,
         );
     }
-    require_served(&plan.capabilities, &targets, &served)?;
+    require_served(&capabilities, &targets, &served)?;
     Ok(
         json!({"serverVersion":version.git_version,"requiredApis":"available","fieldValidation":"Strict","admission":"each mutation requires successful server dry-run"}),
     )
@@ -182,6 +183,27 @@ async fn served_resources(client: &Client, group_version: &str) -> Result<Vec<Se
             verbs: resource.verbs,
         })
         .collect())
+}
+
+/// The requests whose APIs must exist before the controller starts. The types a
+/// program defines itself appear only once the controller has applied them.
+fn externally_served(plan: &CompiledPlan) -> Vec<Capability> {
+    let defined: BTreeSet<_> = plan
+        .ir
+        .resources
+        .iter()
+        .filter(|resource| resource.is("apiextensions.k8s.io/v1", "CustomResourceDefinition"))
+        .filter_map(|resource| {
+            let text = |pointer| resource.desired.pointer(pointer).and_then(Value::as_str);
+            Some((text("/spec/group")?, text("/spec/names/plural")?))
+        })
+        .collect();
+    plan.exercised_capabilities()
+        .into_iter()
+        .filter(|capability| {
+            !defined.contains(&(capability.api_group.as_str(), capability.resource.as_str()))
+        })
+        .collect()
 }
 
 /// Maps every capability's `(group, plural)` to the group-versions the IR
@@ -223,8 +245,8 @@ fn discovery_targets(
     Ok(targets)
 }
 
-/// Requires each capability's resource, with its verb, to be namespaced and
-/// served in a group-version the IR declared for it.
+/// Requires each capability's resource to be served with its verb and scope, in
+/// a group-version the IR declared for it.
 fn require_served(
     capabilities: &[Capability],
     targets: &BTreeMap<GroupResource, BTreeSet<String>>,
@@ -240,14 +262,16 @@ fn require_served(
             versions.iter().any(|group_version| {
                 served.get(group_version).is_some_and(|resources| {
                     resources.iter().any(|r| {
-                        r.name == name && r.namespaced && r.verbs.contains(&capability.verb)
+                        r.name == name
+                            && r.namespaced != capability.namespace.is_empty()
+                            && r.verbs.contains(&capability.verb)
                     })
                 })
             })
         });
         if !available {
             return Err(format!(
-                "required namespaced API capability is unavailable: {}/{name} {}",
+                "required API capability is unavailable: {}/{name} {}",
                 capability.api_group, capability.verb
             )
             .into());

@@ -34,6 +34,10 @@ impl RuntimeAuthority {
         })
     }
 
+    pub(crate) const fn client(&self) -> &Client {
+        &self.client
+    }
+
     /// Read cooperative activation status, including Draining or Inactive.
     /// # Errors
     /// Rejects missing, oversized, malformed or differently bound records.
@@ -86,6 +90,7 @@ impl RuntimeAuthority {
         }
         validate_ceiling(plan, &policy.value.runtime_ceiling)?;
         verify_claims(plan, &activation.value)?;
+        crate::removal::verify_removals(plan, &activation.value, &policy.value)?;
         let sensitive = plan
             .ir
             .inputs
@@ -343,7 +348,7 @@ fn verify_claims(plan: &CompiledPlan, activation: &ActivationState) -> Result<()
                     && c.api_group == claim.identity.api_group
                     && c.resource == claim.identity.resource
                     && c.namespace == claim.identity.namespace
-                    && c.names.is_empty()
+                    && c.names.contains(&claim.identity.name)
             })
         {
             return Err(invalid(

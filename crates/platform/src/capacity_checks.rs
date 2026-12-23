@@ -113,12 +113,18 @@ pub(crate) fn staged_keys(stored: &StoredTransition) -> Vec<String> {
             stored.domain_id()
         ),
     ];
-    for namespace in [control, &scope.workload_namespace] {
+    for namespace in [control, &scope.workload_namespace]
+        .into_iter()
+        .chain(&stored.inputs.additional_role_namespaces)
+    {
         for kind in ["Role", "RoleBinding"] {
             keys.push(format!(
                 "rbac.authorization.k8s.io/v1/{kind}/{namespace}/{name}"
             ));
         }
+    }
+    for kind in ["ClusterRole", "ClusterRoleBinding"] {
+        keys.push(format!("rbac.authorization.k8s.io/v1/{kind}//{name}"));
     }
     keys
 }
