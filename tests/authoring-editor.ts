@@ -22,6 +22,9 @@ function verify(project: string) {
   const config = join(project, "tsconfig.json");
   const file = ts.readConfigFile(config, ts.sys.readFile);
   assert.equal(file.error, undefined);
+  // Editors may use TypeScript 6 or 7 even when the compiler is pinned
+  // to 5.x. Both reject baseUrl. SDK paths resolve from tsconfig.json.
+  assert(!Object.hasOwn(file.config.compilerOptions, "baseUrl"));
   const parsed = ts.parseJsonConfigFileContent(file.config, ts.sys, project, undefined, config);
   assert.deepEqual(parsed.errors, []);
   const probe = join(project, "editor-probe.tsx");
@@ -54,6 +57,7 @@ function verify(project: string) {
     return [...service.getSyntacticDiagnostics(probe), ...service.getSemanticDiagnostics(probe)].map(d => d.code);
   }
   try {
+    assert.deepEqual(service.getCompilerOptionsDiagnostics().map(d => d.code), []);
     assert.deepEqual(service.getSemanticDiagnostics(join(project, "program.tsx")).map(d => d.code), []);
     assert.deepEqual(diagnostics(release + http + 'import { pinnedImage } from "@apsides/kubernetes";\n' +
       'const image: HttpServiceProps["image"] = pinnedImage(values.image);'), []);
@@ -101,6 +105,13 @@ function verify(project: string) {
     const position = document(cnpg + 'const x: ClusterSpec = { storage: { si/*cursor*/ze: "1Gi" } };');
     const hover = service.getQuickInfoAtPosition(probe, position);
     assert.match(ts.displayPartsToString(hover?.documentation), /Size of the storage/);
+    for (const [source, file] of [
+      [http + "declare const service: HttpService/*cursor*/Props;", ".aps/sdk/http-service.ts"],
+      [cnpg + "declare const database: Cluster/*cursor*/Spec;", ".aps/crds/cnpg.ts"],
+    ] as const) {
+      const definitions = service.getDefinitionAtPosition(probe, document(source));
+      assert(definitions?.some(d => resolve(d.fileName) === resolve(project, file)), `missing definition in ${file}`);
+    }
     assert(diagnostics(cnpg + "const x: ClusterSpec = { apsDefinitelyNotAField: true };").includes(2353));
     assert(diagnostics(cnpg + 'const x: ClusterSpec = { instances: "wrong" };').includes(2322));
     assert(diagnostics(net + `const x = <NetworkPolicy ${metadata} spec={{ podSelector: {}, ingresss: [] }} />;`).some(code => [2353, 2561].includes(code)));

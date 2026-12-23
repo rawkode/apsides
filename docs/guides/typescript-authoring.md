@@ -73,6 +73,11 @@ perform the rollout reaction.
 On a fresh clone of the project, `aps prepare --directory .` restores the
 ignored editor modules from the lock.
 
+The generated `tsconfig.json` resolves SDK paths relative to the project
+file. If TypeScript 6 or 7 reports TS5101 or TS5102 for `baseUrl` in an
+older generated project, remove `"baseUrl": "."` and keep the
+`./.aps/sdk/` paths. Check any custom aliases before editing them.
+
 ## Preview a change before updating the lock
 
 In the starter, change `LOG_LEVEL` from `"info"` to `"debug"`. Use the
