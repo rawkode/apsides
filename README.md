@@ -90,6 +90,8 @@ a program can declare; unsupported operations fail validation.
 
 A relocatable CLI bundle is available through `cuenv task packageCli`; see
 [CLI distribution](docs/reference/CLI-DISTRIBUTION.md) for installation and prerequisites.
+With that bundle and Bun 1.5.0 on `PATH`, you can create, check, compile and
+render a GitOps project without installing Rust, Cargo or a container engine.
 
 ## Local compiler
 

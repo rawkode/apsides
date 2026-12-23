@@ -23,7 +23,8 @@ running the deployment protocol.
 ## Compile and build
 
 ```sh
-cargo build -p cli
+cuenv task install
+cuenv task build
 
 target/debug/aps compile \
   --source examples/web-application/program.tsx \
@@ -37,6 +38,10 @@ target/debug/aps build \
 
 target/debug/aps verify --artifact work/apsides-native
 ```
+
+The installed CLI needs only Bun for `aps compile`. The CLI embeds the
+controller lock when it is built. `aps build` uses the pinned toolchain and
+prepared dependency cache to build the native controller from that lock.
 
 `aps compile` also writes `surface.json`, the reviewable deployment surface:
 permissions, Secrets read, managed resources, inputs, reactions, images,

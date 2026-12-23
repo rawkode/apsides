@@ -353,8 +353,9 @@ row it answers. The main scenarios cover the following behaviors.
   lists exactly which interruption points each scenario proves.
 
 CLI tests compare two complete `aps compile` trees for
-`examples/web-application` and exercise interrupted lock resolution,
-symbolic links, missing records and rewritten reactive handlers. Each
+`examples/web-application`, compile with only Bun on `PATH` and check the
+embedded controller lock with frozen Cargo resolution. Verification tests
+reject symbolic links, missing records, rewritten locks and modified handlers. Each
 Linux release builder must also compare complete shop outputs at two
 installation paths and build the moved controller with frozen Cargo
 resolution.
