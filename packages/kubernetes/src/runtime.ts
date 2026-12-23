@@ -1,4 +1,5 @@
 import * as model from "./model.ts";
+import { definePolicy, enforcePolicies, type KubernetesPolicy, type PolicyContext } from "./policies.ts";
 
 declare const elementBrand: unique symbol;
 declare const projectionBrand: unique symbol;
@@ -23,7 +24,11 @@ export interface ObservedReference { readonly data: DataProjection; readonly cha
 export interface HandlerOutputRef { readonly [handlerOutputBrand]: true; readonly data: DataProjection; readonly changed: ChangeEvent }
 type ResourceKind = "ConfigMap" | "Deployment" | "PersistentVolumeClaim" | "Service";
 type LifecycleProps = { readonly deletionPolicy?: "orphan" | "delete"; readonly force?: boolean };
-export type ControllerProps = Omit<model.DomainOptions, "provenance"> & { readonly children?: ApsidesNode };
+export type ControllerProps = Omit<model.DomainOptions, "provenance"> & {
+  readonly children?: ApsidesNode;
+  /** Check the complete desired inventory before a controller can be compiled. */
+  readonly policies?: readonly KubernetesPolicy[];
+};
 export type ConfigMapProps = model.ConfigMapDefinition & LifecycleProps & { readonly ref?: ResourceRef<"ConfigMap"> };
 export type ServiceProps = model.ServiceDefinition & LifecycleProps & { readonly ref?: ResourceRef<"Service"> };
 export type PersistentVolumeClaimProps = model.PersistentVolumeClaimDefinition & LifecycleProps & { readonly ref?: ResourceRef<"PersistentVolumeClaim"> };
@@ -71,6 +76,46 @@ export const On = (_props: HandlerProps): ApsidesElement => { return builtin(); 
 export const Fragment = Symbol("Apsides.Fragment");
 
 const resourceTypes = new WeakMap<Function, model.ResourceDescriptor>();
+const builtins = new Map<Function, Pick<model.ResourceDescriptor, "kind" | "apiVersion">>([
+  [ConfigMap, {apiVersion: "v1", kind: "ConfigMap"}],
+  [PersistentVolumeClaim, {apiVersion: "v1", kind: "PersistentVolumeClaim"}],
+  [Service, {apiVersion: "v1", kind: "Service"}],
+  [Deployment, {apiVersion: "apps/v1", kind: "Deployment"}],
+]);
+
+type PolicyObject<Props> = Omit<Props, keyof LifecycleProps | "id" | "ref" | "rolloutOn"> &
+  {readonly apiVersion: string; readonly kind: string};
+
+function resourceMatcher(component: Function) {
+  const descriptor = builtins.get(component) ?? resourceTypes.get(component);
+  if (!descriptor) throw new Error("expected a Kubernetes resource component");
+  return (resource: PolicyContext["resource"]) =>
+    resource.apiVersion === descriptor.apiVersion && resource.kind === descriptor.kind;
+}
+
+/** Select the desired objects for one component across the complete release.
+ * Includes declarations after the current resource. Check metadata.namespace
+ * explicitly for relationships that cannot cross namespace boundaries. */
+export function resourcesOf<Props extends { readonly metadata: object }>(
+  resources: PolicyContext["resources"], component: Component<Props>,
+): readonly PolicyObject<Props>[] {
+  const matches = resourceMatcher(component);
+  return Object.freeze(resources.filter(matches).map(item => item.desired as unknown as PolicyObject<Props>));
+}
+
+/** Check just the GVK of a component. The callback inherits its Kubernetes
+ * field types, including CRD fields, without the JSX lifecycle options. */
+export const resourcePolicy = <Props extends { readonly metadata: object }>(
+  id: string, component: Component<Props>, evaluate: (context: PolicyContext<PolicyObject<Props>>) => void,
+): KubernetesPolicy => {
+  const matches = resourceMatcher(component);
+  if (typeof evaluate !== "function") throw new Error("resourcePolicy expects a synchronous evaluator");
+  return definePolicy(id, context => {
+    if (matches(context.resource)) {
+      return evaluate(context as unknown as PolicyContext<PolicyObject<Props>>);
+    }
+  });
+};
 
 /** Defines a typed JSX component for one Kubernetes resource type. */
 export const defineResource = <Body, Scope extends model.ResourceScope = "Namespaced">(descriptor: model.ResourceDescriptor<Scope>): ResourceComponent<Body, Scope> => {
@@ -94,6 +139,7 @@ const handlerOutputs = new WeakMap<object, model.HandlerOutputInput>();
 const changeEvents = new WeakSet<object>();
 interface RenderState {
   readonly domain: model.Domain;
+  readonly policies: readonly KubernetesPolicy[];
   readonly namespace: string;
   readonly refs: ReferenceState[];
   readonly rollouts: { target: model.ManagedResource<model.Deployment>; inputs: readonly unknown[]; source: model.SourceLocation }[];
@@ -185,29 +231,8 @@ const bindReference = (ref: unknown, state: RenderState, managed: model.ManagedR
   value.managed = managed;
 };
 
-const snapshotNativeData = (value: unknown, visiting = new Set<object>()): unknown => {
-  if (typeof value === "function" || typeof value === "symbol" || typeof value === "bigint") throw new Error("native resource fields require plain data, never callbacks or opaque projections");
-  if (value === null || typeof value !== "object") return value;
-  if (projections.has(value) || references.has(value) || elements.has(value)) throw new Error("opaque Apsides values cannot appear in native resource fields");
-  if (visiting.has(value)) throw new Error("cyclic native resource data");
-  const array = Array.isArray(value);
-  const prototype = Object.getPrototypeOf(value);
-  if (!array && prototype !== null && prototype !== Object.prototype) throw new Error("native resource fields must be plain data");
-  const snapshot: object = array ? [] : Object.create(null);
-  visiting.add(value);
-  try {
-    for (const key of Reflect.ownKeys(value)) {
-      // A Proxy may change its answers between reads. Consume each descriptor once
-      // and pass only this recursively detached snapshot to the model validators.
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (typeof key !== "string" || !descriptor || !("value" in descriptor)) throw new Error("native resource fields require data properties");
-      if (!descriptor.enumerable && !(array && key === "length")) throw new Error("native resource fields require enumerable data properties");
-      const child = snapshotNativeData(descriptor.value, visiting);
-      Object.defineProperty(snapshot, key, { value: child, writable: true, enumerable: !(array && key === "length"), configurable: !(array && key === "length") });
-    }
-  } finally { visiting.delete(value); }
-  return snapshot;
-};
+const snapshotNativeData = (value: unknown): unknown => model.snapshotNativeData(value, item =>
+  projections.has(item) || references.has(item) || elements.has(item));
 
 /** Compiler-only entry: author code never supplies its own provenance to Controller. */
 export const renderTree = (root: unknown, provenance: model.DomainOptions["provenance"]): model.ApsidesIR => {
@@ -230,10 +255,10 @@ export const renderTree = (root: unknown, provenance: model.DomainOptions["prove
       if (type === Fragment) { visit(props.children, current, source, depth + 1); return; }
       if (type === Controller) {
         if (state || current) throw new Error("exactly one Controller is supported; nested Controllers are unsupported");
-        const { children, ...options } = props;
+        const { children, policies = [], ...options } = props;
         if ("provenance" in options) throw new Error("Controller provenance is compiler-owned");
         const domain = model.defineDomain({ ...options, provenance } as model.DomainOptions);
-        state = { domain, namespace: (options as unknown as ControllerProps).namespace, refs: [], rollouts: [], handlers: [] };
+        state = { domain, policies: policies as readonly KubernetesPolicy[], namespace: (options as unknown as ControllerProps).namespace, refs: [], rollouts: [], handlers: [] };
         visit(children, state, source, depth + 1);
         return;
       }
@@ -302,7 +327,9 @@ export const renderTree = (root: unknown, provenance: model.DomainOptions["prove
     }
   }
   for (const handler of completed.handlers) declareHandlerFromProps(completed, handler.props, handler.source);
-  return completed.domain.toIR();
+  const ir = completed.domain.toIR();
+  enforcePolicies(ir, completed.policies);
+  return ir;
 };
 
 type Watchable = model.ManagedResource<model.ConfigMap> | model.ObservedInput | model.HandlerOutputInput;

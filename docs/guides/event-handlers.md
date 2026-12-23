@@ -17,7 +17,7 @@ The [shop example](../../examples/reactive/README.md) compiles twelve handlers. 
 native rollout. Compare the [SLO decision](../../examples/reactive/handlers/slo.ts)
 and [promotion proposal](../../examples/reactive/handlers/promotion.ts) for outputs
 that an independent owner must verify. The [local exercise](../../examples/reactive/adapters/README.md)
-checks decisions in Deno and the production V8 engine and injects stale evidence,
+checks decisions in isolated Bun workers and the production V8 engine and injects stale evidence,
 lost acknowledgements and failed traffic switches.
 
 Use a ConfigMap snapshot when the current value supersedes earlier observations.
@@ -136,7 +136,7 @@ faster than the upstream can run.
   ECMAScript library and the SDK's handler declarations only, with
   `verbatimModuleSyntax`, so types are imported with `import type`. A type
   error, an untyped parameter, a misspelled `apsides` member or a host global
-  the engine does not have (`Deno`, `console`, `fetch`, `TextEncoder`,
+  the engine does not have (`Bun`, `console`, `fetch`, `TextEncoder`,
   `setTimeout` and so on) fails the build. So does a reference to
   `SharedArrayBuffer`, which the ECMAScript library declares but the engine
   does not install.
@@ -195,10 +195,10 @@ The handler's host API is one frozen global, `apsides`, declared by
 `@apsides/kubernetes/handler` along with `FetchResponse`, `HandlerError` and
 the other types below. Apart from it, a handler has the ECMAScript built-ins
 except `SharedArrayBuffer` and `WebAssembly`, plus `queueMicrotask`, nothing
-else. The embedding's own `Deno` object, `console`
-and bootstrap internals are deleted before the module runs, no Node or Deno
-runtime extensions are registered (so there is no `TextEncoder`), there is no
-filesystem and no environment, and the handler holds no Kubernetes credential.
+else. Each invocation runs in a fresh V8 isolate. Bun compiles the closed
+module ahead of time. The isolate has no Bun, Node.js or Deno APIs, module
+loader, `console`, `TextEncoder`, filesystem, environment or Kubernetes
+credentials.
 `apsides.log` is the only way to write output.
 
 ### `apsides.fetch(url, { method?, headers?, body? })`

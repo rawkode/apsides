@@ -24,7 +24,7 @@ pub fn command(arguments: &cli::Release) -> Result<()> {
     }
     // build-inputs.json's own budget, not IR's: its compiler closure's
     // build-context file manifest records every vendored source file
-    // (thousands, once crates/engine's deno_core is in the dependency
+    // (thousands, once crates/engine's V8 is in the dependency
     // graph), routinely multiple MiB on its own.
     let inputs = read_build_inputs(&arguments.build_inputs)?;
     let ir = read_json(&artifact_root.join("ir.json"))?;
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn read_build_inputs_accepts_a_document_larger_than_the_ir_budget() -> Result<()> {
         // Bigger than compiler_core::MAX_IR_BYTES (4 MiB) -- real ones now
-        // routinely are, once crates/engine's deno_core is in the vendored
+        // routinely are, once crates/engine's V8 is in the vendored
         // dependency closure -- but within build-inputs.json's own, larger
         // budget.
         let bytes = compiler_core::MAX_IR_BYTES + 1024;

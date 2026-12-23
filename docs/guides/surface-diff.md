@@ -18,6 +18,14 @@ desired values, `ConfigMap` data, source locations or handler code. Every
 section is sorted, so the same program always produces the same bytes. See
 [Event handlers](/guides/event-handlers/#review) for the handler sections.
 
+Each `images` entry identifies the resource and a target in its `container`
+field. Regular, init and ephemeral containers use their Kubernetes names.
+An [OCI image volume](typescript-authoring.md#mount-an-oci-artifact) uses
+`volume/<name>` so it stays distinct from a container of the same name.
+A pin requires a reference ending in `@sha256:` and 64 lowercase hexadecimal
+digits. All-zero placeholders count as unpinned. This check cannot establish
+image provenance or availability.
+
 ## Command
 
 ```sh
@@ -41,6 +49,41 @@ Exit status:
 | 0 | no policy given, or none of its rules matched the diff |
 | 1 | the policy named at least one rule that matched; the triggered rules are printed to stderr and included in `--format json` output |
 | 2 | invalid usage, or `--base`, `--head` or `--policy` could not be read or parsed |
+
+## Inspect the desired objects
+
+An image digest, replica count or operator setting can change while the
+controller keeps the same permissions. To see which fields changed, supply
+two complete artifact directories. Both must pass integrity verification.
+
+```sh
+aps diff --base work/deployed --head work/candidate --desired --format json \
+  > work/review.json
+jq '.desired.changes[] | {change, kind, namespace, name, paths, truncated, source}' \
+  work/review.json
+```
+
+The additional `desired` section uses `apsides.dev/desired-diff/v1`. It binds
+the comparison to `baseIrDigest` and `headIrDigest`. Each entry identifies the
+REST resource by API group, plural, namespace and name. An empty namespace
+means cluster scope. Added and removed objects appear once with no field
+paths. A removal reports an inventory difference. The owner's retention
+and deletion rules determine what happens to the live object.
+
+Changed objects list JSON Pointers such as
+`/spec/template/spec/containers/0/image`. Lists compare by position.
+The report omits values and collapses the top-level `data`, `stringData`,
+`binaryData` and `metadata.annotations` maps. Other field names, resource
+names and source paths can still contain sensitive information. Keep the
+report private where needed. A resource with more than 64 changed paths or
+a pointer over 1024 bytes has `truncated: true`. Reject incomplete reports
+when checking a path allowlist.
+
+The same option adds a desired-object section to the Markdown report.
+Existing policy rules and exit codes still apply to the surface. For
+example, a release job can separately require no permission changes and
+allow only the expected image paths. See the [GitOps rehearsal](gitops.md)
+for a tested upgrade and rollback.
 
 ## Review policy
 
@@ -72,7 +115,7 @@ this section" unless stated:
 | `secretsRead.added` | a `(namespace, name, reader)` row appears that was not present before. Secrets read are keyed by reader as well as by secret, so a second reader added to an already-read secret matches this rule too, not just a wholly new secret |
 | `permissions.added` | a new permission target appears, **or** a kept target's authority widens: a new verb granted, a name added to an already-granted verb, or a verb widened from a name-restricted set to every name (`allNames`). A pure narrowing — a verb or a name dropped, or `allNames` narrowed back to specific names — never matches this rule by itself |
 | `permissions.changed` | a kept permission target's verb set changed at all, widening or narrowing alike — the section `permissions.added` only watches for growth |
-| `images.unpinned` | a newly added image, or a changed image's new (head) reference, has no `@sha256:` digest |
+| `images.unpinned` | an added or changed container or volume image lacks a valid SHA-256 pin at the head revision |
 | `kubernetes.changed` | the `kubernetes` section's `minVersion` or `qualifiedOn` differs |
 | `handlers.added` | a handler id present in the head `handlers` section was absent from the base — a wholly new event handler. A handler's trigger, inputs or outputs changing on an already-declared handler id is reported in the diff's `handlers.changed`, but does not itself trigger this rule; name a `permissions.added`/`egress.added`-style rule, or review `handlers.changed` directly, if a kept handler's edges must also require approval |
 | `resources.removed` | a managed resource present in the base surface is absent from the head surface |
@@ -148,9 +191,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          deno-version: v2.9.5
+          bun-version: 1.5.0
 
       - name: Prepare Rust toolchain
         run: |
@@ -170,8 +213,8 @@ jobs:
           cd /tmp/base
           cargo fetch --locked
           cargo build --locked -p cli
-          deno install --frozen
-          deno run --allow-all packages/compiler/src/kubernetes.ts
+          bun install --frozen-lockfile --ignore-scripts
+          bun run generate
 
       - name: Compile the base surface
         run: |

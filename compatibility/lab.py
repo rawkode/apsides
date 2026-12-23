@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import tarfile
 from contextlib import contextmanager
@@ -23,6 +24,12 @@ class Hold(Exception):
 def require(condition, message):
     if not condition:
         raise Hold(message)
+
+
+def verified(tool, sha):
+    path = shutil.which(tool)
+    require(path and hashlib.sha256(Path(path).read_bytes()).hexdigest() == sha, "missing or unpinned " + tool)
+    return path
 
 
 def canonical(value):
@@ -75,11 +82,18 @@ def select(docs, kind, name=None):
 
 
 def run(cmd, data=b"", env=None, timeout=90):
+    name = Path(cmd[0]).name
+    if len(cmd) > 1 and cmd[1] in ("import", "compile", "render"):
+        name += " " + cmd[1]
     try:
         return subprocess.run(cmd, env=env, input=data, capture_output=True, timeout=timeout, check=True).stdout
+    # Tool diagnostics and argument values can echo Secret material.
+    except subprocess.TimeoutExpired:
+        raise Hold(f"{name} timed out after {timeout}s") from None
+    except subprocess.CalledProcessError as error:
+        raise Hold(f"{name} failed with exit status {error.returncode}") from None
     except (OSError, subprocess.SubprocessError):
-        # Helm, kubectl, and compiler failures can echo invalid Secret values.
-        raise Hold(f"{Path(cmd[0]).name} failed") from None
+        raise Hold(f"{name} failed") from None
 
 
 @contextmanager

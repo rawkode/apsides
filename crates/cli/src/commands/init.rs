@@ -7,8 +7,9 @@ use std::{
     env, fs,
     io::Write as _,
     path::{Path, PathBuf},
-    process::Stdio,
 };
+
+const VALUES_FILE: &str = "release.values.json";
 
 /// Create one modest TypeScript authoring project in an empty file namespace.
 ///
@@ -17,16 +18,20 @@ use std::{
 /// failures, symlinks and filesystem races without overwriting files.
 pub fn command(arguments: &cli::Init) -> Result<()> {
     let destination = destination(&arguments.directory)?;
-    initialize(&destination)?;
-    report::emit(&json!({
+    initialize(&destination, arguments.gitops)?;
+    let mut receipt = json!({
         "status": "initialized",
         "directory": destination,
         "entry": "program.tsx",
         "sourceLock": "apsides.lock.json"
-    }))
+    });
+    if arguments.gitops {
+        receipt["values"] = json!(VALUES_FILE);
+    }
+    report::emit(&receipt)
 }
 
-fn destination(requested: &Path) -> Result<PathBuf> {
+pub(super) fn destination(requested: &Path) -> Result<PathBuf> {
     let absolute = if requested.is_absolute() {
         requested.to_path_buf()
     } else {
@@ -53,7 +58,24 @@ fn destination(requested: &Path) -> Result<PathBuf> {
     }
 }
 
-fn initialize(destination: &Path) -> Result<()> {
+fn initialize(destination: &Path, gitops: bool) -> Result<()> {
+    create(destination, |stage| {
+        let program = if gitops {
+            fs::write(stage.join(VALUES_FILE), files::VALUES)?;
+            files::GITOPS
+        } else {
+            files::PROGRAM
+        };
+        fs::write(stage.join("program.tsx"), program)?;
+        generate_source_lock(stage)
+    })
+}
+
+/// Prepare all files in a private staging tree, and publish only a complete project.
+pub(super) fn create<T>(
+    destination: &Path,
+    generate: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
     reject_existing_outputs(destination)?;
     let parent = destination
         .parent()
@@ -61,19 +83,20 @@ fn initialize(destination: &Path) -> Result<()> {
     let stage = create_stage(parent)?;
     let result = (|| {
         write_stage(&stage)?;
-        generate_source_lock(&stage)?;
-        publish(&stage, destination)
+        let result = generate(&stage)?;
+        publish(&stage, destination)?;
+        Ok(result)
     })();
     let _ = fs::remove_dir_all(&stage);
     result
 }
 
 fn reject_existing_outputs(destination: &Path) -> Result<()> {
-    for name in PROJECT_FILES
-        .iter()
-        .map(|(name, _)| *name)
-        .chain(["apsides.lock.json", ".aps"])
-    {
+    for name in PROJECT_FILES.iter().map(|(name, _)| *name).chain([
+        "program.tsx",
+        "apsides.lock.json",
+        ".aps",
+    ]) {
         if fs::symlink_metadata(destination.join(name)).is_ok() {
             return Err(format!("init refuses to overwrite {name}").into());
         }
@@ -97,6 +120,10 @@ fn write_stage(stage: &Path) -> Result<()> {
     for (name, contents) in PROJECT_FILES {
         fs::write(stage.join(name), contents)?;
     }
+    write_sdk(stage)
+}
+
+pub(super) fn write_sdk(stage: &Path) -> Result<()> {
     let sdk = stage.join(".aps/sdk");
     fs::create_dir_all(&sdk)?;
     for (name, contents) in SDK_FILES {
@@ -127,15 +154,12 @@ fn copy_kubernetes_modules(destination: &Path) -> Result<()> {
 }
 
 fn generate_source_lock(stage: &Path) -> Result<()> {
-    let script = crate::assets::root()?.join("packages/compiler/src/source-lock.ts");
-    let metadata =
-        fs::symlink_metadata(&script).map_err(|_| "Apsides compiler assets are unavailable")?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err("Apsides compiler assets are invalid".into());
+    let mut command = crate::bun::script("source-lock.ts")?;
+    command.arg(stage.join("program.tsx"));
+    if stage.join(VALUES_FILE).try_exists()? {
+        command.arg(stage.join(VALUES_FILE));
     }
-    let mut command = crate::deno::script(&script.canonicalize()?);
-    command.arg(stage.join("program.tsx")).stdout(Stdio::null());
-    let status = crate::deno::isolate(&mut command).status()?;
+    let status = command.status()?;
     if !status.success() {
         return Err("source lock generation failed".into());
     }
@@ -144,6 +168,30 @@ fn generate_source_lock(stage: &Path) -> Result<()> {
 
 fn publish(stage: &Path, destination: &Path) -> Result<()> {
     reject_existing_outputs(destination)?;
+    // Publish top-level source modules alongside the entry and its lock.
+    // The importer also stages its private desired.json and review metadata.
+    // Use directory entries, never untrusted paths from a manifest.
+    let mut modules = Vec::new();
+    for item in fs::read_dir(stage)? {
+        let item = item?;
+        let name = item
+            .file_name()
+            .into_string()
+            .map_err(|_| "invalid source name")?;
+        // Match the source lock's case-sensitive TypeScript module extensions.
+        let module = matches!(
+            Path::new(&name).extension().and_then(|ext| ext.to_str()),
+            Some("ts" | "tsx")
+        );
+        if name == "program.tsx" || (name != VALUES_FILE && !module) {
+            continue;
+        }
+        if !item.file_type()?.is_file() || fs::symlink_metadata(destination.join(&name)).is_ok() {
+            return Err(format!("refusing to overwrite {name}").into());
+        }
+        modules.push(name);
+    }
+    modules.sort();
     let destination_created = match fs::create_dir(destination) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
@@ -157,7 +205,8 @@ fn publish(stage: &Path, destination: &Path) -> Result<()> {
         for name in PROJECT_FILES
             .iter()
             .map(|(name, _)| *name)
-            .chain(["apsides.lock.json"])
+            .chain(modules.iter().map(String::as_str))
+            .chain(["program.tsx", "apsides.lock.json"])
         {
             let target = destination.join(name);
             copy_exclusive(&stage.join(name), &target)?;
@@ -204,14 +253,31 @@ mod tests {
 
     #[test]
     fn scaffold_is_locked_and_typechecks_outside_the_repository() -> Result<()> {
+        check_scaffold(false)?;
+        check_scaffold(true)
+    }
+
+    fn check_scaffold(gitops: bool) -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let project = temporary.path().join("hello");
-        initialize(&project)?;
+        initialize(&project, gitops)?;
 
         let lock: Value = serde_json::from_slice(&fs::read(project.join("apsides.lock.json"))?)?;
         let program = fs::read(project.join("program.tsx"))?;
         assert_eq!(lock["entry"], "program.tsx");
-        assert_eq!(lock["inputs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            lock["inputs"].as_array().map(Vec::len),
+            Some(1 + usize::from(gitops))
+        );
+        assert_eq!(project.join(VALUES_FILE).exists(), gitops);
+        if gitops {
+            let values = fs::read(project.join(VALUES_FILE))?;
+            assert_eq!(lock["inputs"][1]["path"], VALUES_FILE);
+            assert_eq!(
+                lock["inputs"][1]["sha256"],
+                format!("{:x}", Sha256::digest(values))
+            );
+        }
         assert_eq!(
             lock["inputs"][0]["sha256"],
             format!("{:x}", Sha256::digest(program))
@@ -220,17 +286,10 @@ mod tests {
         assert!(project.join(".aps/sdk/api/apps/v1.ts").is_file());
         assert_eq!(fs::read_to_string(project.join(".gitignore"))?, ".aps/\n");
 
-        let status = Command::new("deno")
-            .args([
-                "check",
-                "--config",
-                "deno.json",
-                "--no-lock",
-                "--no-npm",
-                "--no-remote",
-                "--deny-import",
-                "program.tsx",
-            ])
+        let status = Command::new("bun")
+            .args(["--no-install", "--no-env-file"])
+            .arg(crate::assets::root()?.join("node_modules/typescript/bin/tsc"))
+            .args(["--project", "tsconfig.json"])
             .current_dir(&project)
             .status()?;
         assert!(status.success());
@@ -244,10 +303,65 @@ mod tests {
         fs::create_dir(&project)?;
         fs::write(project.join("program.tsx"), "keep me")?;
 
-        assert!(initialize(&project).is_err());
+        assert!(initialize(&project, false).is_err());
         assert_eq!(fs::read_to_string(project.join("program.tsx"))?, "keep me");
         assert!(!project.join(".aps").exists());
         assert!(!project.join("apsides.lock.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn imported_modules_publish_together_and_preserve_existing_files() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let project = temporary.path().join("imported");
+        fs::create_dir(&project)?;
+        let blocker = project.join("resources-2.tsx");
+        fs::write(&blocker, "local changes")?;
+        let stage = temporary.path().join("stage");
+        fs::create_dir(&stage)?;
+        write_stage(&stage)?;
+        let modules = [
+            "resources.ts",
+            "resources-1.tsx",
+            "resources-2.tsx",
+            "program.tsx",
+            "apsides.lock.json",
+        ];
+        for name in modules {
+            fs::write(stage.join(name), name)?;
+        }
+        let private = [
+            "desired.json",
+            "notes.TS",
+            "notes.TSX",
+            "data.ts.bak",
+            ".ts",
+        ];
+        for name in private {
+            fs::write(stage.join(name), "private scratch data")?;
+        }
+        assert!(publish(&stage, &project).is_err());
+        assert_eq!(fs::read_to_string(&blocker)?, "local changes");
+        assert_eq!(fs::read_dir(&project)?.count(), 1);
+        let fresh = temporary.path().join("fresh");
+        publish(&stage, &fresh)?;
+        for name in modules {
+            assert_eq!(fs::read_to_string(fresh.join(name))?, name);
+        }
+        for name in private {
+            assert!(!fresh.join(name).exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gitops_preserves_existing_values_without_a_partial_project() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let values = project.path().join(VALUES_FILE);
+        fs::write(&values, "keep me")?;
+        assert!(initialize(project.path(), true).is_err());
+        assert_eq!(fs::read_to_string(values)?, "keep me");
+        assert_eq!(fs::read_dir(project.path())?.count(), 1);
         Ok(())
     }
 }

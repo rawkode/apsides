@@ -1,0 +1,47 @@
+{
+  "FULL_SHA": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "waddle-next-server-image",
+      "path": "/data/WADDLE_NEXT_SERVER_GIT_SHA"
+    }
+  ],
+  "DIGEST": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "waddle-next-server-image",
+      "path": "/data/WADDLE_NEXT_SERVER_IMAGE_DIGEST"
+    }
+  ],
+  "AI_CHATBOT_DIGEST": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "waddle-next-server-image",
+      "path": "/data/WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST"
+    }
+  ],
+  "GITHUB_DIGEST": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "waddle-next-server-image",
+      "path": "/data/WADDLE_NEXT_EXT_GITHUB_DIGEST"
+    }
+  ],
+  "JEV_JUDGMENTS_DIGEST": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "waddle-next-server-image",
+      "path": "/data/WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST"
+    }
+  ]
+}

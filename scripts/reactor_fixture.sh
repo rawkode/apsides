@@ -76,17 +76,48 @@ fi
 case "$engine" in
   podman)
     # podman would otherwise name the image localhost/apsides-fixture.
+    image=docker.io/library/apsides-fixture:local
     podman build --pull=never --network=none \
-      --platform "$platform" --tag docker.io/library/apsides-fixture:local scripts/fixture-image
-    podman image save --format oci-archive --output "$work/fixture-image.tar" docker.io/library/apsides-fixture:local
+      --platform "$platform" --tag "$image" scripts/fixture-image
+    podman image save --format oci-archive --output "$work/fixture-image.tar" "$image"
     ;;
   docker)
+    image=apsides-fixture:local
     docker build --pull=false --network=none --provenance=false --sbom=false \
-      --platform "$platform" --tag apsides-fixture:local scripts/fixture-image
-    docker image save --output "$work/fixture-image.tar" apsides-fixture:local
+      --platform "$platform" --tag "$image" scripts/fixture-image
+    docker image save --output "$work/fixture-image.tar" "$image"
     ;;
   *)
     echo "reactor fixture: APSIDES_CONTAINER_ENGINE must be podman or docker" >&2
     exit 2
     ;;
 esac
+
+# Check the actual image as a restricted Pod user before starting kind.
+"$engine" run --rm -i --pull=never --network=none --read-only --cap-drop ALL \
+  --user 101:101 --entrypoint bash "$image" -seu <<'CHECK'
+bash /fixture/run.sh &
+pid=$!
+for i in {1..20}; do
+  if wget -q -T 2 -O /dev/null http://127.0.0.1:8080/ 2>/dev/null; then break; fi
+  sleep 0.2
+done
+for i in {1..5}; do
+  test "$(wget -q -T 3 -O - http://127.0.0.1:8080/)" = ok
+  test "$(wget -q -T 3 -O - 'http://127.0.0.1:3000/messages?select=id&limit=0')" = '[]'
+done
+expect_not_found() {
+  exec 3<>"/dev/tcp/127.0.0.1/$1"
+  printf 'GET %s HTTP/1.0\r\n\r\n' "$2" >&3
+  IFS= read -r -t 3 status <&3
+  test "$status" = $'HTTP/1.0 404 Not Found\r'
+  while IFS= read -r -t 3 header <&3 && [[ "$header" != $'\r' ]]; do :; done
+  exec 3>&-
+}
+expect_not_found 8080 /flags
+expect_not_found 8080 '/messages?select=id&limit=0'
+expect_not_found 3000 /
+expect_not_found 3000 '/messages?select=id&limit=1'
+kill -TERM "$pid"
+wait "$pid"
+CHECK

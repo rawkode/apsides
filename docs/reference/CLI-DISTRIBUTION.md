@@ -9,7 +9,7 @@ cuenv task packageCli
 The output is a fresh `work/aps-distribution` directory containing `bin/aps`,
 `asset-manifest.json`, and `share/apsides`. Move or archive the whole directory
 and add its `bin` directory to `PATH`. Copying only the executable is insufficient.
-The task uses Cargo and the workspace-pinned Deno to install compiler dependencies
+The task uses Cargo and the workspace-pinned Bun to install compiler dependencies
 and build the CLI from the same staged sources as its packaged SDK. Generated
 distributions and dependency files remain ignored.
 
@@ -24,16 +24,17 @@ cuenv exec -- python3 scripts/package_cli.py \
 
 The package supports macOS and Linux and includes platform-specific Oxc and
 Rolldown dependencies. Build it on the intended operating system and architecture.
-Deno, Cargo, podman or Docker, the prepared native dependency cache and the
-build profile's pinned SBOM tool remain external prerequisites for their
-respective commands. Python runs the packaging and verification scripts.
-The installed CLI itself does not require Python.
+The installed CLI needs only Bun 1.5.0 on `PATH` to initialize, check,
+compile, preview, lint and render local TSX projects. `aps verify` can check
+the resulting artifact without Bun. Python runs the packaging and release
+verification scripts. Native builds with `aps build` also need Cargo,
+podman or Docker, the prepared native dependency cache and the build
+profile's pinned SBOM tool.
 
 On isolated Linux CI runners, give the build user writable `/tmp` space.
-The CLI clears `TMPDIR` when starting Deno. For a numeric UID without a
-home directory, set an absolute `DENO_DIR` for the outer compiler and
-`CARGO_HOME` for Cargo with its prepared dependencies. Keep these directories
-private to the build job and discard them on teardown. The
+The CLI starts Bun from its verified asset directory with automatic installs
+and dotenv loading disabled. A numeric UID can run it without a home
+directory. For native builds, point `CARGO_HOME` at a private, prepared Cargo cache. The
 [compiler subprocesses](TOOLCHAIN.md) start with fresh caches and receive
 no caller environment. Recompile older artifacts after updating the compiler.
 The recorded source and cache policy both contribute to the compiler digest.
@@ -75,8 +76,8 @@ Move the **whole artifact directory**. `controller/Cargo.toml` refers to
 `workspace/crates/runtime`. The local `controller/workspace/` holds the root Cargo
 manifest and the manifests and Rust sources of eight trusted crates, about
 2.3 MiB in this version. It excludes registry crates, the V8 archive and compiler
-installation. Prepare the locked Cargo cache with `cargo fetch --locked` from
-the matching checkout before offline compilation. The sibling `.source`
+installation. Before building a native binary offline, prepare the locked
+Cargo cache with `cargo fetch --locked` from the matching checkout. The sibling `.source`
 directory holds the separate compiler staging files. The generated controller
 can build without that directory.
 
@@ -84,16 +85,18 @@ Cargo uses absolute paths for local dependencies outside the controller's
 workspace root when computing crate identities. Keeping the sources under
 `controller/` makes those paths relative. The manifest excludes the nested
 workspace from membership so the eight crates still inherit their original
-package settings. The generated `controller/Cargo.lock` pins dependency
-versions.
+package settings. Every program uses the same controller dependencies.
+The CLI build resolves them offline from the workspace lock and embeds the
+result. `aps compile` writes those bytes to `controller/Cargo.lock`.
 
 Use the same CLI distribution to run `aps verify --artifact <moved-directory>`.
 Verification compares the runtime sources to the installed assets and checks
 the entry point, embedded IR and every handler against the validated plan.
 Recorded files, the lock and the build-input record must be regular files.
 Symbolic links within their paths fail, even if the target has identical bytes.
-Regular hard links are permitted. The manifest is written only after offline
-lock resolution and source recording succeed. If compilation failed, choose a
+Regular hard links are permitted. The lock must match the compiler's copy
+even if someone updates its digest in the manifest. The compiler writes the
+manifest last, after recording all inputs. If compilation failed, choose a
 fresh output path. Recompile older local artifacts that use an absolute
 runtime path or a sibling `workspace/` directory.
 Local verification checks integrity. Use `aps verify-release` to check release
@@ -105,14 +108,13 @@ Unit tests in `crates/cli/src/assets.rs` build an asset tree and its manifest in
 a temporary directory. They check that verification fails when a file is
 added, changed or removed, when a symlink escapes the installation, and when
 the tree exceeds its entry, size or depth limits. One test removes or extends
-each of the compiler, SDK, `deno.lock`, a dependency reached through an
-internal link, the runtime crate and the runtime base pin in turn, and checks
+each of the compiler, SDK, `bun.lock`, an installed dependency, the runtime crate and the runtime base pin in turn, and checks
 that the restored tree passes again. `cuenv task packageCliTest` covers the
 packaging script.
 
 ### Linux relocation test
 
-Run from a fresh checkout with Python 3.11+, the pinned Rust and Deno versions,
+Run from a fresh checkout with Python 3.11+, the pinned Rust and Bun versions,
 `curl`, `jq`, `sha256sum` and room for two release builds. The task includes
 `packageCli`, so `work/aps-distribution` must be absent. On a supported Linux
 host, supply the matching [V8 archive](../../scripts/rusty-v8/README.md).
@@ -130,8 +132,9 @@ host, supply the matching [V8 archive](../../scripts/rusty-v8/README.md).
 )
 ```
 
-The test compiles the reactive shop from two installation paths, compares
-every output and staging file and checks all twelve handler digests. It then
+With an empty home and only Bun on `PATH`, the test compiles the reactive
+shop from two installation paths, compares every output and staging file
+and checks all twelve handler digests. It then
 moves both the installation and the artifact again, removes the other output
 and staging directories, verifies the artifact and builds the controller
 with frozen Cargo resolution. All local dependencies must resolve inside

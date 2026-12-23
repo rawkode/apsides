@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use std::fmt::Write as _;
 
 pub const MODULE: &str = "apsides.target.ts";
+const UNSUPPORTED_RESOURCE: &str = "the fleet profile accepts one application Deployment, \
+    one matching Service and ConfigMaps. For other resources use a separate program with \
+    aps deploy or publish a static release with aps render";
 
 impl Target {
     /// # Errors
@@ -68,21 +71,15 @@ impl Resolved {
         let mut service = None;
         let mut deployment = None;
         for resource in &ir.resources {
-            require(
-                !resource.force && resource.api_resource.is_none(),
-                "unexpected fleet ownership or custom resource",
-            )?;
+            require(!resource.force, "the fleet profile forbids force ownership")?;
+            require(resource.api_resource.is_none(), UNSUPPORTED_RESOURCE)?;
             match resource.kind.as_str() {
                 "ConfigMap" if resource.name != PROFILE_NAME => {}
                 "Deployment" if resource.name == t.application => {
                     deployment = Some(&resource.desired);
                 }
                 "Service" if resource.name == t.application => service = Some(&resource.desired),
-                _ => {
-                    return Err(Error::Invalid(
-                        "unexpected managed object in fleet deployment",
-                    ));
-                }
+                _ => return Err(Error::Invalid(UNSUPPORTED_RESOURCE)),
             }
         }
         self.check_workload(

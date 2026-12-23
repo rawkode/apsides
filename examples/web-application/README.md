@@ -5,7 +5,9 @@ component from `api.tsx`. The component declares Kubernetes resources with JSX
 and observations with `useConfigMap` and `useSecret`. `rolloutOn` connects opaque
 input projections to a Deployment; it never reads live values during the build.
 The workload is a pinned, unprivileged NGINX image serving HTTP on port 8080.
-Its Pods do not mount Kubernetes API credentials.
+Its Pods use a read-only root filesystem, bounded scratch space and no
+Kubernetes API credentials. An HTTP GET to `/` on port 8080 must succeed
+before a replica receives Service traffic.
 
 Compile the digest-locked example from the repository root:
 
@@ -28,8 +30,8 @@ target/debug/aps lock \
   --modules examples/web-application/api.tsx
 ```
 
-The source build performs a Deno type check, two Oxc/Rolldown builds and two
-permission-restricted Deno/SES evaluations. It generates production IR,
+The source build performs a TypeScript check, two Oxc/Rolldown builds and two
+isolated QuickJS and SES evaluations. It generates production IR,
 separate test fixtures, source maps and the toolchain receipt. Generated files
 stay in ignored output directories. Fixtures never enter production IR.
 

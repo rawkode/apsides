@@ -6,10 +6,10 @@
 
 mod artifact;
 mod assets;
+mod bun;
 mod cli;
 mod commands;
 mod connection;
-mod deno;
 mod ir;
 mod report;
 mod review;
@@ -41,11 +41,16 @@ fn dispatch(command: Command) -> Result<()> {
     match command {
         Command::Fleet { command } => commands::fleet::command(&command),
         Command::Init(arguments) => commands::init::command(&arguments),
+        Command::Prepare(arguments) => commands::manifests::prepare(&arguments),
+        Command::Import(arguments) => commands::manifests::import(&arguments),
+        Command::Render(arguments) => commands::manifests::render(&arguments),
         Command::Lock(arguments) => commands::lock::command(&arguments),
         Command::Crds {
             command: Crds::Fetch(arguments),
         } => commands::crds::fetch(&arguments),
         Command::Check(arguments) => commands::check::command(&arguments),
+        Command::Preview(arguments) => commands::preview::command(&arguments),
+        Command::Lint(arguments) => commands::check::lint(&arguments),
         Command::Compile(arguments) => commands::compile::compile(&arguments),
         Command::Build(arguments) => commands::compile::build(&arguments),
         Command::Test(arguments) => commands::test::command(&arguments),

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Run from any working directory. All generated evidence is kept out of Git.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { replay } from './replay.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
-const quint = join(root, 'node_modules/.bin/quint')
+const quint = [process.execPath, '--no-env-file', '--no-install', join(root, 'node_modules/.bin/quint')]
 const version = '0.62.4'
 const sha256 = '8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2'
 const seed = '0xa551de5'
@@ -33,7 +33,7 @@ mkdirSync(evidence, { recursive: true })
 const run = mkdtempSync(join(evidence, 'run-'))
 console.log(`Evidence: ${run}`)
 
-function execute(cwd, file, command, expected = 0) {
+function execute(cwd, file, command, expected = 0, timeout = 300_000) {
   // Quint emits large JSON modules. Use real files to avoid pipe truncation.
   const log = join(cwd, file)
   const out = openSync(log, 'w')
@@ -41,7 +41,7 @@ function execute(cwd, file, command, expected = 0) {
   let result
   try {
     result = spawnSync(command[0], command.slice(1), {
-      cwd, stdio: ['ignore', out, err], timeout: 300_000
+      cwd, stdio: ['ignore', out, err], timeout
     })
   } finally {
     closeSync(out)
@@ -74,14 +74,18 @@ function verify(cwd, name, checker) {
   const [depth, faultDepth, initial] = bounds[name]
   const input = name + '.qnt.json'
   // Direct JSON handoff uses no gRPC server or ambient daemon.
-  execute(cwd, input, [quint, 'compile', join(root, name + '.qnt'), '--target=json'])
+  execute(cwd, input, [...quint, 'compile', join(root, name + '.qnt'), '--target=json'])
+  // A bounded check issues many individually timed SMT queries, especially
+  // for the last state of waves. Keep the per-query budget independent.
   const check = (step, limit, code) => execute(cwd, step + '.log', [
     checker, 'check', '--init=' + initial, '--next=' + step, '--inv=safe',
-    '--length=' + limit, '--timeout-smt=60', input
-  ], code)
+    '--length=' + limit, '--timeout-smt=300', input
+  ], code, 7_200_000)
   const valid = check('step', depth, 0)
-  assert(valid.includes('The outcome is: NoError') &&
-    valid.includes('Checker reports no error up to computation length ' + depth))
+  // Apalache can exit zero and report the requested length on SmtTimeout.
+  const outcomes = [...valid.matchAll(/The outcome is: (\w+)/g)].map(match => match[1])
+  assert.deepEqual(outcomes, ['NoError'], `${name} inconclusive at depth ${depth}. See ${cwd}/step.log`)
+  assert(valid.includes('Checker reports no error up to computation length ' + depth))
   const faults = [['mutantStep', faultDepth]]
   if (name === 'waves') faults.push(['mutantRefresh', 3], ['mutantExpiry', 4], ['mutantService', 2],
     ['mutantRetention', 2], ['mutantReadback', 2], ['mutantDrain', 3])
@@ -103,15 +107,15 @@ function verify(cwd, name, checker) {
 
 const work = mkdtempSync(join(tmpdir(), 'apsides-checker-'))
 try {
-  assert.equal(execute(run, 'quint-version.log', [quint, '--version']).trim(), '0.35.0')
+  assert.equal(execute(run, 'quint-version.log', [...quint, '--version']).trim(), '0.35.0')
   const checker = args.includes('--simulate') ? undefined : install(work)
   for (const name of models.length ? models : Object.keys(bounds)) {
     const cwd = join(run, name)
     mkdirSync(cwd)
-    const tests = execute(cwd, 'tests.log', [quint, 'test', replay(name, cwd),
+    const tests = execute(cwd, 'tests.log', [...quint, 'test', replay(name, cwd),
       '--backend=typescript', '--seed=' + seed, '--out-itf={test}.itf.json'])
     assert.match(tests, /[1-9][0-9]* passing/)
-    const random = execute(cwd, 'simulation.log', [quint, 'run', join(root, name + '.qnt'),
+    const random = execute(cwd, 'simulation.log', [...quint, 'run', join(root, name + '.qnt'),
       '--backend=typescript', '--seed=' + seed, '--max-samples=500', '--max-steps=30',
       '--init=' + bounds[name][2], '--invariant=safe', '--verbosity=1'])
     assert.match(random, /No violation found/)

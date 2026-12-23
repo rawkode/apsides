@@ -217,6 +217,13 @@ refused by the same verification `aps deploy` runs.
   with the pinned images in both stores, and the `Nightly` workflow runs it in
   its `engine-parity` job.
 
+Both reports include `profileDigest` and a `hostTools` list for each build
+in engine order. When comparing two runners, check the profile digest,
+tool versions and executable hashes before investigating differences in
+`build-inputs.json`. For example, the profile records the absolute path
+of `cargo-cyclonedx`. The reports omit that path. These diagnostics do
+not relax either comparison.
+
 The container engine only compiles the controller; `aps build` assembles the
 image itself from the binary, the pinned runtime base and the profile's
 `sourceDateEpoch` (see [OCI packaging](/reference/oci-packaging/)), so the

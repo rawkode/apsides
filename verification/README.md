@@ -1,13 +1,13 @@
 # Fleet verification
 
-Run from the repository root with Node 24, npm 11, Java 21, curl and tar.
+Run from the repository root with Bun 1.5.0, Java 21, curl and tar.
 
 ```sh
-npm ci --prefix verification --ignore-scripts --no-audit --no-fund
-node verification/check.mjs
+bun install --cwd verification --frozen-lockfile --ignore-scripts
+bun verification/check.mjs
 ```
 
-Quint 0.35.0 and its transitive dependencies are locked. The full check fetches Apalache 0.62.4 and verifies the release archive's SHA-256 before extraction. For offline use set `APALACHE_TGZ` to a local copy of [that archive](https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz). Supply model names to select a subset. For example, `node verification/check.mjs --simulate profile waves` runs just the deterministic tests and seeded TypeScript simulations for those models. This fast path needs neither Java nor the archive.
+Quint 0.35.0 and its transitive dependencies are locked. The full check fetches Apalache 0.62.4 and verifies the release archive's SHA-256 before extraction. For offline use set `APALACHE_TGZ` to a local copy of [that archive](https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz). Supply model names to select a subset. For example, `bun verification/check.mjs --simulate profile waves` runs just the deterministic tests and seeded TypeScript simulations for those models. This fast path needs neither Java nor the archive.
 
 Every run prints its own ignored directory under `verification/evidence/`. Archive the whole run in CI. It includes tool versions, test logs and Informal Trace Format (ITF) traces, simulation logs, compiled Quint JSON, checker logs and the deliberately broken model's counterexample under `_apalache-out`. The sources of record are the specifications and shared JSON command vectors. Regenerate test runs and traces from those inputs.
 
@@ -51,6 +51,6 @@ Each file under `traces/` maps a trace name to ordered commands from a fresh ini
 | routing | [Issue HTTPS requests](../examples/reactive/adapters/routing.ts) after each canary or blue-green switch. Verify the observed split and return to blue on failure. |
 | failover | [Partition two local services](../examples/reactive/adapters/failover.ts), fence, drain, replicate and hand back. In the live-primary case promotion remains blocked. No actual region is switched. |
 
-Run `cuenv task fleetTest` for the implementation side of these last three rows. It runs all eight shared traces and additional [reactor exercises](../examples/reactive/adapters/README.md). The [Rust test driver](../crates/cli/tests/reactive_api.rs) compares compiled handler results against isolated Deno workers on the same inputs. The [report check](../scripts/fleet_replay.py) verifies command hashes, the exact refusal lists and recovery observations. The implementation adapters model some transitions locally. They do not execute the Quint state machine or establish a general refinement proof.
+Run `cuenv task fleetTest` for the implementation side of these last three rows. It runs all eight shared traces and additional [reactor exercises](../examples/reactive/adapters/README.md). The [Rust test driver](../crates/cli/tests/reactive_api.rs) compares compiled handler results against isolated Bun workers on the same inputs. The [report check](../scripts/fleet_replay.py) verifies command hashes, the exact refusal lists and recovery observations. The implementation adapters model some transitions locally. They do not execute the Quint state machine or establish a general refinement proof.
 
 A graph or implementation change needs corresponding replay and fault tests. Passing these models alone never qualifies live infrastructure, policy enforcement, an external sink, CI federation, or regional automation.

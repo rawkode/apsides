@@ -27,10 +27,18 @@ network or mounts and [checks their SHA-256 digests](binaries.py) before launch.
    The Helm release must report the expected version and values.
 3. Source-controller v1.8.2, kustomize-controller v1.8.3 and helm-controller
    v1.5.3 install two replicas, promote to three and prune a marker. A dry-run
-   by a competing manager must return 409. After restarting all controllers
-   with empty artifact storage, the drill changes replicas to one. Flux must
-   restore three. A new rollback commit returns to two without replacing the
-   Deployment, Service or HTTPRoute.
+   by a competing manager must return 409. The drill stops all controllers
+   and restarts source-controller with empty artifact storage. The old
+   artifact URLs and Ready conditions can still be present in Kubernetes.
+   Require a new reconciliation of the GitRepository and HelmChart before
+   starting kustomize-controller and helm-controller. Then request a fresh
+   reconciliation of the Kustomization and HelmRelease.
+   Each object must report the matching `lastHandledReconcileAt`, current
+   readiness and unchanged identity and spec. Recheck the promoted commit,
+   live objects and Helm version before injecting drift. The drill then
+   changes replicas to one. Flux must restore three automatically, without
+   another request. A new rollback commit returns to two without replacing
+   the Deployment, Service or HTTPRoute.
 4. The checker compares the controller's [sorted YAML config digest](https://github.com/fluxcd/pkg/blob/chartutil/v1.22.1/chartutil/digest.go)
    to independently encoded fixture values. A chart can advance while the
    previous configuration is still deployed. A green condition alone cannot
@@ -113,7 +121,8 @@ and the temporary directory from other users.
 
 Both reports appear under `work/fleet-evidence/flux-*/`. In `flux.json` the source
 commit identifies the handler-approved change. Three distinct derived
-commits identify the operator-owned experiment. The original receipt must
+commits identify the operator-owned experiment. The `restart` array lists
+the four acknowledged resources in dependency order. The original receipt must
 remain unchanged. The test disables Kubernetes workload waits because there
 are no kubelets. It establishes Git reconciliation, drift correction and
 resource identity. It leaves Pod health, Envoy routing, external Git access,

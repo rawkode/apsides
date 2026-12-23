@@ -56,14 +56,21 @@ export async function syncFlags(event: HandlerEvent<"feature-settings">): Promis
   try {
     response = await apsides.fetch(url, { headers: { accept: "application/json" } });
   } catch (error) {
-    apsides.log("warn", `flag service unreachable for ${environment}: ${String(error)}`);
+    apsides.log("warn", `flag service unreachable for ${environment}`);
     throw error;
   }
   if (response.status < 200 || response.status > 299) {
     apsides.log("warn", `flag service answered HTTP ${response.status} for ${environment}`);
     throw new Error(`flag service answered HTTP ${response.status}`);
   }
-  const flags = parseFlags(decodeUtf8(response.body));
+  let flags: [string, boolean][];
+  try {
+    flags = parseFlags(decodeUtf8(response.body));
+  } catch (error) {
+    // Parser errors can contain untrusted response bytes or flag names.
+    apsides.log("warn", `invalid flag document for ${environment}`);
+    throw error;
+  }
   for (const [name, enabled] of flags) {
     apsides.writeOutput("feature-flags", outputKey(name), enabled ? "true" : "false");
   }

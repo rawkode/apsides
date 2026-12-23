@@ -5,8 +5,7 @@
 # permissions (the API Deployment and Service) the initial, database-only
 # program never needed.
 #
-# Generates the CNPG types itself, the same way `cnpgInitialTypes` and
-# `cnpgTypes` do, rather than depending on those cuenv tasks: see
+# Generates the CNPG types itself, the same way `exampleTypes` does, rather than depending on those cuenv tasks: see
 # `acceptancePrepare` in env.cue for why (a dependency chain two tasks deep
 # makes cuenv's module evaluation time out).
 #
@@ -19,13 +18,11 @@ if [ -z "$work" ]; then
   exit 2
 fi
 aps=${APSIDES_CLI:-target/debug/aps}
-cnpg_crd=https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml
 
 rm -rf "$work"
 mkdir -p "$work"
 
-deno run --allow-all packages/compiler/src/crds.ts "$cnpg_crd" Cluster examples/cnpg/initial/.aps/crds/cnpg.ts v1
-deno run --allow-all packages/compiler/src/crds.ts "$cnpg_crd" Cluster examples/cnpg/.aps/crds/cnpg.ts v1
+bun scripts/example-types.ts
 
 "$aps" compile --source examples/cnpg/initial/program.tsx --output "$work/initial-compiled"
 "$aps" compile --source examples/cnpg/program.tsx --output "$work/upgraded-compiled"

@@ -578,6 +578,17 @@ impl Live<'_> {
     /// Wait until every reaction target carries the oracle's revision and is
     /// fully rolled out, so every case starts from a converged baseline.
     pub async fn establish_baseline(&self) -> Result<()> {
+        // Observed inputs are seeded before startup. The reconciler creates
+        // handler outputs on its first pass, after the Pod can be Running.
+        // Wait for the real objects before reading their data for the oracle.
+        for input in &self.release.plan.ir.inputs {
+            if input.mode == InputMode::Output {
+                wait_for(&format!("handler output {}", input.id), WAIT, async || {
+                    self.input_object(input).await
+                })
+                .await?;
+            }
+        }
         let mut seen = BTreeSet::new();
         for reaction in &self.release.plan.ir.reactions {
             if seen.insert(&reaction.target) {

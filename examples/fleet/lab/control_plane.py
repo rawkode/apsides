@@ -53,11 +53,12 @@ def stop(proc):
 class Api:
     """Authenticated paths only, no proxies and a private test CA per server."""
 
-    def __init__(self, folder, endpoint, identities):
+    def __init__(self, folder, endpoint, identities, *, request_timeout=5):
         self.folder = folder
         self.endpoint = endpoint
         self.ca = folder / "ca.crt"
         self.identities = identities
+        self.request_timeout = request_timeout
         self.client = build_opener(ProxyHandler({}), HTTPSHandler(
             context=ssl.create_default_context(cafile=str(self.ca))))
 
@@ -69,7 +70,7 @@ class Api:
         request = Request(self.endpoint + path, method=method, headers=headers,
                           data=None if data is None else json.dumps(data).encode())
         try:
-            response = self.client.open(request, timeout=5)
+            response = self.client.open(request, timeout=self.request_timeout)
         except HTTPError as exc:
             response = exc
         with response:
@@ -133,8 +134,13 @@ def deployment_audit(folder):
 
 
 @contextlib.contextmanager
-def control_plane(users=(), *, webhook_port=None, audit_deployments=False):
-    """Local fixture only. No kubelets, scheduler or workload dataplane."""
+def control_plane(users=(), *, webhook_port=None, audit_deployments=False, network_bootstrap=False,
+                  request_timeout=5):
+    """Local fixture only. No kubelets, scheduler or workload dataplane.
+
+    The Cilium manifest rehearsal needs the same PodSpec validation a cluster
+    installing its CNI uses. Keep the stricter default for all other labs.
+    """
     with contextlib.ExitStack() as stack:
         folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="apsides-api-")))
         tls(folder)
@@ -147,7 +153,7 @@ def control_plane(users=(), *, webhook_port=None, audit_deployments=False):
         secure, client, peer = ports(3)
         url = f"http://127.0.0.1:{client}"
         peer_url = f"http://127.0.0.1:{peer}"
-        api = Api(folder, f"https://127.0.0.1:{secure}", identities)
+        api = Api(folder, f"https://127.0.0.1:{secure}", identities, request_timeout=request_timeout)
         log = stack.enter_context((folder / "startup.log").open("w"))
         procs = []
 
@@ -168,9 +174,12 @@ def control_plane(users=(), *, webhook_port=None, audit_deployments=False):
                "--service-cluster-ip-range=10.96.0.0/12", "--token-auth-file=tokens.csv",
                "--tls-cert-file=server.crt", "--tls-private-key-file=server.key",
                "--profiling=false", "--anonymous-auth=false", "--v=0",
+               *(["--allow-privileged=true"] if network_bootstrap else []),
                *(deployment_audit(folder) if audit_deployments else []),
                *(webhook_client(folder, webhook_port) if webhook_port else []))
-        deadline = time.monotonic() + 60
+        # A cold etcd and apiserver can take over a minute on a shared
+        # builder. Still require readyz and fail immediately if either exits.
+        deadline = time.monotonic() + 180
         while time.monotonic() < deadline and all(p.poll() is None for p in procs):
             try:
                 if api.request("/readyz") == "ok":
@@ -180,7 +189,7 @@ def control_plane(users=(), *, webhook_port=None, audit_deployments=False):
             time.sleep(.15)
         else:
             log.flush()
-            raise RuntimeError((folder / "startup.log").read_text()[-1600:])
+            raise RuntimeError("private API did not become ready\n" + (folder / "startup.log").read_text()[-1600:])
         yield api
 
 

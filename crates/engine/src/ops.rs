@@ -1,21 +1,6 @@
-//! Phase 5b ops: `op_apsides_fetch`, `op_apsides_output_write`,
-//! `op_apsides_log`. Exposed to handler code only through the frozen
-//! `apsides` global object `BOOTSTRAP_GUARD_SCRIPT` (in `lib.rs`) installs;
-//! nothing in this module is reachable by any other name, and nothing here
-//! trusts a caller-supplied `Host`/`Content-Length`/`Transfer-Encoding`/etc.
-//! header, follows a redirect, or writes to an output id the caller did
-//! not declare.
-//!
-//! Every fallible op below is infallible at the `#[op2]` boundary itself:
-//! each returns a `#[serde]`-tagged `..Outcome` enum (`Ok { .. }` or
-//! `Error { code, message }`) rather than a `Result<T, E>` thrown through
-//! `deno_core`'s own error machinery. `code` is always the `Display`-paired
-//! variant of a dedicated Rust error enum (`FetchError`/`OutputWriteError`),
-//! serialized as a fixed `SCREAMING_SNAKE_CASE` identifier -- the "thiserror
-//! enum, surfaced to JS as an Error with `.code`" the plan asks for -- and
-//! `message` is that error's `Display` text. `BOOTSTRAP_GUARD_SCRIPT`'s
-//! `apsides.*` wrappers turn an `Error { .. }` outcome into a thrown JS
-//! `Error` with `.code` set from it.
+//! Bounded handler capabilities. These functions receive owned Rust data
+//! from the isolate bridge. A failure carries a stable code that the JS
+//! wrapper turns into a catchable exception.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,8 +8,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use deno_core::OpState;
-use deno_core::{JsBuffer, ToJsBuffer, op2};
 use hickory_resolver::TokioResolver;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -34,12 +17,7 @@ use crate::{
     EgressPolicy, EgressResolver, LogLevel, LogLine, LogWriter, OutputSink, OutputSinkError,
 };
 
-/// Per-invocation state the ops above read from `OpState`. Built once by
-/// `crate::prepare_isolate` from the caller's `HandlerInvocation` and
-/// mutated only by the ops themselves (`logs`, `outputs_written`,
-/// `fetch_bytes_reserved`, `fetches_in_flight`, `dropped_log_lines`) and by
-/// `crate::call_handler_export` (`closed`, set once the handler's own
-/// promise has settled -- see that function's doc comment).
+/// Private to one invocation. Only the network futures outlive an op call.
 pub(crate) struct EngineOpState {
     pub egress: EgressPolicy,
     /// Declared output id -> its `max_bytes` cap.
@@ -146,11 +124,8 @@ fn parse_log_level(level: &str) -> LogLevel {
         "debug" => LogLevel::Debug,
         "warn" => LogLevel::Warn,
         "error" => LogLevel::Error,
-        // The `apsides.log` JS wrapper validates `level` against exactly
-        // these four strings before ever calling this op (see
-        // `BOOTSTRAP_GUARD_SCRIPT`); an unrecognized value here can only
-        // mean a future wrapper bug, and this op must never panic over
-        // that -- default to `Info` rather than reject the line outright.
+        // The wrapper in bootstrap.js validates these four levels. Keep a
+        // safe default if the two sides of this interface ever diverge.
         _other => LogLevel::Info,
     }
 }
@@ -183,9 +158,7 @@ struct StderrLogRecord<'a> {
 /// invocation, by `emit_dropped_log_record_if_needed` -- logging must
 /// never be able to fail a handler that is otherwise working correctly,
 /// so a dropped line is silent to the handler itself, not thrown.
-#[op2(fast)]
-pub fn op_apsides_log(state: &mut OpState, #[string] level: &str, #[string] line: &str) {
-    let engine_state = state.borrow_mut::<EngineOpState>();
+pub fn log(engine_state: &mut EngineOpState, level: &str, line: &str) {
     if engine_state.closed {
         return;
     }
@@ -288,12 +261,11 @@ fn is_valid_output_key(key: &str) -> bool {
 }
 
 fn write_output(
-    state: &mut OpState,
+    engine_state: &mut EngineOpState,
     id: &str,
     key: &str,
     data: &[u8],
 ) -> Result<(), OutputWriteError> {
-    let engine_state = state.borrow_mut::<EngineOpState>();
     if engine_state.closed {
         return Err(OutputWriteError::OpsClosed);
     }
@@ -333,15 +305,13 @@ fn write_output(
     Ok(())
 }
 
-#[op2]
-#[serde]
-pub fn op_apsides_output_write(
-    state: &mut OpState,
-    #[string] id: &str,
-    #[string] key: &str,
-    #[buffer] data: &[u8],
+pub fn output_write(
+    engine_state: &mut EngineOpState,
+    id: &str,
+    key: &str,
+    data: &[u8],
 ) -> OutputWriteOutcome {
-    match write_output(state, id, key, data) {
+    match write_output(engine_state, id, key, data) {
         Ok(()) => OutputWriteOutcome::Ok,
         Err(err) => OutputWriteOutcome::Error {
             code: err.code(),
@@ -493,7 +463,8 @@ pub enum FetchOutcome {
     Ok {
         status: u16,
         headers: Vec<(String, String)>,
-        body: ToJsBuffer,
+        #[serde(skip)]
+        body: Vec<u8>,
     },
     Error {
         code: FetchErrorCode,
@@ -548,7 +519,7 @@ fn validate_method_and_headers(
 /// guard successful; the actual body length then stays charged for the
 /// rest of the invocation, same as before.
 struct InFlightGuard {
-    state: Rc<RefCell<OpState>>,
+    state: Rc<RefCell<EngineOpState>>,
     /// The total (`body_len + response_reservation`) this call reserved.
     reservation: usize,
     success: bool,
@@ -562,8 +533,7 @@ impl InFlightGuard {
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        let mut state_ref = self.state.borrow_mut();
-        let engine_state = state_ref.borrow_mut::<EngineOpState>();
+        let mut engine_state = self.state.borrow_mut();
         engine_state.fetches_in_flight = engine_state.fetches_in_flight.saturating_sub(1);
         if !self.success {
             engine_state.fetch_bytes_reserved = engine_state
@@ -604,14 +574,14 @@ impl Drop for InFlightGuard {
 /// `Drop` refunds the *entire* reservation -- see its doc comment.
 #[allow(
     clippy::future_not_send,
-    reason = "deno_core::OpState/JsRuntime are deliberately !Send (single isolate, single thread); see crate::invoke_handler_with_watchdog's doc comment"
+    reason = "one invocation owns all of its pending requests on the isolate thread"
 )]
 #[allow(
     clippy::too_many_lines,
     reason = "validate -> parse/vet the URL -> reserve concurrency/budget -> resolve -> dial+request -> refund is one inherently sequential, hard-to-split pipeline; see the doc comment above for why each step exists"
 )]
 async fn fetch(
-    state: &Rc<RefCell<OpState>>,
+    state: &Rc<RefCell<EngineOpState>>,
     request: FetchRequestArgs,
     body: Vec<u8>,
 ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), FetchError> {
@@ -639,8 +609,7 @@ async fn fetch(
     // cloned out) -- see `EgressResolver`'s doc comment on why it cannot be
     // built once and reused across invocations.
     let (egress, deadline) = {
-        let mut state_ref = state.borrow_mut();
-        let engine_state = state_ref.borrow_mut::<EngineOpState>();
+        let engine_state = state.borrow();
         if engine_state.closed {
             return Err(FetchError::OpsClosed);
         }
@@ -657,8 +626,7 @@ async fn fetch(
     // borrow across an `.await` point risks a panic if another op call
     // interleaves on the same single-threaded isolate.
     let resolver = {
-        let mut state_ref = state.borrow_mut();
-        let engine_state = state_ref.borrow_mut::<EngineOpState>();
+        let mut engine_state = state.borrow_mut();
         if engine_state.closed {
             return Err(FetchError::OpsClosed);
         }
@@ -671,8 +639,8 @@ async fn fetch(
         engine_state.built_resolver.clone()
     };
 
-    let parsed = deno_core::url::Url::parse(&request.url)
-        .map_err(|err| FetchError::InvalidUrl(err.to_string()))?;
+    let parsed =
+        url::Url::parse(&request.url).map_err(|err| FetchError::InvalidUrl(err.to_string()))?;
     if parsed.scheme() != "https" {
         return Err(FetchError::SchemeNotHttps);
     }
@@ -682,11 +650,11 @@ async fn fetch(
     // what makes the IP-literal rejection below exhaustive and structural,
     // not a second, possibly-divergent parse.
     let host = match parsed.host() {
-        Some(deno_core::url::Host::Domain(domain)) => domain.to_owned(),
-        Some(deno_core::url::Host::Ipv4(ip)) => {
+        Some(url::Host::Domain(domain)) => domain.to_owned(),
+        Some(url::Host::Ipv4(ip)) => {
             return Err(FetchError::HostIsIpLiteral(ip.to_string()));
         }
-        Some(deno_core::url::Host::Ipv6(ip)) => {
+        Some(url::Host::Ipv6(ip)) => {
             return Err(FetchError::HostIsIpLiteral(format!("[{ip}]")));
         }
         None => return Err(FetchError::InvalidUrl("URL has no host".to_owned())),
@@ -706,8 +674,7 @@ async fn fetch(
     // above that can fail for a reason unrelated to available budget has
     // already passed (review round 6, R1).
     let (total_reservation, response_reservation) = {
-        let mut state_ref = state.borrow_mut();
-        let engine_state = state_ref.borrow_mut::<EngineOpState>();
+        let mut engine_state = state.borrow_mut();
         if engine_state.fetches_in_flight >= engine_state.max_concurrent_fetches {
             return Err(FetchError::FetchConcurrencyExceeded);
         }
@@ -782,8 +749,7 @@ async fn fetch(
 
     let unused_reservation = response_reservation.saturating_sub(response.body.len());
     if unused_reservation > 0 {
-        let mut state_ref = state.borrow_mut();
-        let engine_state = state_ref.borrow_mut::<EngineOpState>();
+        let mut engine_state = state.borrow_mut();
         engine_state.fetch_bytes_reserved = engine_state
             .fetch_bytes_reserved
             .saturating_sub(unused_reservation);
@@ -798,77 +764,28 @@ async fn fetch(
 
 #[allow(
     clippy::future_not_send,
-    reason = "deno_core::OpState/JsRuntime are deliberately !Send (single isolate, single thread); see crate::invoke_handler_with_watchdog's doc comment"
+    reason = "one invocation owns all of its pending requests on the isolate thread"
 )]
-#[op2]
-#[serde]
-pub async fn op_apsides_fetch(
-    state: Rc<RefCell<OpState>>,
-    #[serde] request: FetchRequestArgs,
-    #[buffer] body: JsBuffer,
+pub async fn fetch_outcome(
+    state: Rc<RefCell<EngineOpState>>,
+    request: FetchRequestArgs,
+    body: Vec<u8>,
 ) -> FetchOutcome {
-    let body_vec = body.to_vec();
-    match fetch(&state, request, body_vec).await {
+    match fetch(&state, request, body).await {
         Ok((status, headers, body)) => FetchOutcome::Ok {
             status,
             headers,
-            body: body.into(),
+            body,
         },
-        Err(err) => FetchOutcome::Error {
-            code: err.code(),
-            message: err.to_string(),
-        },
+        Err(err) => err.into(),
     }
 }
 
-/// The two caller-supplied identifiers `apsides.log` attaches to every
-/// emitted line (see `EngineOpState`/`StderrLogRecord`). Bundled into one
-/// type so the `extension!` macro below (which becomes an `init` function
-/// clippy counts arguments on) has fewer than 8 options.
-pub(crate) struct InvocationIds {
-    pub handler_id: String,
-    pub invocation_id: String,
+impl From<FetchError> for FetchOutcome {
+    fn from(err: FetchError) -> Self {
+        Self::Error {
+            code: err.code(),
+            message: err.to_string(),
+        }
+    }
 }
-
-/// `apsides.fetch`'s deadline and byte/concurrency budgets, bundled for
-/// the same reason as [`InvocationIds`].
-pub(crate) struct FetchBudget {
-    pub deadline: Instant,
-    pub max_fetch_bytes_total: usize,
-    pub max_concurrent_fetches: usize,
-}
-
-deno_core::extension!(
-    apsides_ops,
-    ops = [op_apsides_fetch, op_apsides_output_write, op_apsides_log],
-    options = {
-        egress: EgressPolicy,
-        outputs: HashMap<String, usize>,
-        sink: Arc<dyn OutputSink>,
-        resolver: Option<Arc<EgressResolver>>,
-        fetch_budget: FetchBudget,
-        ids: InvocationIds,
-        log_writer: Arc<dyn LogWriter>,
-    },
-    state = |state, options| {
-        state.put(EngineOpState {
-            egress: options.egress,
-            outputs: options.outputs,
-            outputs_written: HashMap::new(),
-            sink: options.sink,
-            resolver: options.resolver,
-            built_resolver: None,
-            deadline: options.fetch_budget.deadline,
-            max_fetch_bytes_total: options.fetch_budget.max_fetch_bytes_total,
-            fetch_bytes_reserved: 0,
-            fetches_in_flight: 0,
-            max_concurrent_fetches: options.fetch_budget.max_concurrent_fetches,
-            handler_id: options.ids.handler_id,
-            invocation_id: options.ids.invocation_id,
-            logs: Vec::new(),
-            dropped_log_lines: 0,
-            log_writer: options.log_writer,
-            closed: false,
-        });
-    },
-);

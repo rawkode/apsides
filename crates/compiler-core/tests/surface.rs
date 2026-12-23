@@ -5,7 +5,7 @@
 //! `Deployment` reading it plus an external `ConfigMap` and `Secret`, and a
 //! `Service`), hand-authored as IR the way `compiler-core`'s other contract
 //! tests build fixtures, since this crate compiles finished IR and never
-//! runs the TSX/Deno authoring compiler itself.
+//! runs the TSX/Bun authoring compiler itself.
 use compiler_core::*;
 use serde_json::{Value, json};
 
@@ -323,6 +323,96 @@ fn surface_web_application() -> TestResult {
     assert_domain_resources_and_inputs(&surface);
     assert_reactions_and_images(&surface);
     assert_permissions(&plan, &surface);
+    Ok(())
+}
+
+#[test]
+fn empty_external_ips_do_not_expose_a_cluster_ip_service() -> TestResult {
+    let mut value = web_application();
+    let exposed = |value: &Value| -> TestResult<bool> {
+        Ok(plan(value)?
+            .indirect_risks
+            .contains(&"network-exposure:Service/production/api".into()))
+    };
+    assert!(!exposed(&value)?);
+    let spec = &mut value["resources"][2]["desired"]["spec"];
+    spec["type"] = json!("ClusterIP");
+    spec["externalIPs"] = json!([]);
+    assert!(!exposed(&value)?);
+    value["resources"][2]["desired"]["spec"]["externalIPs"] = json!(["192.0.2.1"]);
+    assert!(exposed(&value)?);
+    value["resources"][2]["desired"]["spec"]["externalIPs"] = json!([]);
+    for kind in ["NodePort", "LoadBalancer"] {
+        value["resources"][2]["desired"]["spec"]["type"] = json!(kind);
+        assert!(exposed(&value)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn image_pins_agree_in_risk_review_and_surface_policy() -> TestResult {
+    let base = derive_surface(&plan(&web_application())?);
+    let policy = SurfacePolicy {
+        schema_version: SURFACE_POLICY_SCHEMA.into(),
+        require_approval: vec![PolicyRule::ImagesUnpinned],
+    };
+    for image in [
+        "app@sha256:short".to_owned(),
+        format!("app@sha256:{}", "0".repeat(64)),
+        format!("app@sha256:{}", "A".repeat(64)),
+        format!("app@{IMAGE}"),
+        format!("bad image/{IMAGE}"),
+        format!("app//{IMAGE}"),
+    ] {
+        let mut value = web_application();
+        value["resources"][0]["desired"]["spec"]["template"]["spec"]["containers"][0]["image"] =
+            json!(image);
+        let head = derive_surface(&plan(&value)?);
+        assert!(!head.images[0].pinned, "{image}");
+        assert!(head.risks.contains(&"mutable-workload-image".into()));
+        assert_eq!(
+            evaluate_policy(&policy, &diff_surfaces(&base, &head)),
+            [PolicyRule::ImagesUnpinned]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn image_volumes_are_distinct_from_containers_and_checked_by_name() -> TestResult {
+    let mut value = web_application();
+    let spec = &mut value["resources"][0]["desired"]["spec"]["template"]["spec"];
+    spec["volumes"] = json!([
+        {"name":"tmp","emptyDir":{}},
+        {"name":"api","image":{"reference":IMAGE}}
+    ]);
+    let expected = plan(&value)?;
+    let base = derive_surface(&expected);
+    assert_eq!(base.images.len(), 2);
+    assert_eq!(base.images[0].container, "api");
+    assert_eq!(base.images[1].container, "volume/api");
+    assert!(base.images[1].pinned);
+    assert!(!base.risks.contains(&"mutable-workload-image".into()));
+    let resource = &expected.ir.resources[0];
+    let mut projected = resource.desired.clone();
+    projected["spec"]["template"]["spec"]["volumes"] = json!([
+        {"name":"api","image":{"reference":IMAGE,"pullPolicy":"IfNotPresent"}},
+        {"name":"tmp","emptyDir":{}}
+    ]);
+    assert!(resource.preserves_image_volumes(&projected));
+    projected["spec"]["template"]["spec"]["volumes"][0]["name"] = json!("another");
+    assert!(!resource.preserves_image_volumes(&projected));
+    assert!(!resource.preserves_image_volumes(&deployment()["desired"]));
+
+    let next = &mut value["resources"][0]["desired"];
+    next["spec"]["template"]["spec"]["volumes"][1]["image"]["reference"] = json!("model:v2");
+    assert!(!resource.preserves_image_volumes(next));
+    let head = derive_surface(&plan(&value)?);
+    assert!(head.risks.contains(&"mutable-workload-image".into()));
+    let diff = diff_surfaces(&base, &head);
+    assert_eq!(diff.images.changed.len(), 1);
+    assert_eq!(diff.images.changed[0].container, "volume/api");
+    assert!(diff.images.changed[0].unpinned);
     Ok(())
 }
 

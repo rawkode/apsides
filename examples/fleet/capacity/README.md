@@ -4,7 +4,7 @@ This is a local operations gate for the fleet CLI and a separate snapshot observ
 It exercises the Kubernetes API with real signed profiles and target-specific
 production-mode builds. The generated application controllers do not run here.
 
-Use Linux, Python 3.10+, OpenSSL 3, the repository's Rust and Deno build dependencies,
+Use Linux, Python 3.10+, OpenSSL 3, the repository's Rust and Bun build dependencies,
 Kubernetes v1.34.3 (`kube-apiserver` and `kubectl`) and etcd v3.6.5 on PATH.
 Allow loopback sockets. No current kubeconfig, external cluster, OIDC provider or
 application credentials are used. From the repository root run
@@ -77,7 +77,7 @@ Two workers also bound each publication and verification batch.
 ## Local measurements
 
 One Linux x86-64 sample per size with a shared four-CPU quota, 16 GiB memory
-limit, Python 3.12.14, Deno 2.9.5 and a development-profile CLI. The budget
+limit, Python 3.12.14, the earlier compiler and a development-profile CLI. The budget
 was committed at `0422a49`. The CLI SHA-256 was
 `676de2c12c3f6b00dfa613a773a238c93a04378b83b2ec1e05ca6568dfcf3d11`.
 All three sizes passed. Times below are rounded to the nearest millisecond.

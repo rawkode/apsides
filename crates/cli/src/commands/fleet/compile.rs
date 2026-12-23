@@ -41,10 +41,11 @@ fn declared(root: &Path, name: &str) -> Result<PathBuf> {
         || name.split('/').any(|p| matches!(p, "" | "." | ".."))
         || name.contains(['\\', '?', '#'])
         || name == MODULE
-        || !matches!(
-            path.extension().and_then(|ext| ext.to_str()),
-            Some("ts" | "tsx" | "js" | "mjs")
-        )
+        || !(name.ends_with(".values.json")
+            || matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("ts" | "tsx" | "js" | "mjs")
+            ))
         || fs::canonicalize(&path)? != path
     {
         return Err("invalid, reserved or symlinked source path".into());
@@ -128,7 +129,7 @@ pub(super) fn command(plan: &Path, id: &str, source: &Path, output: &Path) -> Re
         .lock_digest;
     let entry = prepare(source, &output.join("source"), &selected.input, lock_digest)?;
     let artifact = output.join("artifact");
-    let stage = compile::stage_source(&entry, &artifact)?;
+    let stage = compile::stage_source(&entry, &artifact, false)?;
     let compiled = source::plan(&stage, Mode::Production)?;
     selected.check(&compiled)?;
     check_provenance(&compiled, lock_digest, &stage, None)?;

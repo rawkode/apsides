@@ -14,7 +14,7 @@ const DOCUMENT_SHA256 = "d3b0cdc2fda15c753206d25ab459dc7c12df64e2fd652b680968747
 /** Kinds the SDK declares itself, because hooks and reactions refer to them. */
 const SDK_KINDS = new Set(["v1/ConfigMap", "v1/PersistentVolumeClaim", "v1/Service", "apps/v1/Deployment"]);
 
-interface Schema {
+export interface Schema {
   readonly $ref?: string;
   readonly type?: string;
   readonly format?: string;
@@ -23,6 +23,7 @@ interface Schema {
   readonly properties?: Readonly<Record<string, Schema>>;
   readonly additionalProperties?: Schema;
   readonly required?: readonly string[];
+  readonly nullable?: boolean;
 }
 interface Operation { readonly "x-kubernetes-group-version-kind"?: { readonly group: string; readonly version: string; readonly kind: string } }
 interface OpenApi {
@@ -144,6 +145,26 @@ export const generateKubernetesModules = (document: OpenApi, schemaSha256: strin
   }
 
   const output = new Map<string, string>();
+  // Importing rendered manifests needs the exact served GVK and scope. Derive
+  // the catalogue from the same patch paths used for the TSX declarations.
+  const catalogue = kinds.map(({ group, version, kind, plural, scope, definition }) => ({
+    apiVersion: group ? `${group}/${version}` : version,
+    kind, plural, scope, module: `${moduleOf(definition)}.ts`, definition,
+  })).sort((a, b) => compare(`${a.apiVersion}/${a.kind}`, `${b.apiVersion}/${b.kind}`));
+  // Preserve just enough structure to identify optional fields and Quantity
+  // values in chart output. Keep references, including recursive definitions.
+  const shape = (schema: Schema): Schema => ({
+    ...(schema.$ref && {$ref: schema.$ref}),
+    ...(schema.required && {required: schema.required}),
+    ...(schema.nullable && {nullable: true}),
+    ...(schema.properties && {properties: Object.fromEntries(Object.entries(schema.properties)
+      .map(([key, child]) => [key, shape(child)]))}),
+    ...(schema.items && {items: shape(schema.items)}),
+    ...(schema.additionalProperties && {additionalProperties: shape(schema.additionalProperties)}),
+  });
+  const definitions = Object.fromEntries([...emitted, ...kinds.map(k => k.definition)].sort()
+    .map(key => [key, shape(document.definitions[key]!)]));
+  output.set("resources.json", JSON.stringify({resources: catalogue, definitions}) + "\n");
   for (const [module, body] of bodies) {
     const shared = [...imports.get(module) ?? []].sort(([left], [right]) => compare(left, right))
       .map(([owner, names]) => `import type { ${[...names].sort(compare).join(", ")} } from "../${owner}.ts";\n`).join("");

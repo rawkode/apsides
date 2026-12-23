@@ -49,7 +49,7 @@ def identity(prefix):
 
 
 def relocate(prefix, target, work):
-    env = dict(os.environ, CARGO_NET_OFFLINE="true", DENO_NO_UPDATE_CHECK="1")
+    env = dict(os.environ, CARGO_NET_OFFLINE="true")
     env["RUSTUP_TOOLCHAIN"] = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
     host = subprocess.check_output(["rustc", "-vV"], cwd=work, env=env, text=True)
     triple = next(line.removeprefix("host: ") for line in host.splitlines() if line.startswith("host: "))
@@ -58,6 +58,16 @@ def relocate(prefix, target, work):
     archive = Path(env["RUSTY_V8_ARCHIVE"]).resolve(strict=True)
     require(sha(archive) == pins[triple]["sha256"], "V8 archive does not match host pin")
     env["RUSTY_V8_ARCHIVE"] = str(archive)
+
+    # A packaged CLI must compile with just Bun and an empty home.
+    bun = shutil.which("bun")
+    require(bun, "Bun is required")
+    bin_dir = work / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "bun").symlink_to(Path(bun).resolve(strict=True))
+    home = work / "home"
+    home.mkdir()
+    author = {"PATH": str(bin_dir), "HOME": str(home)}
 
     original = identity(prefix)
     install = work / "initial"
@@ -69,7 +79,7 @@ def relocate(prefix, target, work):
         install = install.rename(work / ("cli-" + out.name))
         require(identity(install) == original, "CLI copy changed")
         subprocess.run([install / "bin/aps", "compile", "--source", source, "--output", out],
-                       cwd=work, env=env, check=True)
+                       cwd=work, env=author, check=True)
         require(identity(install) == original, "compilation changed the CLI")
     expected = inspect(first)
     require(inspect(second) == expected, "compiled files depend on installation or output path")
@@ -82,7 +92,9 @@ def relocate(prefix, target, work):
     shutil.rmtree(first)
     for out in (first, second):
         shutil.rmtree(out.with_suffix(".source"))
-    subprocess.run([install / "bin/aps", "verify", "--artifact", moved], cwd=work, env=env, check=True)
+    # Verification must work without any external commands, including Bun.
+    subprocess.run([install / "bin/aps", "verify", "--artifact", moved],
+                   cwd=work, env=dict(author, PATH=os.devnull), check=True)
     env = package_cli.rust_environment(moved, env)
     manifest = moved / "controller/Cargo.toml"
     args = ["--frozen", "--manifest-path", manifest]

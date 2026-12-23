@@ -6,7 +6,7 @@
 //! of file digests. This is the compile half of spec §28's reproducibility
 //! row; `cuenv task reproducibleBuild` checks the native half.
 //!
-//! The compiler runs under Deno with the repository's installed modules, as
+//! The compiler runs under Bun with the repository's installed modules, as
 //! every `aps compile` does (`cuenv task install`).
 use std::{
     collections::BTreeMap,
@@ -50,31 +50,52 @@ fn compile(source: &Path, output: &Path) -> Result {
 }
 
 #[test]
-fn failed_offline_lock_resolution_does_not_publish_a_manifest() -> Result {
+fn bun_only_compilation_emits_a_frozen_controller_lock() -> Result {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/web-application/program.tsx")
         .canonicalize()?;
     let temp = tempfile::tempdir()?;
-    let empty = temp.path().join("empty-cargo-home");
-    fs::create_dir(&empty)?;
-    let out = temp.path().join("interrupted");
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin)?;
+    let path = std::env::var_os("PATH").ok_or("missing PATH")?;
+    let bun = std::env::split_paths(&path)
+        .map(|dir| dir.join("bun"))
+        .find(|file| file.is_file())
+        .ok_or("missing Bun")?;
+    std::os::unix::fs::symlink(bun.canonicalize()?, bin.join("bun"))?;
+    let out = temp.path().join("compiled");
     let result = Command::new(env!("CARGO_BIN_EXE_aps"))
         .arg("compile")
         .arg("--source")
         .arg(source)
         .arg("--output")
         .arg(&out)
-        .env("CARGO_HOME", empty)
+        .env_clear()
+        .env("HOME", temp.path())
+        .env("PATH", bin)
         .output()?;
-    assert!(!result.status.success());
     assert!(
-        String::from_utf8_lossy(&result.stderr)
-            .contains("could not lock the generated controller offline"),
+        result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(out.join("controller/Cargo.lock").is_file());
-    assert!(!out.join("manifest.json").try_exists()?);
+
+    // The portable workspace must accept the embedded lock without updating it.
+    let metadata = Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--frozen",
+            "--manifest-path",
+        ])
+        .arg(out.join("controller/Cargo.toml"))
+        .output()?;
+    assert!(
+        metadata.status.success(),
+        "{}",
+        String::from_utf8_lossy(&metadata.stderr)
+    );
     Ok(())
 }
 
@@ -175,6 +196,7 @@ fn embedded_sources_must_match_both_the_manifest_and_the_plan() -> Result {
         name,
         "controller/src/main.rs",
         "controller/src/ir.json",
+        "controller/Cargo.lock",
         extra,
     ] {
         let item = out.join(name);

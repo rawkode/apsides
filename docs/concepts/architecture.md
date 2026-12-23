@@ -9,7 +9,7 @@ Kubernetes operations.
 
 <div class="architecture-flow">
   <div><strong>Authoring</strong><span><code>@apsides/kubernetes</code> builds a domain, resources, observations, reactions and event handlers.</span></div>
-  <div><strong>Compiler</strong><span>Oxc, Rolldown, restricted Deno evaluation and Rust validation emit canonical IR.</span></div>
+  <div><strong>Compiler</strong><span>Bun, Oxc, Rolldown, isolated QuickJS evaluation and Rust validation emit canonical IR.</span></div>
   <div><strong>Release</strong><span>A native binary, OCI image, SBOM, compiler closure and signed provenance are bound together.</span></div>
   <div><strong>Runtime</strong><span>A generation-specific controller reconciles only its approved plan through a constrained proxy.</span></div>
 </div>
@@ -118,7 +118,7 @@ See
 | `deploy` | provider-neutral lifecycle planning and transition reduction |
 | `platform` | protected Kubernetes state, proxy transport and generation lifecycle |
 | `runtime` | native fixed-plan reconciliation, handler dispatch and output commit, and the synchronous startup with Landlock lockdown |
-| `engine` | the embedded `deno_core`/V8 handler sandbox: isolate limits, the `apsides` operations, egress address vetting and the Landlock primitives |
+| `engine` | the embedded V8 handler sandbox: isolate limits, the `apsides` operations, egress address vetting and the Landlock primitives |
 | `release` | release integrity, signed provenance, compiler closure and OCI verification |
 | `packaging` | the native build behind `aps build`: build context, network-less compile, image assembly, SBOM and compiler closure |
 | `container` | podman and Docker selection, command lines and output parsing |

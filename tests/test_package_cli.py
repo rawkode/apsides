@@ -25,10 +25,15 @@ class PackageCliTests(unittest.TestCase):
     def test_source_closure_is_exact_and_tracked(self):
         files = set(package_cli.source_files())
         self.assertIn("Cargo.lock", files)
+        self.assertIn("bun.lock", files)
+        self.assertIn("packages/compiler/src/evaluate.ts", files)
+        self.assertIn("packages/compiler/src/typecheck.ts", files)
         self.assertIn("rust-toolchain.toml", files)
         self.assertIn("packages/compiler/src/compiler.ts", files)
         self.assertIn("packages/compiler/src/crds.ts", files)
         self.assertIn("packages/compiler/src/source-lock.ts", files)
+        self.assertIn("packages/compiler/src/parameters.ts", files)
+        self.assertIn("packages/compiler/src/values.ts", files)
         self.assertIn("packages/kubernetes/src/model.ts", files)
         self.assertIn("scripts/runtime-base/reference", files)
         self.assertIn("crates/packaging/build.rs", files)
@@ -99,49 +104,32 @@ class PackageCliTests(unittest.TestCase):
             self.assertFalse((root / "prefix").exists())
             self.assertFalse((root / "target").exists())
 
-    def test_install_uses_the_pinned_deno_and_frozen_lock(self):
+    def test_install_uses_the_pinned_bun_and_frozen_lock(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             with mock.patch.object(package_cli, "_run") as run:
-                run.return_value = f"deno {package_cli.DENO} (stable, release, aarch64-apple-darwin)"
+                run.return_value = package_cli.BUN
                 package_cli._install_javascript(root)
-            self.assertEqual(run.call_args_list[0].args[0], ["deno", "--version"])
-            self.assertEqual(run.call_args.args[0], ["deno", "install", "--frozen"])
+            self.assertEqual(run.call_args_list[0].args[0], ["bun", "--version"])
+            self.assertEqual(run.call_args.args[0], ["bun", "install", "--frozen-lockfile", "--ignore-scripts", "--backend=copyfile"])
             self.assertEqual(run.call_args.kwargs["cwd"], root)
             self.assertEqual(run.call_args.kwargs["env"]["CI"], "1")
 
-    def test_packaged_deno_uses_installed_modules_without_rewriting_verified_assets(self):
+    def test_install_rejects_linked_modules_before_writing(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            config = root / "deno.json"
-            config.write_text('{"workspace":["pkg"],"nodeModulesDir":"auto"}')
-            store = root / "node_modules/.deno"
-            store.mkdir(parents=True)
-            for name in (".setup-cache.bin", ".deno.lock", "dependency.js"):
-                (store / name).write_bytes(b"test")
-            package_cli._freeze_javascript(root)
-            self.assertEqual(json.loads(config.read_bytes()), {"workspace": ["pkg"], "nodeModulesDir": "manual"})
-            self.assertEqual(list(store.iterdir()), [store / "dependency.js"])
-            self.assertIn("node_modules/.deno/dependency.js", package_cli.asset_entries(root))
+            (root / "node_modules").symlink_to(root)
+            with mock.patch.object(package_cli, "_run", return_value=package_cli.BUN) as run:
+                with self.assertRaises(package_cli.PackagingError):
+                    package_cli._install_javascript(root)
+                run.assert_called_once_with(["bun", "--version"], cwd=root)
 
-    def test_freeze_rejects_symlinked_store(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "deno.json").write_text("{}")
-            (root / "node_modules").mkdir()
-            (root / "node_modules/.deno").symlink_to(root)
-            marker = root / ".setup-cache.bin"
-            marker.write_text("untouched")
-            with self.assertRaises(package_cli.PackagingError):
-                package_cli._freeze_javascript(root)
-            self.assertEqual(marker.read_text(), "untouched")
-
-    def test_install_rejects_an_unpinned_deno_host(self):
+    def test_install_rejects_an_unpinned_bun_host(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             with mock.patch.object(package_cli, "_run") as run:
-                run.return_value = "deno 2.0.0 (stable, release, aarch64-apple-darwin)"
-                with self.assertRaisesRegex(package_cli.PackagingError, "must be Deno"):
+                run.return_value = "1.0.0"
+                with self.assertRaisesRegex(package_cli.PackagingError, "must be Bun"):
                     package_cli._install_javascript(root)
 
     def test_package_rejects_existing_output_before_commands(self):
@@ -203,6 +191,7 @@ class PackageCliTests(unittest.TestCase):
                 selected = package_cli._build_cli(root, root / "target", "dev", "a" * 64)
             self.assertEqual(selected, executable)
             self.assertIn("dev", run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs["timeout"], 2 * 60 * 60)
             env = run.call_args.kwargs["env"]
             self.assertEqual(env["RUSTC_WORKSPACE_WRAPPER"], "")
             self.assertEqual(env["APS_REMAP_ROOT"], str(root.resolve()))

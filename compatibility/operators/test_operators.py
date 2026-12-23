@@ -10,10 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import run as runner
+import admission
 import disposable
-from admission import verified
+import kind_cluster
 from fixtures import CHARTS, PEER, overlay, target, validate
-from lab import Hold, run, select
+from lab import Hold, run, select, verified
 from probes import b64, operator_result, result
 
 
@@ -27,6 +28,32 @@ class RenderControls(unittest.TestCase):
     def test_real_charts(self):
         for chart, docs in self.docs.items():
             validate(chart, docs, "v1")
+
+    def test_chart_renders_are_separate_from_the_compiled_peer(self):
+        def compile_peer(aps, docs, chart, output):
+            self.assertEqual(aps, "aps")
+            self.assertEqual(docs, [{"apiVersion": "v1", "kind": "ConfigMap",
+                                     "metadata": {"name": PEER, "namespace": chart},
+                                     "data": {"profile": "stg-eu", "partner": chart}}])
+            output.mkdir()
+            (output / "ir.json").write_text(json.dumps({"resources": [{"desired": docs[0]}]}))
+            return "peer-digest"
+
+        rows = []
+        cache = Path(os.environ.get("APSIDES_OPERATOR_CACHE", "work/compatibility/cache"))
+        with runner.lab(cache) as lab, patch.object(runner, "compile_native", side_effect=compile_peer) as compiler:
+            cases = runner.prepare(lab, "aps", rows, "stg-eu")
+        self.assertEqual(set(cases), set(CHARTS))
+        self.assertEqual(compiler.call_count, len(CHARTS))
+        for case in cases.values():
+            row = case["row"]
+            self.assertEqual(row["peerImport"], "passed")
+            self.assertEqual(row["peerIrDigest"], "peer-digest")
+            for revision in (row, row["candidate"]):
+                self.assertEqual(revision["render"], "passed")
+                self.assertEqual(revision["import"], "untested")
+                if "Secret" in revision["kinds"]:
+                    self.assertNotIn("manifestDigest", revision)
 
     def test_disjoint_inventory(self):
         peer = {"kind": "ConfigMap", "metadata": {"name": PEER}}
@@ -106,6 +133,19 @@ class ProbeControls(unittest.TestCase):
 
 
 class SafetyControls(unittest.TestCase):
+    def test_timed_out_admission_is_reported_without_replaying_a_write(self):
+        cases = {"cert-manager": {"row": {}}, "grafana": {"row": {}}}
+        with (patch.object(admission, "verified"),
+              patch.object(admission, "control_plane") as plane,
+              patch.object(admission, "chart_checks", side_effect=TimeoutError("sensitive body")) as check):
+            plane.return_value.__enter__.return_value.request.return_value = {"gitVersion": "v" + admission.KUBE}
+            with self.assertRaisesRegex(Hold, "^cert-manager API request timed out after 30s$"):
+                admission.check_api(cases)
+        plane.assert_called_once_with(request_timeout=30)
+        check.assert_called_once()
+        self.assertEqual(cases["cert-manager"]["row"]["api"], {"status": "failed"})
+        self.assertEqual(cases["grafana"]["row"], {})
+
     def test_tool_mismatch_blocks_execution(self):
         with self.assertRaisesRegex(Hold, "unpinned"):
             verified("openssl", "0" * 64)
@@ -121,20 +161,20 @@ class SafetyControls(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "file"
             path.write_text(json.dumps(doc))
-            disposable.check_config(path, name)
+            kind_cluster.check_config(path, name)
             for obj, field, value in [(endpoint, "server", "https://prod.example.test"),
                                       (identity, "exec", {}), (doc, "current-context", "prod")]:
                 with patch.dict(obj, {field: value}):
                     path.write_text(json.dumps(doc))
                     with self.assertRaisesRegex(Hold, "unexpected kind"):
-                        disposable.check_config(path, name)
+                        kind_cluster.check_config(path, name)
 
     def test_mocked_cluster_name_collision_and_failed_create_cleanup(self):
-        with TemporaryDirectory() as tmp, patch.object(disposable, "verified", return_value="kind"), \
-                patch.object(disposable.shutil, "which", return_value="/bin/mock"), \
+        with TemporaryDirectory() as tmp, patch.object(kind_cluster, "verified", return_value="kind"), \
+                patch.object(kind_cluster.shutil, "which", return_value="/bin/mock"), \
                 patch.object(Path, "is_socket", return_value=True), \
-                patch.object(disposable.secrets, "token_hex", return_value="test"), \
-                patch.object(disposable, "run") as invoke:
+                patch.object(kind_cluster.secrets, "token_hex", return_value="test"), \
+                patch.object(kind_cluster, "run") as invoke:
             l = SimpleNamespace(env={}, root=Path(tmp))
             invoke.side_effect = [b"", b"aps-acc-ops-test\n"]
             with self.assertRaisesRegex(Hold, "existing cluster"):

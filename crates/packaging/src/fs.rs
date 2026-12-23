@@ -191,6 +191,16 @@ fn not_regular(path: &Path) -> io::Error {
 /// # Errors
 /// Fails when `path` exists or cannot be created, written or synced.
 pub fn write_new(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    write_new_with_mtime(path, bytes, mode, None)
+}
+
+/// Set a staging timestamp on the same handle that created the file.
+pub(crate) fn write_new_with_mtime(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    modified: Option<std::time::SystemTime>,
+) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -198,6 +208,9 @@ pub fn write_new(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
         .open(path)?;
     file.set_permissions(fs::Permissions::from_mode(mode))?;
     file.write_all(bytes)?;
+    if let Some(time) = modified {
+        file.set_modified(time)?;
+    }
     file.sync_all()
 }
 

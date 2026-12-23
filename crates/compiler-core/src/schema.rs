@@ -14,7 +14,7 @@ use k8s_openapi::api::{
         ValidatingWebhookConfiguration,
     },
     apps::v1::{DaemonSet, Deployment, ReplicaSet, StatefulSet},
-    autoscaling::v2::HorizontalPodAutoscaler,
+    autoscaling,
     batch::v1::{CronJob, Job},
     core::v1::{
         ConfigMap, Namespace, PersistentVolumeClaim, Pod, PodTemplate, ReplicationController,
@@ -79,41 +79,48 @@ fn upstream_shape<T: DeserializeOwned + Serialize>(value: &Value, path: &str) ->
     Ok(())
 }
 
-fn known_shape(api_group: &str, kind: &str, value: &Value, path: &str) -> Result<()> {
-    let check = match (api_group, kind) {
-        ("", "ConfigMap") => upstream_shape::<ConfigMap>,
-        ("", "Namespace") => upstream_shape::<Namespace>,
-        ("", "PersistentVolumeClaim") => upstream_shape::<PersistentVolumeClaim>,
-        ("", "Pod") => upstream_shape::<Pod>,
-        ("", "PodTemplate") => upstream_shape::<PodTemplate>,
-        ("", "ReplicationController") => upstream_shape::<ReplicationController>,
-        ("", "Secret") => upstream_shape::<Secret>,
-        ("", "Service") => upstream_shape::<Service>,
-        ("", "ServiceAccount") => upstream_shape::<ServiceAccount>,
-        ("apps", "DaemonSet") => upstream_shape::<DaemonSet>,
-        ("apps", "Deployment") => upstream_shape::<Deployment>,
-        ("apps", "ReplicaSet") => upstream_shape::<ReplicaSet>,
-        ("apps", "StatefulSet") => upstream_shape::<StatefulSet>,
-        ("batch", "CronJob") => upstream_shape::<CronJob>,
-        ("batch", "Job") => upstream_shape::<Job>,
-        ("autoscaling", "HorizontalPodAutoscaler") => upstream_shape::<HorizontalPodAutoscaler>,
-        ("policy", "PodDisruptionBudget") => upstream_shape::<PodDisruptionBudget>,
-        ("networking.k8s.io", "Ingress") => upstream_shape::<Ingress>,
-        ("networking.k8s.io", "NetworkPolicy") => upstream_shape::<NetworkPolicy>,
-        ("rbac.authorization.k8s.io", "ClusterRole") => upstream_shape::<ClusterRole>,
-        ("rbac.authorization.k8s.io", "ClusterRoleBinding") => upstream_shape::<ClusterRoleBinding>,
-        ("rbac.authorization.k8s.io", "Role") => upstream_shape::<Role>,
-        ("rbac.authorization.k8s.io", "RoleBinding") => upstream_shape::<RoleBinding>,
-        ("admissionregistration.k8s.io", "MutatingWebhookConfiguration") => {
+fn known_shape(api_version: &str, kind: &str, value: &Value, path: &str) -> Result<()> {
+    let check = match (api_version, kind) {
+        ("v1", "ConfigMap") => upstream_shape::<ConfigMap>,
+        ("v1", "Namespace") => upstream_shape::<Namespace>,
+        ("v1", "PersistentVolumeClaim") => upstream_shape::<PersistentVolumeClaim>,
+        ("v1", "Pod") => upstream_shape::<Pod>,
+        ("v1", "PodTemplate") => upstream_shape::<PodTemplate>,
+        ("v1", "ReplicationController") => upstream_shape::<ReplicationController>,
+        ("v1", "Secret") => upstream_shape::<Secret>,
+        ("v1", "Service") => upstream_shape::<Service>,
+        ("v1", "ServiceAccount") => upstream_shape::<ServiceAccount>,
+        ("apps/v1", "DaemonSet") => upstream_shape::<DaemonSet>,
+        ("apps/v1", "Deployment") => upstream_shape::<Deployment>,
+        ("apps/v1", "ReplicaSet") => upstream_shape::<ReplicaSet>,
+        ("apps/v1", "StatefulSet") => upstream_shape::<StatefulSet>,
+        ("batch/v1", "CronJob") => upstream_shape::<CronJob>,
+        ("batch/v1", "Job") => upstream_shape::<Job>,
+        ("autoscaling/v1", "HorizontalPodAutoscaler") => {
+            upstream_shape::<autoscaling::v1::HorizontalPodAutoscaler>
+        }
+        ("autoscaling/v2", "HorizontalPodAutoscaler") => {
+            upstream_shape::<autoscaling::v2::HorizontalPodAutoscaler>
+        }
+        ("policy/v1", "PodDisruptionBudget") => upstream_shape::<PodDisruptionBudget>,
+        ("networking.k8s.io/v1", "Ingress") => upstream_shape::<Ingress>,
+        ("networking.k8s.io/v1", "NetworkPolicy") => upstream_shape::<NetworkPolicy>,
+        ("rbac.authorization.k8s.io/v1", "ClusterRole") => upstream_shape::<ClusterRole>,
+        ("rbac.authorization.k8s.io/v1", "ClusterRoleBinding") => {
+            upstream_shape::<ClusterRoleBinding>
+        }
+        ("rbac.authorization.k8s.io/v1", "Role") => upstream_shape::<Role>,
+        ("rbac.authorization.k8s.io/v1", "RoleBinding") => upstream_shape::<RoleBinding>,
+        ("admissionregistration.k8s.io/v1", "MutatingWebhookConfiguration") => {
             upstream_shape::<MutatingWebhookConfiguration>
         }
-        ("admissionregistration.k8s.io", "ValidatingWebhookConfiguration") => {
+        ("admissionregistration.k8s.io/v1", "ValidatingWebhookConfiguration") => {
             upstream_shape::<ValidatingWebhookConfiguration>
         }
-        ("admissionregistration.k8s.io", "ValidatingAdmissionPolicy") => {
+        ("admissionregistration.k8s.io/v1", "ValidatingAdmissionPolicy") => {
             upstream_shape::<ValidatingAdmissionPolicy>
         }
-        ("admissionregistration.k8s.io", "ValidatingAdmissionPolicyBinding") => {
+        ("admissionregistration.k8s.io/v1", "ValidatingAdmissionPolicyBinding") => {
             upstream_shape::<ValidatingAdmissionPolicyBinding>
         }
         // CRD schemas are open-ended, so only the API server checks them.
@@ -214,7 +221,7 @@ pub(crate) fn validate_resource(resource: &Resource) -> Result<()> {
         }
     }
     document(value, "", &source)?;
-    known_shape(&api.api_group, &api.kind, value, &source)?;
+    known_shape(&resource.api_version, &api.kind, value, &source)?;
     if api.api_group.is_empty()
         && api.kind == "Secret"
         && (value.get("data").is_some() || value.get("stringData").is_some())

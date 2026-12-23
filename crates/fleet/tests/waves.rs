@@ -26,6 +26,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+// The second short grant must last through approval and intent commits.
+// expireApproval still waits for the signed deadline on the journal clock.
+const SHORT_APPROVAL_SECONDS: u32 = 10;
+
 fn now() -> Test<i64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?
@@ -295,7 +299,7 @@ impl Lab {
         let remaining = deadline
             .duration_since(SystemTime::now())
             .unwrap_or_default();
-        assert!(remaining <= std::time::Duration::from_secs(3));
+        assert!(remaining <= std::time::Duration::from_secs(SHORT_APPROVAL_SECONDS.into()));
         std::thread::sleep(remaining);
         assert!(now()? >= grant.expires_at);
         Ok(())
@@ -416,14 +420,20 @@ impl Lab {
             ["expireApproval"] => self.expire_approval(),
             ["approve" | "approveShort", c] => {
                 assert_eq!(self.review.revision, c.parse::<u64>()?);
+                let issued_at = now()?;
+                let lifetime = if args[0] == "approveShort" {
+                    SHORT_APPROVAL_SECONDS
+                } else {
+                    120
+                };
                 let a = Approval {
                     subject: self.review.subject("prod")?,
                     predecessor_digest: digest(&BTreeMap::from([(
                         "pre",
                         &self.state.progress["pre"].health,
                     )]))?,
-                    issued_at: now()?,
-                    expires_at: now()? + if args[0] == "approveShort" { 3 } else { 120 },
+                    issued_at,
+                    expires_at: issued_at + i64::from(lifetime),
                 };
                 self.send(Command::Approve {
                     approval: Box::new(self.operator.sign(PRODUCTION, a)?),

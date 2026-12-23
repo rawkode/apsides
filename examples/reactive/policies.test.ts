@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import { deepStrictEqual, equal, throws } from "node:assert/strict";
 import type { HandlerEvent, HandlerInput } from "@apsides/kubernetes/handler";
 import fixtures from "./fixtures.json" with { type: "json" };
@@ -63,7 +64,7 @@ function run<K extends Scenario>(scenario: K, patch: Data = {}, delivery = "deli
 }
 
 for (const scenario of Object.keys(fixtures) as Scenario[]) {
-  Deno.test(`${scenario} matches its full result on replay and rejects incompatible input`, () => {
+  test(`${scenario} matches its full result on replay and rejects incompatible input`, () => {
     const expected = fixtures[scenario].result;
     deepStrictEqual(run(scenario), expected);
     deepStrictEqual(run(scenario, {}, "rescheduled"), expected);
@@ -85,7 +86,7 @@ for (const scenario of Object.keys(fixtures) as Scenario[]) {
   });
 }
 
-Deno.test("config normalizes equivalent edits and rejects unexpected flags before writing", () => {
+test("config normalizes equivalent edits and rejects unexpected flags before writing", () => {
   const effective = run("config");
   deepStrictEqual(run("config", { checkout: "TRUE", recommendations: " false " }), effective);
   deepStrictEqual(run("config", { checkout: "off" }), { ...effective, FEATURE_CHECKOUT: "false" });
@@ -93,7 +94,7 @@ Deno.test("config normalizes equivalent edits and rejects unexpected flags befor
   throws(() => config.decide({ schemaVersion: "1", checkout: "off" }), /unexpected/);
 });
 
-Deno.test("SLO pairs windows, checks regression and requires samples and dwell", () => {
+test("SLO pairs windows, checks regression and requires samples and dwell", () => {
   const burn = run("slo", { shortErrors: "72", longErrors: "720" });
   equal(burn.decision, "freeze");
   equal(burn.shortBurnMilli, "14400");
@@ -107,7 +108,7 @@ Deno.test("SLO pairs windows, checks regression and requires samples and dwell",
   throws(() => run("slo", { shortErrors: "5001" }), /exceed/);
 });
 
-Deno.test("SLO compares exact rates even when displayed milli-burn values coincide", () => {
+test("SLO compares exact rates even when displayed milli-burn values coincide", () => {
   const small = {
     shortErrors: "1",
     shortRequests: "1000000",
@@ -132,7 +133,7 @@ Deno.test("SLO compares exact rates even when displayed milli-burn values coinci
   equal(below.decision, "hold");
 });
 
-Deno.test("stopped publisher blocks the next dry run without an event", () => {
+test("stopped publisher blocks the next dry run without an event", () => {
   const { input, result } = fixtures.slo;
   const now = Number(input.expiresAt) - 1;
   equal(allowDryRun(input, result, input, now), true);
@@ -147,7 +148,7 @@ Deno.test("stopped publisher blocks the next dry run without an event", () => {
   equal(allowDryRun({ ...input, longErrors: "200" }, result, input, now), false);
 });
 
-Deno.test("a supply exception must cover this digest and the whole decision lifetime", () => {
+test("a supply exception must cover this digest and the whole decision lifetime", () => {
   const waiver = {
     high: "2",
     exceptionForDigest: candidate,
@@ -168,7 +169,7 @@ Deno.test("a supply exception must cover this digest and the whole decision life
   equal(run("supply-chain", { verifiedDigest: other }).decision, "hold");
 });
 
-Deno.test("promotion enforces both staging receipts, requested wave and digest-specific approval", () => {
+test("promotion enforces both staging receipts, requested wave and digest-specific approval", () => {
   const production = { requested: "production", preprodDigest: candidate };
   equal(run("promotion", { stgEuDigest: "none", stgUsDigest: "none", requested: "staging" }).next, "staging");
   for (
@@ -189,7 +190,7 @@ Deno.test("promotion enforces both staging receipts, requested wave and digest-s
   equal(run("promotion", { ...production, productionApproval: candidate }).next, "production");
 });
 
-Deno.test("blue-green requires a verified route, reference and candidate, including after cutover", () => {
+test("blue-green requires a verified route, reference and candidate, including after cutover", () => {
   for (
     const patch of [
       { candidateDigest: other },
@@ -210,7 +211,7 @@ Deno.test("blue-green requires a verified route, reference and candidate, includ
   throws(() => run("blue-green", { blueErrors: "50001" }), /exceed/);
 });
 
-Deno.test("canary advances one verified weight at a time, then completes", () => {
+test("canary advances one verified weight at a time, then completes", () => {
   for (const [weight, nextWeight] of [[5, "25"], [25, "50"], [50, "100"], [100, "none"]] as const) {
     const result = run("canary", {
       weight: String(weight),
@@ -224,7 +225,7 @@ Deno.test("canary advances one verified weight at a time, then completes", () =>
   throws(() => run("canary", { weight: "75" }), /unrecognized/);
 });
 
-Deno.test("canary holds on missing evidence and aborts on measured regression even before dwell", () => {
+test("canary holds on missing evidence and aborts on measured regression even before dwell", () => {
   for (
     const patch of [
       { stableWeight: "90" },
@@ -244,7 +245,7 @@ Deno.test("canary holds on missing evidence and aborts on measured regression ev
   equal(run("canary", { candidateP95Ms: "250" }).decision, "advance");
 });
 
-Deno.test("preview decisions cannot substitute a missing page or stale close for authoritative inventory", () => {
+test("preview decisions cannot substitute a missing page or stale close for authoritative inventory", () => {
   const close = { state: "closed" };
   equal(run("preview", close).decision, "absent");
   equal(run("preview", { leaseUntil: fixtures.preview.input.asOf }).decision, "absent");
@@ -265,7 +266,7 @@ Deno.test("preview decisions cannot substitute a missing page or stale close for
   throws(() => run("preview", { repository: "someone-else" }), /unrecognized/);
 });
 
-Deno.test("capacity catches a missed peak tick, keeps the floor and delegates HPA", () => {
+test("capacity catches a missed peak tick, keeps the floor and delegates HPA", () => {
   const now = Number(fixtures.capacity.input.asOf);
   const missedTick = { peakStart: String(now - 30) };
   equal(run("capacity", missedTick).replicas, "5");
@@ -280,7 +281,7 @@ Deno.test("capacity catches a missed peak tick, keeps the floor and delegates HP
   equal(run("capacity", { current: "5", peakStart: String(now + 601) }).reason, "upcoming-peak");
 });
 
-Deno.test("incident correlations preserve the case key and suppress repeated remediation", () => {
+test("incident correlations preserve the case key and suppress repeated remediation", () => {
   const duplicate = run("incident", { alreadyRecorded: "true" });
   equal(duplicate.caseKey, fixtures.incident.input.fingerprint);
   equal(duplicate.decision, "duplicate");
@@ -293,7 +294,7 @@ Deno.test("incident correlations preserve the case key and suppress repeated rem
   throws(() => run("incident", { failures: "5001" }), /exceed/);
 });
 
-Deno.test("migration checks version, checksum, restore evidence and separate destructive approval", () => {
+test("migration checks version, checksum, restore evidence and separate destructive approval", () => {
   const { checksum } = fixtures.migration.input;
   const contract = {
     phase: "contract",
@@ -320,7 +321,7 @@ Deno.test("migration checks version, checksum, restore evidence and separate des
   equal(run("migration", { appliedChecksum: checksum }).decision, "manual");
 });
 
-Deno.test("failover model stops on partitions, unproven drain, excess lag and unsafe failback", () => {
+test("failover model stops on partitions, unproven drain, excess lag and unsafe failback", () => {
   for (
     const patch of [
       { primary: "unknown" },
@@ -339,7 +340,7 @@ Deno.test("failover model stops on partitions, unproven drain, excess lag and un
   equal(run("failover", { ...restored, lagSeconds: "0" }).decision, "recommend-failback");
 });
 
-Deno.test("workflow joins fixed branches, requires safe compensation and replays a checkpoint", () => {
+test("workflow joins fixed branches, requires safe compensation and replays a checkpoint", () => {
   const start = { attempts: "0", tests: "queued", scan: "queued", temporaryResources: "none" };
   equal(run("workflow", start).decision, "fan-out");
   for (const patch of [{ branch: "other" }, { authenticated: "false" }, { checkpointDigest: other }]) {

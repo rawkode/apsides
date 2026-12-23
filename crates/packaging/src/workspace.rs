@@ -5,23 +5,16 @@ use crate::{
     Error, Result, Stage,
     context::ALLOWED_CRATES,
     digest::digest,
-    fs::{file_manifest, read_regular, write_new},
+    fs::{file_manifest, read_regular, write_new_with_mtime},
 };
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-// Keep the controller package and dependency declaration identical in both layouts.
-macro_rules! controller_manifest {
-    ($membership:literal, $runtime:literal) => {
-        concat!(
-            "[package]\nname = \"controller\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n",
-            "[workspace]\n",
-            $membership,
-            "\n[dependencies]\nruntime = { path = \"",
-            $runtime,
-            "\" }\n",
-        )
-    };
-}
+include!("controller_manifest.rs");
 
 /// Portable controller manifest with location-independent crate IDs.
 ///
@@ -70,8 +63,8 @@ fn manifest(path: &Path) -> Result<Vec<u8>> {
         .map_err(|e| fail(format!("cannot read {}: {e}", path.display())))
 }
 
-// Only the workspace manifest and the runtime crates' Cargo.toml and Rust
-// sources belong in a local artifact. Do not copy the checkout, .cargo, test
+// Only the workspace manifest and the runtime crates' Cargo.toml, Rust
+// sources and embedded bootstrap belong in a local artifact. Do not copy the checkout, .cargo, test
 // fixtures, the compiler, or a dependency cache.
 fn installed<'a>(assets: &Path, names: impl IntoIterator<Item = &'a str>) -> Result<Files> {
     directory(&assets.join("crates"))?;
@@ -96,7 +89,8 @@ fn installed<'a>(assets: &Path, names: impl IntoIterator<Item = &'a str>) -> Res
         let sources = file_manifest(&src)
             .map_err(|e| fail(format!("cannot inventory {}: {e}", src.display())))?;
         for (path, hash) in sources {
-            if Path::new(&path).extension() != Some(std::ffi::OsStr::new("rs")) {
+            let bootstrap = name == "engine" && path == "bootstrap.js";
+            if !bootstrap && Path::new(&path).extension() != Some(std::ffi::OsStr::new("rs")) {
                 return Err(fail(format!(
                     "unexpected non-Rust controller source in {name}/src/{path}"
                 )));
@@ -120,7 +114,7 @@ fn inventory(root: &Path) -> Result<Files> {
 pub fn emit(assets: &Path, artifact: &Path) -> Result<Files> {
     let controller = artifact.join("controller");
     directory(&controller)?;
-    Ok(copy(assets, &controller, ALLOWED_CRATES)?
+    Ok(copy(assets, &controller, ALLOWED_CRATES, None)?
         .into_iter()
         .map(|(p, h)| (format!("controller/{p}"), h))
         .collect())
@@ -128,7 +122,16 @@ pub fn emit(assets: &Path, artifact: &Path) -> Result<Files> {
 
 // Stage from the installation even when an identical copy ships in the artifact.
 pub(crate) fn stage(assets: &Path, root: &Path, names: &[String], recorded: &Files) -> Result<()> {
-    let staged = copy(assets, root, names.iter().map(String::as_str))?;
+    // Cargo compares path dependency mtimes with the previous build. A fresh
+    // copy would invalidate every runtime crate on every controller change.
+    // The native cache key covers every workspace file's digest. Keep
+    // normal timestamps on the portable sources and the controller itself.
+    let staged = copy(
+        assets,
+        root,
+        names.iter().map(String::as_str),
+        Some(UNIX_EPOCH),
+    )?;
     // Compare in both directions. A removed file has no staged digest to check.
     let selected = recorded
         .iter()
@@ -148,7 +151,12 @@ pub(crate) fn stage(assets: &Path, root: &Path, names: &[String], recorded: &Fil
     Ok(())
 }
 
-fn copy<'a>(assets: &Path, root: &Path, names: impl IntoIterator<Item = &'a str>) -> Result<Files> {
+fn copy<'a>(
+    assets: &Path,
+    root: &Path,
+    names: impl IntoIterator<Item = &'a str>,
+    modified: Option<SystemTime>,
+) -> Result<Files> {
     let expected = installed(assets, names)?;
     let dst = root.join("workspace");
     fs::create_dir(&dst).map_err(|e| fail(format!("cannot create {}: {e}", dst.display())))?;
@@ -161,7 +169,7 @@ fn copy<'a>(assets: &Path, root: &Path, names: impl IntoIterator<Item = &'a str>
             .parent()
             .ok_or_else(|| fail("workspace path has no parent"))?;
         fs::create_dir_all(parent)
-            .and_then(|()| write_new(&path, &bytes, 0o644))
+            .and_then(|()| write_new_with_mtime(&path, &bytes, 0o644, modified))
             .map_err(|e| fail(format!("cannot publish {}: {e}", path.display())))?;
     }
     if inventory(root)? != expected {
@@ -228,4 +236,30 @@ pub fn verify(assets: &Path, root: &Path, recorded: &Files) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_embedded_handler_bootstrap_is_in_the_controller_javascript_closure()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let assets = tempfile::tempdir()?;
+        let root = assets.path();
+        fs::write(root.join("Cargo.toml"), "[workspace]")?;
+        for name in ["engine", "runtime"] {
+            let base = root.join("crates").join(name);
+            fs::create_dir_all(base.join("src"))?;
+            fs::write(base.join("Cargo.toml"), "[package]")?;
+            fs::write(base.join("src/bootstrap.js"), "function bootstrap() {}")?;
+        }
+        let source = "crates/engine/src/bootstrap.js";
+        let files = installed(root, ["engine"])?;
+        assert_eq!(files.get(source), Some(&digest(b"function bootstrap() {}")));
+        assert!(installed(root, ["runtime"]).is_err());
+        fs::write(root.join("crates/engine/src/other.js"), "")?;
+        assert!(installed(root, ["engine"]).is_err());
+        Ok(())
+    }
 }

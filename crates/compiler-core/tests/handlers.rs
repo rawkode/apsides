@@ -308,6 +308,42 @@ fn output_bootstrap_cannot_claim_even_a_matching_checkpoint() -> TestResult {
 }
 
 #[test]
+fn custom_config_maps_cannot_supply_core_inputs_or_handler_outputs() -> TestResult {
+    let mut value = fixture();
+    let output = &mut value["resources"][1];
+    output["apiVersion"] = json!("demo.example/v1");
+    output["desired"]["apiVersion"] = output["apiVersion"].clone();
+    output["apiResource"] = json!({
+        "plural": "configmaps", "scope": "Namespaced",
+        "schemaSha256": format!("sha256:{}", "a".repeat(64)),
+    });
+    expect_err(&value, "metadata-only ConfigMap")?;
+
+    // An ordinary custom resource may share a name with an observed
+    // core ConfigMap, but cannot become that input's backing resource.
+    let mut value = fixture();
+    let mut custom = value["resources"][1].clone();
+    custom["id"] = json!("custom");
+    custom["apiVersion"] = json!("demo.example/v1");
+    custom["apiResource"] = json!({
+        "plural": "configmaps", "scope": "Namespaced",
+        "schemaSha256": format!("sha256:{}", "b".repeat(64)),
+    });
+    custom["name"] = json!("settings");
+    custom["handlerOutput"] = json!(false);
+    custom["desired"] = json!({"apiVersion": "demo.example/v1", "kind": "ConfigMap",
+        "metadata": {"name": "settings", "namespace": "workload"}});
+    value["resources"]
+        .as_array_mut()
+        .ok_or("resources")?
+        .push(custom);
+    parse_and_validate(&value.to_string())?;
+    value["inputs"][0]["mode"] = json!("managed");
+    value["inputs"][0]["managedResourceId"] = json!("custom");
+    expect_err(&value, "managed input identity differs")
+}
+
+#[test]
 fn handler_output_resource_must_carry_no_data() -> TestResult {
     let mut value = fixture();
     value["resources"][1]["desired"]["data"] = json!({"leaked": "value"});

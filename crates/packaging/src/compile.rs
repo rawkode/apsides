@@ -39,7 +39,10 @@ pub const WORKDIR: &str = "/build";
 pub const CARGO_HOME: &str = "/opt/apsides-cargo";
 const TARGET: &str = "/build/target";
 const COMPILE_TIMEOUT: Duration = Duration::from_hours(4);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+// A rootless Docker daemon using the vfs storage driver copies the entire
+// pinned builder for each probe, even when the command only reads two UIDs.
+// Allow for cold, shared CI disks. The probe must still complete and pass.
+const PROBE_TIMEOUT: Duration = Duration::from_mins(10);
 const INFO_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BINARY_BYTES: u64 = 128 * 1024 * 1024;
 const COMPILE_TAIL_LINES: usize = 40;
@@ -740,6 +743,29 @@ mod tests {
             error
                 .detail
                 .starts_with("cannot determine a build cache directory")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_content_keyed_workspace_files_get_a_stable_modification_time() -> TestResult {
+        let fixture = Fixture::new()?;
+        let context = fixture.prepare()?;
+        let key = cache_key(&builder(), 0, &context)?;
+        for path in context.files.keys().filter(|p| p.starts_with("workspace/")) {
+            let staged = context.root.join(path);
+            let portable = fixture.artifact.join("controller").join(path);
+            assert_eq!(fs::metadata(staged)?.modified()?, UNIX_EPOCH, "{path}");
+            assert_ne!(fs::metadata(portable)?.modified()?, UNIX_EPOCH, "{path}");
+            let mut changed = context.clone();
+            changed
+                .files
+                .insert(path.clone(), crate::digest::digest(b"edited"));
+            assert_ne!(cache_key(&builder(), 0, &changed)?, key, "{path}");
+        }
+        assert_ne!(
+            fs::metadata(context.root.join("controller/src/main.rs"))?.modified()?,
+            UNIX_EPOCH
         );
         Ok(())
     }

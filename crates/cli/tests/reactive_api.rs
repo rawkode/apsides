@@ -127,8 +127,7 @@ fn invoke(
             .ok_or("expected a rejected observation")?;
         if id != "config"
             || input.get("checkout").map(String::as_str) != Some("invalid")
-            || err.is_isolate_termination()
-            || !err.to_string().contains("unrecognized choice")
+            || !matches!(err, engine::InvokeError::Engine(engine::EngineError::Call))
             || !writes.is_empty()
         {
             return Err("unexpected observation failure or partial output".into());
@@ -335,23 +334,8 @@ fn https_owner(example: &Path, directory: &Path) -> Result<Command> {
     if !cert.success() {
         return Err("unable to issue local test certificate".into());
     }
-    let worker = example.join("adapters/handler.worker.ts");
-    let mut cmd = Command::new("deno");
-    cmd.arg("run")
-        .arg("--config")
-        .arg(example.join("deno.json"))
-        .args([
-            "--no-lock",
-            "--no-prompt",
-            "--cached-only",
-            "--unstable-worker-options",
-            "--allow-net=127.0.0.1",
-        ])
-        .arg(format!(
-            "--allow-read={},{}",
-            directory.display(),
-            worker.display()
-        ))
+    let mut cmd = Command::new("bun");
+    cmd.args(["--no-env-file", "--no-install"])
         .arg(example.join("adapters/main.ts"))
         .arg(directory)
         .arg("--compare");
@@ -437,7 +421,6 @@ fn fleet_handler_crosses_admission() -> Result {
         .env_clear()
         .env("CARGO_HOME", cache("CARGO_HOME", ".cargo"))
         .env("RUSTUP_HOME", cache("RUSTUP_HOME", ".rustup"))
-        .env("DENO_DIR", cache("DENO_DIR", ".cache/deno"))
         .env("PATH", std::env::var("PATH")?)
         .env("HOME", temp.path())
         .current_dir(temp.path())
@@ -480,7 +463,7 @@ fn save(report: &Value) -> Result {
 }
 
 #[test]
-#[ignore = "runs Deno adapters, a local TLS server and the production V8 engine"]
+#[ignore = "runs Bun adapters, a local TLS server and the production V8 engine"]
 fn compare_https_decisions_with_engine() -> Result {
     let report = lab("https")?;
     assert_eq!(report["mode"], "loopback-only");

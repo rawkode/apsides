@@ -10,10 +10,28 @@ its jobs complete on the candidate under review.
 
 ### Authoring, compilation, and runtime
 
-- `aps init` creates a starter project with Deno and TypeScript configuration.
+- Bun drives the TypeScript workspace, compiler, example runner and tests.
+  The compiler evaluates author code in isolated QuickJS instances. Native
+  controllers execute compiled event handlers in the restricted V8 engine.
+  See the [authoring guide](../guides/typescript-authoring.md).
+- `aps import` creates a locked TSX project from rendered manifests. A
+  parameter map can bind selected fields to typed, locked public JSON values.
+  `aps prepare` restores a checkout's ignored SDK and imported types.
+  `aps render` exports a static plan to YAML, a Kubernetes List or a fresh
+  Kustomize directory with a digest receipt. The
+  [GitOps rehearsal](../guides/gitops.md) explains the release boundaries,
+  input pins, synthetic values and local API checks.
+- Controllers can opt into [TypeScript policy](../guides/policies.md) for
+  built-ins, CRDs and cross-resource checks. `aps lint --artifact` independently
+  verifies the artifact and applies a built-in profile. Add `--rules` to
+  evaluate a separately locked platform policy against the verified data.
+  `aps lint --file` checks a YAML or JSON inventory. `--format sarif`
+  reports findings on their original manifest or TSX source lines.
+  These checks do not observe admission mutations or authorize a deployment.
+- `aps init` creates a starter project with a local SDK and TypeScript configuration.
   `aps crds fetch` generates ignored, importable types from a pinned CRD source.
   `cuenv task authoringEditorCheck` verifies a fresh CloudNativePG import through
-  Deno's language server: nested type and JSX completions, hover documentation,
+  the TypeScript language service. It checks nested type and JSX completions, hover documentation,
   zero valid-document diagnostics, and rejection of invalid fields and types.
 - `cuenv task packageCli` builds a relocatable macOS/Linux CLI prefix with
   compiler dependencies and the native build source closure: the Rust sources
@@ -31,11 +49,8 @@ its jobs complete on the candidate under review.
   the original distribution for comparison. The source checkout remains readable.
 - Any built-in or custom resource type can be managed, including cluster-wide
   objects, roles, CRDs, webhooks and Secrets without values. `aps compile`
-  writes `rbac.json`, the roles that hold what the compiled program needs. The
-  academy's Tartan, External Secrets, Cilium and access-role manifests (100
-  objects) were applied to a real v1.34.3 API server by an identity holding
-  only those roles, which could not widen a managed role or write other
-  objects. On a kind cluster running v1.34.3, a deployed controller applied a
+  writes `rbac.json`, the roles that hold what the compiled program needs.
+  On a kind cluster running v1.34.3, a deployed controller applied a
   program with a CRD and its object, a ClusterRole and its binding, a
   PriorityClass and objects in two namespaces. After an upgrade, the new
   controller deleted the ones the program had dropped and kept the rest.
@@ -119,16 +134,13 @@ its jobs complete on the candidate under review.
   Service by its short hostname through a `hickory-resolver` connector
   configured with `resolv.conf`'s `search`/`ndots` directives, read before
   lockdown.
-- `strace` of a locked-down controller shows the remaining filesystem reads
-  after lockdown, each denied and each falling back to a file-free source:
-  glibc's CPU count (`/sys/devices/system/cpu/online`, then `/proc/stat`)
-  falls back to the CPU affinity mask; each new thread's stack-bounds probe
-  (`/proc/self/maps`) falls back to `__libc_stack_end`; a TSC calibration
-  probe (`/sys/devices/system/cpu/cpu0/tsc_freq_khz`) is ignored; and V8's own
-  worker-pool sizing inside `deno_core::runtime::setup::init_v8` reads
-  `/proc/self/cgroup` and falls back to the affinity mask. Replacing that last
-  call would need `deno_core`'s private platform internals, so it is left in
-  place.
+- The handler engine initializes a V8 platform with two worker threads and
+  uses the operating system entropy syscall. Handler modules run without a
+  filesystem loader, and the platform needs no cgroup files to size its pool.
+  The engine tests run `apsides.fetch` after the lockdown step. A private
+  DNS server and an HTTPS server on loopback provide the response. The
+  tests use the disposable fixture identity and trust anchor. A different
+  certificate for the same host must fail the TLS handshake.
 - An unsupported or unenforced Landlock lockdown fails startup closed; the
   fixture-only `allowNoLandlock` startup-config flag is the sole exception and
   does not exist in production configuration. A partially enforced ruleset --
@@ -184,11 +196,22 @@ its jobs complete on the candidate under review.
   kind node as well as by `NetworkPolicy`, and named probes show external
   addresses, names and registry pulls fail while cluster DNS, Services and the
   API server still work. The reaction-mutation check mutates the revision
-  oracle's model, not the controller. On `examples/web-application` all 43
-  generated cases and the 3 reaction-mutation checks pass locally on
-  linux/arm64, and the `reactor` job of the checks workflow runs them on every
-  change. The Rust [acceptance suite](ACCEPTANCE.md) checks the implementation
-  against signed example releases on disposable clusters.
+  oracle's model. `cuenv task reactorExamplesCheck` checks the fixture
+  workload contract, case coverage and CRD inputs for the web application,
+  events, fleet signals and both reactive CNPG programs. It starts no cluster.
+  The `reactor` matrix runs each fixture in kind. The Rust
+  [acceptance suite](ACCEPTANCE.md) uses signed example releases, including
+  the storefront whose application-specific commands and probes require its
+  own image.
+- `cuenv task examplesApi` discovers and dry-runs each patchable top-level
+  built-in on the pinned Kubernetes API. It checks locked example programs,
+  compiles all fleet targets, runs the semantic cases and exercises generated
+  API cases with scoped native clients. These API servers have no worker nodes.
+- `cuenv task sitesKind` uses a [disposable cluster](../guides/typescript-authoring.md#test-the-sites-on-kind)
+  to check both starters, shop recovery from a missed output edit, endpoint
+  membership, HTTP responses, batch completion and replica ownership.
+  The shop test supplies synthetic handler output between runtime processes.
+  The signed shop scenario also runs the handlers.
 
 ### Multi-cluster delivery
 
@@ -264,6 +287,26 @@ its jobs complete on the candidate under review.
 
 ## Verified boundaries
 
+The [GitOps rehearsal](../guides/gitops.md) runs the native reconciler on
+two separate Kubernetes 1.34.3 APIs under generated RBAC. It checks 99
+Academy objects, five additional objects for the restricted site and 94
+Waddle objects. A separate identity supplies a fixed public path to a
+metadata-only Secret in the Academy lab. The Waddle installer needs permissions it delegates to the
+operator. It can create other ConfigMaps. The separate image release
+publisher is restricted to one named ConfigMap.
+
+The Flux tests use disposable APIs and a loopback registry. They check
+Waddle image promotion and rollback, downstream substitutions and three
+Tartan releases. The Tartan check isolates the configuration change in
+a local review plan before promoting the new app. The tests do not run
+upstream workloads or contact the live clusters.
+
+The [operator lab](../../compatibility/operators/README.md) runs cert-manager,
+External Secrets, Prometheus and Grafana on disposable kind clusters with
+`operator_kind` enabled. For each staging profile it checks all four applications
+at six stages, including Pod replacement and rollback. Helm retains ownership
+of the releases. The ConfigMap compiled by Apsides must survive their removal.
+
 The [acceptance suite](ACCEPTANCE.md) is configured in CI to deploy signed
 releases of the CNPG examples and a handler program with the public
 `aps deploy` on single-node kind clusters with a synthetic signer. Its reference lists each check and the §28
@@ -310,8 +353,9 @@ row it answers. The main scenarios cover the following behaviors.
   lists exactly which interruption points each scenario proves.
 
 CLI tests compare two complete `aps compile` trees for
-`examples/web-application` and exercise interrupted lock resolution,
-symbolic links, missing records and rewritten reactive handlers. Each
+`examples/web-application`, compile with only Bun on `PATH` and check the
+embedded controller lock with frozen Cargo resolution. Verification tests
+reject symbolic links, missing records, rewritten locks and modified handlers. Each
 Linux release builder must also compare complete shop outputs at two
 installation paths and build the moved controller with frozen Cargo
 resolution.
@@ -347,10 +391,12 @@ records are described in [resource inventory](/reference/inventory/#current-limi
   approval before signing. The approval key has no enrolled value. Complete
   protected-runner, reviewer and hosted attestation qualification. Record
   native reproducibility and engine parity separately.
-- **Fleet delivery of cluster-wide objects.** `aps fleet` refuses a deployment
-  identity that can create a `ClusterRoleBinding`, and deploying a program with
-  cluster-wide objects needs exactly that. Deliver such programs with
-  `aps deploy` until the fleet check can tell a bounded grant from an open one.
+- **Fleet delivery.** The [fleet profile](../guides/environment-delivery.md)
+  checks one application Deployment, its Service and ConfigMaps. It rejects
+  other kinds at compilation and refuses an identity with permission to
+  create a `ClusterRoleBinding` at activation. Use a separate program and
+  identity for cluster-wide objects with `aps deploy` or export a static
+  release to a [GitOps owner](../guides/gitops.md).
 - **Federation.** The [deployment workflow](../../examples/fleet/ci/README.md)
   has no activating caller in this repository. A [local exchange](../../examples/fleet/exchange/README.md)
   with a synthetic issuer and a Kubernetes TokenRequest exercises the protocol.

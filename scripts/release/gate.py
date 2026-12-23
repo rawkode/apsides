@@ -169,8 +169,12 @@ def sbom(prefix, commit):
     """CycloneDX lock inventory. Covers build, optional and test dependencies too."""
     share = prefix / "share/apsides"
     cargo = tomllib.loads((share / "Cargo.lock").read_text())
-    deno = json.loads((share / "deno.lock").read_bytes())
-    require(cargo["version"] == 4 and deno["version"] == "5" and deno["npm"], "unsupported locks")
+    # Bun writes trailing commas. Strip only commas outside JSON strings,
+    # without executing any candidate code while verifying an archive.
+    text = (share / "bun.lock").read_text()
+    bun = json.loads(re.sub(r'"(?:\\.|[^"\\])*"|,(?=\s*[]}])',
+                            lambda match: "" if match[0] == "," else match[0], text))
+    require(cargo["version"] == 4 and bun["lockfileVersion"] == 2 and bun["packages"], "unsupported locks")
     components = []
     for crate in cargo["package"]:
         component = {"type": "library", "group": "cargo", "name": crate["name"], "version": crate["version"]}
@@ -178,9 +182,15 @@ def sbom(prefix, commit):
             require(re.fullmatch("[0-9a-f]{64}", crate["checksum"]), "missing Cargo checksum")
             component["hashes"] = [{"alg": "SHA-256", "content": crate["checksum"]}]
         components.append(component)
-    for key, dep in sorted(deno["npm"].items()):
-        name, version = key.split("_", 1)[0].rsplit("@", 1)
-        alg, integrity = dep["integrity"].split("-", 1)
+    for key, dep in sorted(bun["packages"].items()):
+        require(isinstance(dep, list) and len(dep) in (1, 4), "unexpected Bun package tuple")
+        name, version = dep[0].rsplit("@", 1)
+        if len(dep) == 1:
+            workspace = version.removeprefix("workspace:")
+            require(workspace != version and bun["workspaces"][workspace]["name"] == name == key,
+                    "unknown Bun workspace")
+            continue
+        alg, integrity = dep[3].split("-", 1)
         raw = base64.b64decode(integrity, validate=True)
         require(alg == "sha512" and len(raw) == 64, "unexpected npm digest")
         components.append({"type": "library", "group": "npm", "name": name, "version": version,
@@ -188,7 +198,7 @@ def sbom(prefix, commit):
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
             "metadata": {"component": {"type": "application", "name": "aps", "version": commit,
                                        "hashes": [{"alg": "SHA-256", "content": sha(prefix / "bin/aps")}]},
-                         "properties": [{"name": "apsides:scope", "value": "Cargo.lock and deno.lock"},
+                         "properties": [{"name": "apsides:scope", "value": "Cargo.lock and bun.lock"},
                                         {"name": "apsides:assetManifest", "value": asset_manifest(prefix)}]},
             "components": components}
 

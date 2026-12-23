@@ -36,6 +36,7 @@ use tokio::sync::{Mutex, RwLock, watch};
 use crate::{
     KubeRuntimeClient, LockdownState, Observation, RuntimeClient, RuntimeError, apply_is_unchanged,
     block_reason, insert_revision, manager_main_resource_entries, validate_exact_apply_owner,
+    validate_image_volumes,
 };
 
 mod removals;
@@ -1131,7 +1132,7 @@ impl ProductionController {
             .ir
             .resources
             .iter()
-            .filter(|resource| resource.kind == "ConfigMap")
+            .filter(|resource| resource.is("v1", "ConfigMap"))
         {
             match self.apply(resource, &resource.desired, inventory).await {
                 Ok(observation) => {
@@ -1169,7 +1170,7 @@ impl ProductionController {
             .ir
             .resources
             .iter()
-            .filter(|resource| resource.kind != "ConfigMap")
+            .filter(|resource| !resource.is("v1", "ConfigMap"))
             .collect();
         remaining.sort_by_key(|resource| kind_order(&resource.kind));
         for resource in remaining {
@@ -1512,9 +1513,11 @@ async fn apply_absent_claimed(
         },
     )?;
     let dry_run = request.dry_run_params();
-    api.patch(&resource.name, &dry_run, &Patch::Apply(request.payload()))
+    let projected = api
+        .patch(&resource.name, &dry_run, &Patch::Apply(request.payload()))
         .await
         .map_err(|error| write_api_error("conditional-create-dry-run", resource, &error))?;
+    validate_image_volumes(resource, &projected)?;
     if controller.terminating.load(Ordering::Acquire) {
         return Err(RuntimeError::Terminating);
     }
@@ -1535,6 +1538,7 @@ async fn apply_absent_claimed(
         &controller.kube.field_manager,
         "conditional claim create",
     )?;
+    validate_image_volumes(resource, &created)?;
     Ok(created)
 }
 
@@ -1613,6 +1617,7 @@ async fn apply_existing_claimed(
         .patch(&resource.name, &dry_run, &Patch::Apply(request.payload()))
         .await
         .map_err(|error| write_api_error("conditional-dry-run", resource, &error))?;
+    validate_image_volumes(resource, &projected)?;
     if already_owned && apply_is_unchanged(&existing, &projected, resource, field_manager)? {
         return Ok(existing);
     }
@@ -1638,6 +1643,7 @@ async fn apply_existing_claimed(
         )));
     }
     validate_exact_apply_owner(&applied, resource, field_manager, "conditional claim SSA")?;
+    validate_image_volumes(resource, &applied)?;
     controller
         .diagnostics
         .mutations
@@ -1930,6 +1936,7 @@ fn condition_for(resource: &Resource, error: &RuntimeError) -> RuntimeCondition 
     let reason = match error {
         RuntimeError::Platform(platform::Error::Inactive) => "activation-not-active",
         RuntimeError::Platform(_) => "authority-verification-failed",
+        RuntimeError::OwnershipConflict { .. } => "ownership-conflict",
         RuntimeError::Kubernetes(message) if message.contains("conflict") => {
             "field-or-version-conflict"
         }

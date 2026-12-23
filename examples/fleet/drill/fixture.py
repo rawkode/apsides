@@ -2,6 +2,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 import json
 from pathlib import Path
 import sys
@@ -10,7 +11,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from journal import Journal, attestation, load, now, require, timed
-from demo import CATALOG, EXAMPLE, ROOT, digest, platform_fixtures, run, write
+from demo import CATALOG, EXAMPLE, ROOT, digest, platform_fixtures, run, synthetic_observation, write
 
 WAVE_KEYS = ("review", "production", "observer", "recovery", "retention", "checkpoint")
 FENCE_KEYS = ("membership", "observer", "review", "activation", "writer", "publisher",
@@ -27,13 +28,31 @@ def allocation(registry_uid, sequence):
     return encoded + "-" + digits
 
 
+def lab_observer(server, path, uid, *, user="lab-admin"):
+    """Publish synthetic telemetry on the private API and read its actual version."""
+    def observe(profile):
+        source = server.request(path, user=user)
+        require(source["metadata"]["uid"] == uid and json.loads(source["data"]["profile.json"]) == profile,
+                "lab profile changed while compiling")
+        observation = synthetic_observation(profile, now())
+        source["data"]["observations.json"] = json.dumps(observation)
+        server.request(path, "PUT", source, user=user)
+        readback = server.request(path, user=user)
+        require(readback["metadata"]["uid"] == uid and readback["data"] == source["data"],
+                "lab telemetry readback differs")
+        return readback["metadata"]["resourceVersion"], observation
+    return observe
+
+
 class Fixture:
     """Use as a context manager so the example's signing keys are always discarded."""
 
-    def __init__(self, aps, output, prepare=None, *, source=EXAMPLE / "program.tsx", catalog=CATALOG):
+    def __init__(self, aps, output, prepare=None, *, source=EXAMPLE / "program.tsx", catalog=CATALOG,
+                 rotation=None):
         self.aps = Path(aps).resolve()
         self.output = Path(output).resolve()
         self.prepare = prepare
+        self.rotation = rotation
         self.source = Path(source).resolve()
         self.catalog = Path(catalog).resolve()
         self.fences = {}
@@ -62,33 +81,103 @@ class Fixture:
         (self.output / "evidence").mkdir()
         self.registry = platform_fixtures(self.output, self.secrets)
         self.platform = self.output / "platform.json"
-        versions = self.prepare(self.registry, self.output) if self.prepare else {}
+        self.observers = self.prepare(self.registry, self.output) if self.prepare else {}
         write(self.platform, self.registry)
         self.snapshots = {}
-        for name, cluster in self.registry["clusters"].items():
-            path = self.output / "snapshots" / (name + ".json")
-            sample = load(path)["payload"]
-            sample.update({"sourceUid": cluster["sourceUid"], "kubeSystemUid": cluster["kubeSystemUid"],
-                           "resourceVersion": (versions or {}).get(name, sample["resourceVersion"]),
-                           "capturedAt": now()})
-            self.snapshots[name] = attestation(self.secrets / (name + ".der"),
-                                               "environment-snapshot", sample)
-            write(path, self.snapshots[name])
+        self.capture()
+        self.original = self.compile("original", load(self.catalog))
+        self.prepare_candidates()
+        # Compilation may exceed a projection or checkpoint lifetime. Start
+        # the delivery clock with new evidence for the same reviewed inputs.
+        self.capture()
+        self.check_resolution(self.original[0], self.output / "original/catalog.json")
         self.waves = Journal(self, "waves", "delivery", {
             "fleetId": "shop-test", "repository": self.registry["repository"],
             "application": self.registry["application"], "targets": self.registry["targets"],
             "maxParallel": 2, "healthTtlSeconds": 180, "rollbackWindowSeconds": 3600,
         }, WAVE_KEYS)
-        self.original = self.compile("original", load(self.catalog))
         self.review(self.original)
 
+    def capture(self):
+        for name, cluster in self.registry["clusters"].items():
+            path = self.output / "snapshots" / (name + ".json")
+            sample = load(path)["payload"]
+            if name in self.observers:
+                version, observation = self.observers[name](sample["profile"])
+            else:
+                version = str(int(sample["resourceVersion"]) + 1)
+                observation = synthetic_observation(sample["profile"], now())
+            sample.update({"sourceUid": cluster["sourceUid"], "kubeSystemUid": cluster["kubeSystemUid"],
+                           "resourceVersion": version, "observation": observation, "capturedAt": now()})
+            self.snapshots[name] = attestation(self.secrets / (name + ".der"),
+                                               "environment-snapshot", sample)
+            write(path, self.snapshots[name])
+
+    def resolve(self, catalog):
+        return run(self.aps, "resolve", "--catalog", catalog, "--platform", self.platform,
+                   "--snapshots", self.output / "snapshots")
+
+    def check_resolution(self, plan, catalog):
+        require(self.resolve(catalog) == plan, "fleet inputs changed while compiling")
+
+    def prepare_candidates(self):
+        if self.rotation is None:
+            return
+        self.capture()
+        catalog = load(self.output / "original/catalog.json")
+        self.rotated = self.compile_from("rotated", catalog, self.planned_rotation)
+
+    def planned_rotation(self, catalog):
+        # A planned profile change is a private simulation. Its synthetic
+        # snapshot never enters admission, the live journal or the checkout.
+        # Only a later capture of the admitted profile can authorize review.
+        cluster, zone = self.rotation
+        platform = deepcopy(self.registry)
+        sample = deepcopy(self.snapshots[cluster]["payload"])
+        profile = sample["profile"]
+        profile["profileRevision"] += 1
+        profile["routing"]["dnsZone"] = zone
+        sample["epoch"] += 1
+        sample["observation"]["profileRevision"] = profile["profileRevision"]
+        sample["resourceVersion"] = "simulated-candidate"
+        platform["clusters"][cluster].update(epoch=sample["epoch"], profileDigest=digest(profile),
+                                               profileRevision=profile["profileRevision"])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            write(root / "platform.json", platform)
+            snapshots = root / "snapshots"
+            snapshots.mkdir()
+            for name, signed in self.snapshots.items():
+                if name == cluster:
+                    signed = attestation(self.secrets / (name + ".der"), "environment-snapshot", sample)
+                write(snapshots / (name + ".json"), signed)
+            return run(self.aps, "resolve", "--catalog", catalog, "--platform", root / "platform.json",
+                       "--snapshots", snapshots)
+
+    def admitted_rotation(self):
+        self.check_resolution(self.rotated[0], self.output / "rotated/catalog.json")
+        return self.rotated
+
+    def reobserve(self, plan, catalog):
+        """Recheck the offline drill's independent witnesses and sample its topology anew."""
+        require(not self.observers, "offline re-observation requires the simulated topology")
+        self.capture()
+        self.check_resolution(plan, catalog)
+        self.waves.attest_unchanged()
+        for cluster, lane in self.fences.items():
+            lane.attest_unchanged()
+            lane.apply("observer", "refresh", snapshot=self.snapshots[cluster])
+            for target in lane.state["targets"]:
+                self.project(target)
+
     def compile(self, name, catalog):
+        return self.compile_from(name, catalog, self.resolve)
+
+    def compile_from(self, name, catalog, resolve):
         folder = self.output / name
         folder.mkdir()
         write(folder / "catalog.json", catalog)
-        inputs = ["--catalog", folder / "catalog.json", "--platform", self.platform,
-                  "--snapshots", self.output / "snapshots"]
-        plan = run(self.aps, "resolve", *inputs)
+        plan = resolve(folder / "catalog.json")
         frozen = folder / "resolution.json"
         write(frozen, plan)
         def compile_target(target):
@@ -437,6 +526,7 @@ def rollback(drill):
     catalog["image"] = catalog["image"].split("@")[0] + "@" + digest("synthetic-upgrade")
     changed = drill.compile("upgrade", catalog)
     require(changed[0]["candidateDigest"] != before, "candidate did not change")
+    drill.reobserve(changed[0], drill.output / "upgrade/catalog.json")
     drill.review(changed)
     drill.activate("qa")
     late = drill.reserve("stg-us")
@@ -450,6 +540,7 @@ def rollback(drill):
     drill.waves.submit(drill.start_command("stg-eu"), reject="recovery requires fresh approval")
     original = recover_fleet(drill, request)
     require(original[0]["candidateDigest"] == before, "retained candidate changed")
+    drill.reobserve(original[0], drill.output / "recovered/qa/catalog.json")
     drill.review(original)
     restored = {}
     for target in ("qa", "stg-us"):

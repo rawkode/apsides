@@ -123,8 +123,7 @@ def reject_change(drill, folder, kind, action):
 
 def run(drill, port):
     # The previous US deployment is an isolated baseline, outside the test release journal.
-    previous = drill.compile_us("previous", previous=True)
-    equivalent = drill.compile_us("equivalent", equivalent=True)
+    previous, equivalent = drill.previous[0], drill.equivalent
     original = drill.output / "original"
     reject_change(drill, previous, "Service", lambda: drill.baseline(previous))
     before = drill.baseline(previous)
@@ -217,7 +216,8 @@ def main():
     port, = ports(1)
     with (tempfile.TemporaryDirectory() as root, control_plane(USERS, webhook_port=port) as eu,
           control_plane(USERS) as us):
-        with Staging(ROOT / "target/debug/aps", Path(root) / "staging", {EU: eu, US: us}) as drill:
+        with Staging(ROOT / "target/debug/aps", Path(root) / "staging", {EU: eu, US: us},
+                     rotation=(EU, "next.eu.staging.example.com")) as drill:
             result = run(drill, port)
     print(json.dumps(result, indent=2))
 

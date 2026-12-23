@@ -1,0 +1,10 @@
+{
+  "entry": "rules.ts",
+  "inputs": [
+    {
+      "path": "rules.ts",
+      "sha256": "ceda93042034c0e245eeae25ea9f8dcd68e46878c73dc5aacb2a05193aa483e4"
+    }
+  ],
+  "schemaVersion": "apsides.dev/source-lock/v1"
+}

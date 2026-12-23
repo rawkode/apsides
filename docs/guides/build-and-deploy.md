@@ -23,7 +23,8 @@ running the deployment protocol.
 ## Compile and build
 
 ```sh
-cargo build -p cli
+cuenv task install
+cuenv task build
 
 target/debug/aps compile \
   --source examples/web-application/program.tsx \
@@ -37,6 +38,10 @@ target/debug/aps build \
 
 target/debug/aps verify --artifact work/apsides-native
 ```
+
+The installed CLI needs only Bun for `aps compile`. The CLI embeds the
+controller lock when it is built. `aps build` uses the pinned toolchain and
+prepared dependency cache to build the native controller from that lock.
 
 `aps compile` also writes `surface.json`, the reviewable deployment surface:
 permissions, Secrets read, managed resources, inputs, reactions, images,
@@ -54,8 +59,8 @@ runtime images in its local image store, offline Cargo inputs and the configured
 Docker otherwise; set `APSIDES_CONTAINER_ENGINE` to `podman` or `docker` to
 choose. `aps` prepares the build context, assembles the image and writes the
 SBOM and compiler closure itself; only the cargo compile runs in a container,
-from the builder image with no network. The controller embeds V8 through
-`deno_core`; the build fetches the pinned `rusty_v8` static archive once,
+from the builder image with no network. The controller embeds V8 directly.
+The build fetches the pinned `rusty_v8` static archive once,
 verifies its SHA-256, and records it in the build inputs and SBOM, because the
 compile has no network. See
 [OCI packaging](/reference/oci-packaging/#the-pinned-rusty_v8-archive). It emits
@@ -63,14 +68,35 @@ compile has no network. See
 `linux-binary/apsides-controller`, `sbom/sbom.json` and `build-inputs.json`,
 and keeps the build context beside the output as `<output>.native-context`.
 
-By default the compile reuses a cargo target directory cached under
-`$APSIDES_BUILD_CACHE`, else `$XDG_CACHE_HOME/apsides/build`, else
-`~/.cache/apsides/build`, so a rebuild recompiles only what changed.
-`--cache disabled` compiles in a fresh target directory that is removed
-afterwards; only such builds count as reproducibility evidence. The cache is
-not pruned automatically.
+By default, native builds share compiled dependencies under
+`$APSIDES_BUILD_CACHE`, `$XDG_CACHE_HOME/apsides/build` or
+`~/.cache/apsides/build`, in that order. Each build recompiles the controller
+with the current plan. Editing a TSX program can reuse the Rust runtime.
+Changes to the runtime sources, dependency lock, builder, platform, V8
+archive or source date epoch select a different cache entry.
+
+Use a trusted cache directory. Apsides leaves cached entries in place until
+you remove them. For reproducibility checks, pass `--cache disabled` to
+compile in a fresh target directory that Apsides removes after the build.
 
 ## Run the reactor tests on a cluster
+
+Before building the native controller, check whether the generic fixture can
+exercise the locked program. For example, the cleanup program manages two
+custom resource types. Supply both original CRDs.
+
+```sh
+cuenv task exampleFixtures
+cuenv task exampleTypes
+target/debug/aps check --fixture --source examples/cnpg/cleanup/program.tsx \
+  --crd work/examples-api/clusters.yaml --crd work/examples-api/backups.yaml
+```
+
+The check validates the projection from production to fixture IR, the test
+coverage, the workload contract and the exact CRD digests. It does not
+create a cluster. The receipt records `clusterExecuted: false`. A workload
+that overrides its command or depends on a health probe needs its own
+fixture or application-level test. Keep its production checks in place.
 
 `aps test --cluster` runs every generated reactor case against the program's
 own controller. It takes a fixture release — `aps build --mode fixture`
@@ -192,8 +218,24 @@ expectation. The controller itself is not mutated.
 | 130 | interrupted by SIGINT or SIGTERM; the cluster is still deleted and the report written |
 
 The cluster is deleted at the end, including after an interruption, unless
-`--keep-cluster` is given. `cuenv task reactorClusterTest` runs the whole path
-on `examples/web-application`.
+`--keep-cluster` is given. `cuenv task reactorExamplesCheck` validates the
+five generic fixtures. `cuenv task reactorClusterTest` builds and tests each
+in its own cluster. To run one after preparing the CLI and fixture inputs,
+use `bun scripts/reactor.ts web-application`, substituting `events`,
+`fleet-signals`, `cnpg` or `cnpg-cleanup` as needed. Each run writes evidence
+under a fresh `work/reactor/<example>-*/results` directory. The test requires
+the controller under test to match the fixture IR that passed validation.
+
+The long-running workload fixture answers HTTP GET requests to `/` on port
+8080. A single-container Deployment can retain that readiness probe with a
+numeric port or a named TCP port that resolves to 8080. The fixture serves
+a fixed response. It can test Pod availability during rollout without
+downloading the application. Rebuild the fixture archive when updating its
+scripts.
+
+The [reactive storefront](../../examples/reactive/README.md) exercises its
+actual nginx command, handler output and HTTP readiness probe in the
+[application acceptance suite](../reference/ACCEPTANCE.md).
 
 OCI packaging is optional distribution. `aps build` produces an OCI archive
 as part of its current complete artifact, but upgrades do not use historical

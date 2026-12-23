@@ -1,13 +1,7 @@
-//! Phase 5b tests for `op_apsides_fetch`, `op_apsides_output_write`, and
-//! `op_apsides_log` (see the Apsides v0.3 plan, "Phase 5 -> 5b", and
-//! review round 5's B1-B8), driven entirely through the public
-//! `apsides.*` JS surface via `invoke_handler_with_watchdog`, the crate's
-//! one production entry point -- not `invoke_handler_blocking`, matching
-//! how a real caller would observe these ops (review round 6, X1: a bug
-//! that only manifested through the production entry point's own
-//! runtime/isolate build order was invisible to this suite while it used
-//! `invoke_handler_blocking`, which runs inside an already-built
-//! `rt.block_on`).
+//! Exercise fetch, output and logging via the public `apsides.*` wrappers
+//! and `invoke_handler_with_watchdog`. The production entry point matters
+//! here because the order of runtime and isolate initialization affects
+//! the handler's access to host operations.
 //!
 //! Every `#[test]` here returns `Result<(), String>` and propagates
 //! failures with `?`/explicit `Err(...)` returns, matching this crate's
@@ -22,8 +16,8 @@ use std::net::IpAddr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
-use common::https_fixture::{FIXTURE_HOST, HttpsFixtureServer};
 use common::{handler_invocation, wrap_as_handler};
+use engine::test_support::{FIXTURE_HOST, HttpsFixtureServer};
 use engine::{
     EgressPolicy, FIXTURE_ACKNOWLEDGEMENT, FixtureEgressOverride, HandlerInvocation,
     InvocationReport, LogWriter, OutputDeclaration, OutputSink, OutputSinkError,
@@ -271,10 +265,32 @@ fn fetch_allowed_against_local_https_fixture_server() -> Result<(), String> {
     server.join()
 }
 
-/// review round 5 decision: a redirect response is returned to the
-/// handler like any other response (never auto-followed); a handler that
-/// wants to follow it calls `apsides.fetch` again, which is allowlist
-/// checked like any other call.
+#[test]
+fn fetch_rejects_an_untrusted_fixture_certificate() -> Result<(), String> {
+    let server = HttpsFixtureServer::start(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")?;
+    let mut policy = fixture_egress(&server);
+    // Same hostname, different self-signed certificate. Keep DNS and all
+    // other egress checks identical to the successful request above.
+    let other = rcgen::generate_simple_self_signed(vec![FIXTURE_HOST.to_owned()])
+        .map_err(|err| err.to_string())?;
+    policy
+        .fixture_trust_anchor
+        .as_mut()
+        .ok_or("missing test anchor")?
+        .trust_anchor_der = other.cert.der().to_vec();
+    let report = run(
+        &catches_code(&format!(
+            r#"await apsides.fetch("{}", {{}});"#,
+            fixture_url(&server)
+        )),
+        |invocation| invocation.egress = policy,
+    );
+    assert_code(&report, "TLS_HANDSHAKE_FAILED")?;
+    assert!(matches!(server.join(), Err(message) if message.contains("TLS handshake failed")));
+    Ok(())
+}
+
+/// Redirects require another independently authorized `apsides.fetch` call.
 #[test]
 fn fetch_redirect_is_returned_to_the_handler_as_a_normal_response() -> Result<(), String> {
     let server = HttpsFixtureServer::start(
@@ -691,7 +707,7 @@ fn log_rejects_an_invalid_level() -> Result<(), String> {
 
 /// A handler that returns an object whose `output` property is a getter
 /// running *after* the handler's own async function has already resolved
-/// (getters run during `serde_v8::from_v8`'s property walk of the
+/// (getters run during result serialization's property walk of the
 /// returned value, which happens after `call_handler_export` awaits the
 /// promise). `apsides.fetch`/`writeOutput` must already be closed by then.
 #[test]
@@ -1173,8 +1189,7 @@ fn fetch_invalid_request_never_opens_a_connection() -> Result<(), String> {
 
 /// A handler hijacking `Uint8Array.prototype[Symbol.toStringTag]`,
 /// `Array.prototype[Symbol.iterator]`, and `Array.prototype`'s numeric
-/// index setters (all things `BOOTSTRAP_GUARD_SCRIPT`'s `apsides.*`
-/// wrappers were found, in review, to have residual exposure to) must
+/// index setters used by the `apsides.*` wrappers in `bootstrap.js` must
 /// still get an ordinary, correct outcome: the op functions stay
 /// reachable and behave normally (not leaked, not broken), and body bytes
 /// passed through `apsides.writeOutput` are unchanged.
@@ -1235,4 +1250,40 @@ fn apsides_wrappers_are_robust_to_prototype_and_symbol_hijacking() -> Result<(),
         ));
     }
     Ok(())
+}
+
+#[test]
+fn top_level_await_can_drive_a_permitted_https_operation() -> Result<(), String> {
+    let server = HttpsFixtureServer::start(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")?;
+    let bundle = format!(
+        "const response = await apsides.fetch({:?}); export function handler() {{ return [...response.body]; }}",
+        fixture_url(&server)
+    );
+    let mut invocation = handler_invocation(&bundle);
+    invocation.egress = fixture_egress(&server);
+    let report = invoke_handler_with_watchdog(invocation, &no_usage());
+    assert_ok_value(report, &serde_json::json!([111, 107]))
+}
+
+#[test]
+fn response_buffers_count_against_the_isolate_byte_limit() -> Result<(), String> {
+    let server = HttpsFixtureServer::start(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")?;
+    let report = run(
+        &format!(
+            "return (await apsides.fetch({:?})).status",
+            fixture_url(&server)
+        ),
+        |invocation| {
+            invocation.egress = fixture_egress(&server);
+            invocation.limits.max_array_buffer_bytes = 1;
+        },
+    );
+    assert!(
+        matches!(
+            report.result,
+            Err(engine::InvokeError::Engine(engine::EngineError::Operation))
+        ),
+        "{report:?}"
+    );
+    assert_ok_value(run("return 42", |_| {}), &serde_json::json!(42))
 }

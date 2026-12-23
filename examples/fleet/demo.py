@@ -52,6 +52,12 @@ def sign(key, purpose, payload):
     return {"signature": base64.b64encode(signature).decode(), "payload": payload}
 
 
+def synthetic_observation(profile, at):
+    """Sample the fixed five-node test topology at the requested instant."""
+    return {"profileRevision": profile["profileRevision"], "nodesTotal": 5, "nodesReadySchedulable": 4,
+            "observedAt": datetime.fromtimestamp(at, timezone.utc).isoformat()}
+
+
 def platform_fixtures(output, secret_dir):
     snapshots = output / "snapshots"
     snapshots.mkdir()
@@ -64,8 +70,7 @@ def platform_fixtures(output, secret_dir):
                    "routing": {"dnsZone": zone, "ingressClasses": [route],
                                "defaultClass": route, "tlsProfile": stage},
                    "scaling": {"mode": "fixed", "min": 1, "default": replicas, "max": 8}}
-        observations = {"profileRevision": 17, "nodesTotal": 5, "nodesReadySchedulable": 4,
-                        "observedAt": datetime.fromtimestamp(now, timezone.utc).isoformat()}
+        observations = synthetic_observation(profile, now)
         source_uid = "profile-" + cluster
         system_uid = "system-" + cluster
         key = secret_dir / (cluster + ".der")
@@ -104,10 +109,14 @@ def run(aps, *args):
     return json.loads(subprocess.check_output([aps, "fleet", *args]))
 
 
-def demo(aps, output):
+def fixtures(output):
     output.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as folder:
         platform_fixtures(output, Path(folder))
+
+
+def demo(aps, output):
+    fixtures(output)
     inputs = ["--catalog", CATALOG, "--platform", output / "platform.json",
               "--snapshots", output / "snapshots"]
     plan = run(aps, "resolve", *inputs)
@@ -133,5 +142,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--aps", type=Path, default=ROOT / "target/debug/aps")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--fixtures-only", action="store_true",
+                        help="Create fresh signed synthetic snapshots for a separate catalog resolution.")
     args = parser.parse_args()
-    demo(args.aps, args.output)
+    if args.fixtures_only:
+        fixtures(args.output)
+    else:
+        demo(args.aps, args.output)

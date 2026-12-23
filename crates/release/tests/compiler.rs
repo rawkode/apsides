@@ -67,7 +67,7 @@ fn recomputes_complete_compiler_closure() -> TestResult {
 fn rejects_labels_disconnected_from_actual_closure() -> TestResult {
     let (mut inputs, identity) = valid_inputs()?;
     assert!(validate_compiler_closure(&inputs, &format!("sha256:{}", "f".repeat(64))).is_err());
-    inputs["toolchain"]["deno"] = json!("other");
+    inputs["toolchain"]["bun"] = json!("other");
     assert!(validate_compiler_closure(&inputs, &identity).is_err());
     Ok(())
 }
@@ -181,7 +181,7 @@ fn rejects_a_rusty_v8_record_disconnected_from_its_staged_file() -> TestResult {
 
 /// A real `cargo vendor --offline --versioned-dirs` of the actual
 /// `controller/Cargo.lock` (342 locked packages, once `crates/engine`'s
-/// `deno_core`/`v8` are in the graph) stages 37,408 files under `vendor/`
+/// `v8` crate is in the graph) stages 37,408 files under `vendor/`
 /// alone -- comfortably over the file-count ceiling's previous value of
 /// 32,768, which rejected every such real, valid closure with "native
 /// compiler closure is incomplete or invalid" (measured directly: a real

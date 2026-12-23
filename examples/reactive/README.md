@@ -14,20 +14,20 @@ output path. None of these commands deploys resources or contacts a cluster.
 ```sh
 cuenv task install
 cuenv task build
-deno check --config examples/reactive/deno.json --no-lock examples/reactive/program.tsx examples/reactive/policies.test.ts
-deno test --config examples/reactive/deno.json --no-lock examples/reactive/policies.test.ts
+bun --bun tsc --project examples/reactive
+bun test examples/reactive/policies.test.ts
 cargo test --locked -p cli --test reactive
 target/debug/aps compile --source examples/reactive/program.tsx --output work/reactive-compiled
 jq '{handlers, egress, secretsRead, reactions}' work/reactive-compiled/surface.json
 ```
 
-The [Deno tests](policies.test.ts) exercise policy boundaries and capture the SDK writes. The
+The [Bun tests](policies.test.ts) exercise policy boundaries and capture the SDK writes. The
 [Rust test](../../crates/cli/tests/reactive.rs) compiles the source, checks the surface and bundle
 digests, then invokes the exact JavaScript embedded in the controller through its watchdog-protected
 V8 engine. It uses a memory sink. Each handler runs twice on its fixture, once with a malformed
 source and once with its output grant removed. Both failures must leave the sink and logs empty.
 
-**Local results** · All 27 Deno policy tests passed. The Rust test passed for all 12 handlers and 48
+**Local results** · The Bun suite covers the policies and their partner contracts. The Rust test passed for all 12 handlers and 48
 invocations. These checks cover the compiled policy and its declared authority. Kubernetes writes,
 Pod readiness, network traffic, release approvals and partner effects require separate live evidence.
 `aps test --cluster` in fixture mode skips handler execution.
@@ -44,7 +44,7 @@ target/debug/aps lock --source examples/reactive/program.tsx \
 
 ```sh
 jq '{config, slo}' examples/reactive/fixtures.json
-deno test --config examples/reactive/deno.json --no-lock --filter 'stopped publisher' examples/reactive/policies.test.ts
+bun test -t 'stopped publisher' examples/reactive/policies.test.ts
 ```
 
 The configuration input `{"schemaVersion":"1","source":"settings","checkout":" On ","recommendations":"OFF"}`
@@ -125,8 +125,9 @@ workflow execution are enabled by this domain.
   conclusive read-back. Each workflow checkpoint is a separate request to the policy.
 - This example combines twelve handlers for local review. It has one namespace, no handler HTTPS
   egress or Secret inputs, one second and 8 MiB of V8 heap per invocation and a 16 KiB object budget.
-  Use separate domains for different trust boundaries. Review actual additive RBAC. Kubernetes
-  top-level create permission covers every name of that kind in the namespace. Protect reserved
+  Use separate domains for different trust boundaries. Review actual additive RBAC. The
+  controller's apply grants restrict creation to declared names. Additional roles may
+  authorize collection POSTs across the namespace. Protect reserved
   input and output identities through admission, including creation, replacement and deletion.
   A stale or malformed observation may leave a previous output in place. Alert on handler errors,
   restore verified inputs and let the original owner reconcile.

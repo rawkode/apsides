@@ -1,16 +1,23 @@
 //! `aps lock` — refresh the source lock for an authoring program.
 
-use crate::{Result, assets, cli, deno};
+use crate::{Result, bun, cli};
 
 /// # Errors
 /// Returns an error if the compiler assets are unavailable or the update fails.
 pub fn command(arguments: &cli::Lock) -> Result<()> {
-    let script = assets::root()?.join("packages/compiler/src/source-lock.ts");
-    if !script.is_file() {
-        return Err("source lock assets are unavailable".into());
+    let mut command = bun::script("source-lock.ts")?;
+    command
+        .stdout(std::process::Stdio::inherit())
+        .arg(std::path::absolute(&arguments.source)?);
+    if arguments.refresh {
+        command.arg("--refresh");
+        if arguments.values_only {
+            command.arg("--values-only");
+        }
     }
-    let mut command = deno::script(&script);
-    command.arg(&arguments.source).args(&arguments.modules);
+    for module in &arguments.modules {
+        command.arg(std::path::absolute(module)?);
+    }
     if !command.status()?.success() {
         return Err("source lock update failed".into());
     }

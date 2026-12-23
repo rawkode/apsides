@@ -139,8 +139,8 @@ The context is kept after the build. Remove it with
 
 ### The pinned rusty_v8 archive
 
-`crates/runtime` depends on `crates/engine`, which pins `deno_core`;
-`deno_core` depends on the `v8` crate (denoland/rusty_v8), whose `build.rs`
+`crates/runtime` depends on `crates/engine`, which pins the
+`v8` crate (denoland/rusty_v8), whose `build.rs`
 otherwise downloads a prebuilt static-lib archive from GitHub Releases, which
 is unreachable from the network-less compile. Preparation fetches that archive
 itself, before the compile, from the URL pinned per target architecture in
@@ -315,7 +315,7 @@ final layer must equal `binaryDigest`.
 The build completes the source compiler's `build-inputs.json` with the native
 compiler under schema `apsides.dev/compiler-closure/v4`, checks the result
 with the validator `aps release` uses, and writes it as canonical bytes. A
-source receipt with another schema is rejected; `aps` and the Deno compiler
+source receipt with another schema is rejected; `aps` and the Bun compiler
 must come from the same checkout. `nativeCompiler` records:
 
 | Field | Content |

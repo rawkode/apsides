@@ -1,15 +1,6 @@
-//! Regression tests for the sandbox guarantees the Phase 5a spike gate
-//! established (see the Apsides v0.3 plan, "Phase 5 -> 5a. Spike gate"),
-//! adapted to the Phase 5b `HandlerInvocation`/`invoke_handler*` API. Each
-//! `#[test]` here runs in its own thread within one shared test-binary
-//! process, which is fine: V8 platform init happens at most once
-//! process-wide (`engine::ensure_platform_initialized` is `Once`-guarded)
-//! and every test below builds its own fresh `JsRuntime`/isolate,
-//! consistent with the "one fresh isolate per invocation" model.
-//!
-//! Every handler body below is wrapped by `common::wrap_as_handler` into
-//! `export async function handler(event) { <body> }`, which throws on
-//! failure the same way the Phase 5a spike's bare top-level scripts did.
+//! Regression tests for the handler sandbox. Tests share the process-wide
+//! V8 platform and exercise a fresh isolate on every invocation. Each
+//! handler body is wrapped by `common::wrap_as_handler`.
 
 mod common;
 
@@ -43,7 +34,7 @@ fn run_with_limits(limits: Limits, body: &str) -> InvocationReport {
     invoke_handler_with_watchdog(invocation, &no_usage())
 }
 
-/// Proves the pinned `deno_core` + prebuilt V8 actually links, boots an
+/// Proves the pinned V8 archive actually links, boots an
 /// isolate, loads a tiny ES module, calls its exported async handler
 /// function with an event, and dispatches an `apsides.log` op round trip
 /// (Rust -> V8 -> Rust, observed via `InvocationReport::logs`).
@@ -132,13 +123,10 @@ fn array_buffer_allocation_over_the_cap_terminates_the_isolate_without_aborting_
     );
 }
 
-/// Regression test: `Deno.core.deserialize` reaches V8's structured-clone
-/// deserializer directly, which builds `ArrayBuffer`s (including resizable
-/// ones, from a suitable serialized tag) at the C++ level -- never through
-/// the JS-visible `ArrayBuffer` constructor `BOOTSTRAP_GUARD_SCRIPT`'s
-/// Layer 2 guards. Closed by Layer 1 (hiding `Deno` entirely).
+/// A host deserializer could allocate buffers outside the JS constructor.
+/// No such host API should be present in a handler's V8 context.
 #[test]
-fn deserialize_route_is_closed_by_hiding_deno() {
+fn host_deserialization_is_unavailable() {
     let result = run(r"
         let threw = false;
         let errorName = '';
@@ -163,10 +151,9 @@ fn deserialize_route_is_closed_by_hiding_deno() {
     );
 }
 
-/// Regression test: `Deno.core.structuredClone` reaches the same V8
-/// structured-clone machinery as `deserialize`. Closed the same way.
+/// The same guarantee applies to structured cloning.
 #[test]
-fn structured_clone_route_is_closed_by_hiding_deno() {
+fn host_structured_clone_is_unavailable() {
     let result = run(r"
         let threw = false;
         let errorName = '';
@@ -247,11 +234,9 @@ fn guarded_constructor_toctou_and_resize_transfer_are_closed() {
     );
 }
 
-/// Confirms `BOOTSTRAP_GUARD_SCRIPT`'s Layer 1 actually removed
-/// `Deno`/`globalThis.__bootstrap` from what a handler can see, and that
-/// the new `apsides` global is present and frozen instead.
+/// The only host API the handler receives is the frozen `apsides` wrapper.
 #[test]
-fn deno_and_bootstrap_internals_are_unreachable_but_apsides_is_present() {
+fn bootstrap_internals_are_unreachable_but_apsides_is_present() {
     let result = run(r#"
         if (typeof globalThis.__bootstrap !== "undefined") {
             throw new Error("globalThis.__bootstrap must be undefined");
@@ -301,7 +286,7 @@ fn deno_and_bootstrap_internals_are_unreachable_but_apsides_is_present() {
 
 /// Regression test: an earlier fix for static-method preservation put the
 /// *native, unguarded* constructor back within reach via
-/// `Object.getPrototypeOf(ArrayBuffer)`. `BOOTSTRAP_GUARD_SCRIPT` no longer
+/// `Object.getPrototypeOf(ArrayBuffer)`. `bootstrap.js` never
 /// calls `Object.setPrototypeOf` on the guarded constructor at all.
 #[test]
 fn native_array_buffer_constructor_is_unreachable_via_prototype_chain() {
@@ -361,7 +346,7 @@ fn native_array_buffer_constructor_is_unreachable_via_prototype_chain() {
 /// `Reflect.construct`/`Reflect.apply` *at call time*, letting user code
 /// hijack `Reflect.construct`/`Reflect.apply` to steal the native
 /// constructor/`transfer` function. Fixed by capturing both at the top of
-/// `BOOTSTRAP_GUARD_SCRIPT`, before any other statement runs.
+/// `bootstrap.js`, before any handler code runs.
 #[test]
 fn reflect_construct_and_apply_are_captured_before_hijack() {
     let result = run(r#"
@@ -408,8 +393,8 @@ fn reflect_construct_and_apply_are_captured_before_hijack() {
 /// Regression test, extending the same concern to `apsides.fetch`/
 /// `writeOutput`/`log`: hijacking `Function.prototype.call`/`.apply` (which
 /// a hijacked `Reflect.apply` would eventually call through to) must never
-/// hand user code the raw `op_apsides_*` function references, because
-/// `BOOTSTRAP_GUARD_SCRIPT` invokes them with plain call syntax, which does
+/// hand user code the raw host function references. The wrapper in
+/// `bootstrap.js` invokes them with plain call syntax, which does
 /// not consult either.
 #[test]
 fn apsides_wrappers_never_leak_the_captured_op_functions_via_call_or_apply_hijack() {
@@ -491,7 +476,7 @@ fn other_construction_routes_do_not_bypass_the_array_buffer_guard() {
         }
 
         if (typeof Response !== "undefined") {
-            throw new Error("Response must not be present (no deno_fetch/deno_web extension)");
+            throw new Error("Response must not be present");
         }
 
         if (typeof DataView !== "function") {
@@ -581,35 +566,9 @@ fn watchdog_thread_terminates_a_synchronous_infinite_loop() {
     );
 }
 
-/// Regression test for review round 6, X1: `invoke_handler_with_watchdog`
-/// used to build its isolate (`JsRuntime::new`, inside `begin_invocation`)
-/// *before* building its own tokio runtime, so `deno_core` registered the
-/// isolate with no `Handle` to post tasks onto at all. V8's background
-/// memory reducer only schedules the delayed foreground task that path
-/// used to crash on *after* old-generation growth and a mark-compact
-/// pass -- allocations that die young are reclaimed by a young-generation
-/// scavenge and never reach it. So the handler below *retains* a bounded
-/// but non-trivial set of arrays (up to 200 at a time, each 10k elements)
-/// across many rounds instead of letting each one die immediately: an
-/// earlier version of this test allocated-and-dropped every array within
-/// the same iteration, which passed even against the unfixed `lib.rs`
-/// (verified directly, per review round 6, T1) because it never
-/// pressured the old generation enough to trigger a mark-compact at all.
-/// `if (n % 50 === 0) await null` -- not a `Promise.resolve()` after
-/// every array -- keeps enough allocation *density* between event-loop
-/// turns for GC to actually run under real memory pressure, while still
-/// yielding periodically so this exercises the same "isolate driven
-/// across multiple event loop turns while GC does real background work"
-/// shape as the original repro, not one uninterrupted synchronous call.
-/// This is exactly the path that used to call `abort()` and kill this
-/// whole test process outright (not a catchable Rust `Result`, not an
-/// isolate-termination error -- the process itself dying is the failure
-/// mode this test exists to catch). Goes through `run_with_limits`, i.e.
-/// `invoke_handler_with_watchdog` directly, unlike the original bug
-/// report's repro, which needed the production entry point specifically
-/// because the test suite's prior use of `invoke_handler_blocking`
-/// (inside an already-built `rt.block_on`) could never have reproduced
-/// this.
+/// Retain enough allocations to force old-generation collection and
+/// background work. The watchdog entry point must survive this and then
+/// run another isolate in the same process.
 #[test]
 fn allocation_churn_survives_through_the_watchdog_entry_point() {
     let mut limits = GENEROUS_LIMITS;
@@ -639,10 +598,7 @@ fn allocation_churn_survives_through_the_watchdog_entry_point() {
 
     assert!(
         matches!(&result.result, Ok(value) if *value == serde_json::json!("survived")),
-        "expected the allocation-churn handler to return Ok(\"survived\"), got {result:?} -- \
-         if this test process itself died (SIGABRT) instead of reporting a failed assertion, \
-         that is X1 regressing: deno_core posted a delayed task with no tokio Handle to post it \
-         onto"
+        "expected the allocation-churn handler to return Ok(\"survived\"), got {result:?}"
     );
 
     // The whole point: this process must still be alive and able to run

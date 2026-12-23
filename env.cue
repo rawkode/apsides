@@ -6,12 +6,18 @@ schema.#Project & {name: "apsides"}
 
 // cuenv runs tasks hermetically by default, in a directory holding only
 // their declared inputs. Every task here reads the whole checkout (the Cargo
-// workspace, Deno packages, docs and examples), so they run in the workspace.
-tasks: [_]: hermetic: false
+// workspace, Bun workspaces, docs and examples), so they run in the workspace.
+tasks: [_]: schema.#Task & {hermetic: false}
 
 tasks: {
 	// Separate the pinned public downloads from the offline and loopback labs.
 	fleetFixtures: {command: "python3", args: ["compatibility/fetch.py", "--cache", "work/compatibility/cache", "--live"]}
+	gitopsFixtures: {command: "python3", args: ["compatibility/fetch.py", "--cache", "work/gitops", "--gitops"]}
+	gitopsTest: {
+		dependsOn: [build, install, gitopsFixtures]
+		command: "python3"
+		args: ["compatibility/gitops_check.py", "--api", "--oci", "--controllers"]
+	}
 	fleetCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "fleet", "--all-targets", "--", "-D", "warnings"]}
 	fleetTest: {
 		dependsOn: [build, install]
@@ -45,40 +51,41 @@ tasks: {
 	}
 	quint: {
 		command: "sh"
-		args: ["-c", "npm ci --prefix verification --ignore-scripts --no-audit --no-fund && node verification/check.mjs"]
+		args: ["-c", "bun install --cwd verification --frozen-lockfile --ignore-scripts && bun verification/check.mjs"]
 	}
 	authoringEditorCheck: {
 		dependsOn: [build, install]
-		command: "python3"
-		args: ["tests/run_authoring_editor.py", "--aps", "target/debug/aps"]
+		command: "bun"
+		args: ["tests/authoring-editor.ts", "--aps", "target/debug/aps"]
 	}
-	// Installs for itself: packageCliRelocationTest depends on it, and a
-	// dependency chain two tasks deep makes cuenv's module evaluation time out.
-	packageCli: {
-		command: "sh"
-		args: ["-c", "deno install --frozen && deno run --allow-all packages/compiler/src/kubernetes.ts && python3 scripts/package_cli.py --output work/aps-distribution --target-dir work/cli-package-target"]
-		env: {CI: "1"}
-	}
+	packageCli: {dependsOn: [install], command: "python3", args: ["scripts/package_cli.py", "--output", "work/aps-distribution", "--target-dir", "work/cli-package-target"]}
 	packageCliTest: {dependsOn: [install], command: "python3", args: ["tests/test_package_cli.py"]}
 	packageCliRelocationTest: {
-		dependsOn: [packageCli]
-		command: "sh"
-		args: ["-c", "cargo fetch --locked && python3 scripts/release/relocate.py --prefix work/aps-distribution --target-dir work/cli-relocation-target"]
-	}
-	cnpgCleanupTypes: {
 		dependsOn: [install]
 		command: "sh"
-		args: ["-c", "deno run --allow-all packages/compiler/src/crds.ts https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml Cluster examples/cnpg/cleanup/.aps/crds/cnpg.ts v1 && deno run --allow-all packages/compiler/src/crds.ts https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_backups.yaml Backup examples/cnpg/cleanup/.aps/crds/backup.ts v1"]
+		args: ["-c", "cargo fetch --locked && python3 scripts/package_cli.py --output work/aps-distribution --target-dir work/cli-package-target && python3 scripts/release/relocate.py --prefix work/aps-distribution --target-dir work/cli-relocation-target"]
 	}
-	cnpgInitialTypes: {
-		dependsOn: [install]
-		command: "deno"
-		args: ["run", "--allow-all", "packages/compiler/src/crds.ts", "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml", "Cluster", "examples/cnpg/initial/.aps/crds/cnpg.ts", "v1"]
+	exampleTypes: {dependsOn: [install], command: "bun", args: ["scripts/example-types.ts"]}
+	examples: {
+		dependsOn: [build, install]
+		command: "bun"
+		args: ["run", "examples"]
 	}
-	cnpgTypes: {
-		dependsOn: [install]
-		command: "deno"
-		args: ["run", "--allow-all", "packages/compiler/src/crds.ts", "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml", "Cluster", "examples/cnpg/.aps/crds/cnpg.ts", "v1"]
+	exampleFixtures: {command: "python3", args: ["compatibility/fetch.py", "--cache", "work/examples-api", "--examples"]}
+	kubernetesApi: {
+		dependsOn: [build, install]
+		command: "python3"
+		args: ["-B", "compatibility/catalogue.py"]
+	}
+	examplesApi: {
+		dependsOn: [build, install, exampleFixtures]
+		command: "bun"
+		args: ["run", "examples", "--api"]
+	}
+	sitesKind: {
+		dependsOn: [build, install]
+		command: "python3"
+		args: ["-B", "compatibility/site_check.py", "--kind", "create-disposable"]
 	}
 	// Compiles the CNPG initial and upgraded examples and exercises `aps
 	// diff` between them: a clean diff (no policy) exits 0, and a policy
@@ -117,12 +124,16 @@ tasks: {
 		command: "sh"
 		args: ["scripts/reactor_fixture.sh", "examples/web-application/program.tsx", "work/reactor"]
 	}
-	// Builds the fixture itself rather than depending on reactorFixture: a
-	// dependency chain two tasks deep makes cuenv's module evaluation time out.
+	// Verify all five generic runner inputs before any native cluster build.
+	reactorExamplesCheck: {
+		dependsOn: [build, install, exampleFixtures]
+		command: "bun"
+		args: ["scripts/reactor.ts", "--check-only"]
+	}
 	reactorClusterTest: {
-		dependsOn: [build, install]
-		command: "sh"
-		args: ["-c", "sh scripts/reactor_fixture.sh examples/web-application/program.tsx work/reactor && rm -rf work/reactor/results && target/debug/aps test --cluster --release work/reactor/release --fixture-image work/reactor/fixture-image.tar --output work/reactor/results"]
+		dependsOn: [build, install, exampleFixtures]
+		command: "bun"
+		args: ["scripts/reactor.ts"]
 	}
 	// Builds and signs the releases the acceptance suite deploys (the CNPG
 	// initial, successor and cleanup examples, cnpg-owner, handler-output,
@@ -136,7 +147,7 @@ tasks: {
 	acceptancePrepare: {
 		dependsOn: [build, install]
 		command: "sh"
-		args: ["-c", "deno run --allow-all packages/compiler/src/crds.ts https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml Cluster examples/cnpg/.aps/crds/cnpg.ts v1 && deno run --allow-all packages/compiler/src/crds.ts https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml Cluster examples/cnpg/initial/.aps/crds/cnpg.ts v1 && deno run --allow-all packages/compiler/src/crds.ts https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml Cluster examples/cnpg/cleanup/.aps/crds/cnpg.ts v1 && deno run --allow-all packages/compiler/src/crds.ts https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_backups.yaml Backup examples/cnpg/cleanup/.aps/crds/backup.ts v1 && cargo run --locked -p acceptance --bin acceptance-prepare -- --output work/acceptance"]
+		args: ["-c", "bun scripts/example-types.ts && cargo run --locked -p acceptance --bin acceptance-prepare -- --output work/acceptance"]
 	}
 	// Runs every acceptance scenario, each on its own kind cluster, against
 	// what acceptancePrepare wrote. Needs kind on podman or Docker and the
@@ -199,54 +210,55 @@ tasks: {
 	}
 	acceptanceUnitTest: {command: "cargo", args: ["test", "--locked", "-p", "acceptance"]}
 	acceptanceCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "acceptance", "--all-targets", "--", "-D", "warnings"]}
-	runtimeTest: {command: "cargo", args: ["test", "--locked", "-p", "runtime"]}
-	runtimeCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "runtime", "--all-targets", "--", "-D", "warnings"]}
+	// Running the controller's tests alone skips the embedded V8 host's
+	// isolation, execution budget and pre-thread lockdown tests.
+	runtimeTest: {command: "cargo", args: ["test", "--locked", "-p", "runtime", "-p", "engine"]}
+	runtimeCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "runtime", "-p", "engine", "--all-targets", "--", "-D", "warnings"]}
 	previewTest: {command: "cargo", args: ["test", "--locked", "-p", "platform", "--features", "deployer", "preview_"]}
 	registryTest: {command: "cargo", args: ["test", "--locked", "-p", "deploy", "-p", "platform", "-p", "cli", "--features", "platform/deployer"]}
 	registryCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "deploy", "-p", "platform", "-p", "cli", "--features", "platform/deployer", "--all-targets", "--", "-D", "warnings"]}
 	authorCompilerTest: {
 		dependsOn: [install]
-		command: "deno"
+		command: "bun"
 		env: {CI: "1"}
-		args: ["task", "--filter", "@apsides/compiler", "test"]
+		args: ["--cwd", "packages/compiler", "run", "test"]
 	}
 	authorCompilerCheck: {
 		dependsOn: [install]
-		command: "deno"
+		command: "bun"
 		env: {CI: "1"}
-		args: ["task", "--filter", "@apsides/compiler", "typecheck"]
+		args: ["--cwd", "packages/compiler", "run", "typecheck"]
 	}
 	authorCheck: {
 		dependsOn: [install]
-		command: "deno"
+		command: "bun"
 		env: {CI: "1"}
-		args: ["task", "--filter", "@apsides/kubernetes", "typecheck"]
+		args: ["--cwd", "packages/kubernetes", "run", "typecheck"]
 	}
 	authorTest: {
 		dependsOn: [install]
-		command: "deno"
+		command: "bun"
 		env: {CI: "1"}
-		args: ["task", "--filter", "@apsides/kubernetes", "test"]
+		args: ["--cwd", "packages/kubernetes", "run", "test"]
 	}
-	docsInstall: {command: "deno", args: ["task", "--cwd", "docs", "install"], env: {CI: "1"}}
-	docsContent: {command: "deno", args: ["task", "--cwd", "docs", "prepare:content"]}
+	docsInstall: {command: "bun", args: ["install", "--cwd", "docs", "--frozen-lockfile", "--ignore-scripts"], env: {CI: "1"}}
+	docsContent: {command: "bun", args: ["--cwd", "docs", "run", "prepare:content"]}
 	docsBuild: {
 		dependsOn: [docsInstall, docsContent]
-		command: "deno"
-		args: ["task", "--cwd", "docs", "build"]
+		command: "bun"
+		args: ["--cwd", "docs", "run", "build"]
 	}
 	docsDev: {
 		dependsOn: [docsInstall, docsContent]
-		command: "deno"
-		args: ["task", "--cwd", "docs", "dev"]
+		command: "bun"
+		args: ["--cwd", "docs", "run", "dev"]
 	}
 	install: {
 		command: "sh"
-		args: ["-c", "deno install --frozen && deno run --allow-all packages/compiler/src/kubernetes.ts"]
+		args: ["-c", "bun install --frozen-lockfile --ignore-scripts && bun run generate"]
 		env: {CI: "1"}
 	}
-	// aps compile locks the generated controller offline against the workspace
-	// Cargo.lock, so every crate for every platform must be fetched, not only
-	// those this host builds.
+	// The CLI build embeds the controller lock. Fetch all platforms here so
+	// native builds and tests can run frozen metadata and vendoring offline.
 	build: {command: "sh", args: ["-c", "cargo fetch --locked && cargo build --locked -p cli"]}
 }

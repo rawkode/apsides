@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { compileApsides } from "./compiler.ts";
+import { evaluate, isolation } from "./evaluate.ts";
 import { buildFixtureOutputs } from "./fixtures.ts";
 
 const root = await mkdtemp(join(tmpdir(), "apsides-source-tests-"));
@@ -46,6 +47,14 @@ const fixture = async (source: string, lockDigest = digest(source), dependencies
 };
 
 try {
+  const setup = 'const label = "🚀";\n';
+  const source = setup + 'JSON.stringify({label})';
+  assert.equal(await evaluate(source, setup.length), '{"label":"🚀"}');
+  for (const boundary of [NaN, -1, 0, 0.5, source.length, source.length + 1]) {
+    await assert.rejects(evaluate(source, boundary), /invalid isolated evaluator setup boundary/);
+  }
+  await assert.rejects(evaluate(setup + 'while (true) {}', setup.length),
+    (error: unknown) => (error as {message?: string})?.message === "interrupted");
   const first = await fixture(valid); const second = await fixture(valid);
   await compileApsides(first.sourcePath, first.output);
   await compileApsides(second.sourcePath, second.output);
@@ -56,9 +65,20 @@ try {
   const inputs = JSON.parse(await readFile(join(first.output,"build-inputs.json"),"utf8"));
   assert.equal(inputs.reproducibility.observedEqual, true);
   assert.equal(inputs.reproducibility.constrainedInputProof, true);
-  assert.equal(inputs.toolchain.ses.version, "2.3.0");
+  assert.equal(inputs.toolchain.ses.version, "2.4.1");
   assert.match(inputs.toolchain.ses.bundleSha256, /^[0-9a-f]{64}$/);
   assert.equal(inputs.evaluation.sandbox.engine, "SES");
+  assert.equal(inputs.evaluation.runtime, "QuickJS-Wasm");
+  assert.equal(inputs.evaluation.isolation.hostCallbacks, false);
+  assert.equal(inputs.evaluation.isolation.moduleLoader, false);
+  assert.equal(inputs.evaluation.isolation.memoryLimitBytes, 128 * 1024 * 1024);
+  assert.equal(inputs.evaluation.isolation.setupDeadlineMs, 15_000);
+  assert.equal(inputs.evaluation.isolation.deadlineMs, 10_000);
+  assert.deepEqual(inputs.evaluation.isolation, isolation);
+  const evaluationSource = await readFile(join(first.output, inputs.evaluation.entryIdentity), "utf8");
+  assert(evaluationSource.slice(inputs.evaluation.setupCodeUnits).startsWith("const compartment = new Compartment"));
+  assert.equal(inputs.toolchain.bun.version, Bun.version);
+  assert.equal(inputs.typecheck.engine, "typescript");
   assert.deepEqual(inputs.evaluation.sandbox.endowments, ["buildContext"]);
   assert.equal(inputs.evaluation.sandbox.moduleLoader, false);
   assert.equal(inputs.evaluation.sandbox.lockdown.localeTaming, "safe");
@@ -69,16 +89,16 @@ try {
   assert.equal(inputs.compilerClosure.nativeCompiler, null, "native packaging must finalize the compiler closure");
   assert.match(inputs.compilerClosureDigest, /^sha256:[0-9a-f]{64}$/);
   assert.equal(inputs.bundleSha256, digest(await readFile(join(first.output,"program.mjs"),"utf8")));
-  assert.equal(inputs.evaluationSourceSha256, digest(await readFile(join(first.output,"evaluate.mjs"),"utf8")));
+  assert.equal(inputs.evaluationSourceSha256, digest(evaluationSource));
   assert.notEqual(inputs.evaluationBundleSha256, digest(await readFile(join(first.output,"program.mjs"),"utf8")), "evaluation identity must not alias the emitted ESM bundle");
-  assert.equal(inputs.evaluation.entryIdentity, "file:///$deno$stdin.mts");
+  assert.equal(inputs.evaluation.entryIdentity, "evaluate.mjs");
   assert.deepEqual(inputs.evaluation.environment, { TZ: "UTC", LANG: "C", LC_ALL: "C" });
-  assert.deepEqual(inputs.toolchain.deno.cachePolicy, { variable: "DENO_DIR", lifetime: "per-process", shared: false });
-  assert.deepEqual(inputs.compilerClosure.authoringCompiler.toolchain.deno, inputs.toolchain.deno);
-  assert.ok(inputs.toolchain.compilerFiles.some((f: { path: string }) => f.path === "@apsides/compiler/deno-child.ts"));
-  assert.ok(!JSON.stringify(inputs).includes("apsides-deno-"));
+  assert.deepEqual(inputs.toolchain.bun.cachePolicy, { variable: "BUN_INSTALL_CACHE_DIR", lifetime: "per-process", shared: false });
+  assert.deepEqual(inputs.compilerClosure.authoringCompiler.toolchain.bun, inputs.toolchain.bun);
+  assert.ok(inputs.toolchain.compilerFiles.some((f: { path: string }) => f.path === "@apsides/compiler/bun-child.ts"));
+  assert.ok(!JSON.stringify(inputs).includes("apsides-bun-"));
   assert.equal(inputs.typecheck.status, "passed");
-  assert.match(inputs.toolchain.deno.executableSha256, /^[0-9a-f]{64}$/);
+  assert.match(inputs.toolchain.bun.executableSha256, /^[0-9a-f]{64}$/);
   assert.match(inputs.sdk.sha256, /^[0-9a-f]{64}$/);
 
   const production = JSON.parse(await readFile(join(first.output,"ir.json"),"utf8"));
@@ -144,33 +164,54 @@ try {
   assert.ok(coverage.reactions.every((reaction: {source:{file:string}}) => reaction.source.file === "source.tsx"));
   assert.notEqual(overlay.productionIrSha256, overlay.fixtureIrSha256);
 
+  // Filenames and source text in a ConfigMap are data, even when they
+  // resemble syntax that the isolated evaluator refuses to execute.
+  const literalData = {
+    title: "🌱 développement",
+    "import.sh": "#!/bin/sh\ncd /etc/tartan/disks\n./import.sh\n",
+    "index.html": "<!-- import('example') -->\n<!-->\\<!-- / -->",
+    "test.js": "import /* example */ ('x'); eval('example'); import.meta.url",
+    "windows": "C:\\import.sh",
+  };
+  const sourceWithData = valid.replace('mode:"test"', () =>
+    '...' + JSON.stringify(literalData) + ', page: `<!-- ${["Config", "Map"].join("")} -->`');
+  const dataProgram = await fixture(sourceWithData);
+  await compileApsides(dataProgram.sourcePath, dataProgram.output);
+  const dataIr = JSON.parse(await readFile(join(dataProgram.output, "ir.json"), "utf8"));
+  const configData = dataIr.resources.find((r: {id: string}) => r.id === "config").desired.data;
+  assert.deepEqual(configData, {...literalData, page: "<!-- ConfigMap -->"});
+  const dynamic = await fixture(sourceWithData.replace("return <Controller", "import('./source.tsx'); return <Controller"));
+  await rejectsWith(compileApsides(dynamic.sourcePath, dynamic.output),
+    /runtime imports are not declared build inputs/, "executable import alongside literal data");
+  const rawText = await fixture(valid.replace('mode:"test"', 'mode:String.raw`import.sh`'));
+  await rejectsWith(compileApsides(rawText.sourcePath, rawText.output), /SES_IMPORT_REJECTED/,
+    "tagged templates with observable raw escapes retain the SES restriction");
+
   const badLock = await fixture(valid, "0".repeat(64));
   await rejectsWith(compileApsides(badLock.sourcePath,badLock.output), /lock digest mismatch/, "lock digest mismatch");
   const typeError = await fixture(valid.replace("const Workload = () => {", "const Workload = () => {\n  const broken: string = 1;"));
   await rejectsWith(compileApsides(typeError.sourcePath,typeError.output), /TS2322 \[ERROR\]: Type 'number' is not assignable to type 'string'\.[\s\S]*source\.tsx:3:\d+/, "type error");
-  // Spec section 28: undeclared evaluation input is rejected with a
-  // source-related diagnostic. Evaluation-time denials name the capability
-  // and fail inside the program's default export (source_default).
-  const program = String.raw`at source_default \(`;
-  const evaluation = (message: string): RegExp => new RegExp(String.raw`error: Uncaught \(in promise\) TypeError: ${message}\n(?:\s+at [^\n]*\n)*?\s+${program}`);
-  for (const [name, needle, replacement, diagnostic] of [
-    ["clock", "return <Controller", "Date.now(); return <Controller", evaluation(String.raw`secure mode Calling %SharedDate%\.now\(\) throws`)],
-    ["random", "return <Controller", "Math.random(); return <Controller", evaluation(String.raw`secure mode %SharedMath%\.random\(\) throws`)],
-    ["Deno ambient authority", "return <Controller", "Deno.env.get('HOME'); return <Controller", evaluation(String.raw`Cannot read properties of undefined \(reading 'env'\)`)],
-    ["filesystem read", "return <Controller", "await Deno.readTextFile('/etc/hosts'); return <Controller", evaluation(String.raw`Cannot read properties of undefined \(reading 'readTextFile'\)`)],
-    ["network access", "return <Controller", "await fetch('https://example.invalid/'); return <Controller", evaluation(String.raw`fetch is not a function`)],
-    ["network socket", "return <Controller", "await Deno.connect({hostname:'127.0.0.1',port:9}); return <Controller", evaluation(String.raw`Cannot read properties of undefined \(reading 'connect'\)`)],
-    ["dynamic module loading", "return <Controller", "await import('./other.ts'); return <Controller", /\[plugin apsides-locked-source-closure\]\nError: runtime imports are not declared build inputs/],
-    ["WebAssembly", "return <Controller", "await WebAssembly.compile(new Uint8Array()); return <Controller", evaluation(String.raw`Cannot read properties of undefined \(reading 'compile'\)`)],
-    ["CompressionStream", "return <Controller", "new CompressionStream('gzip'); return <Controller", evaluation(String.raw`CompressionStream is not a constructor`)],
-    ["ReadableStream", "return <Controller", "new ReadableStream(); return <Controller", evaluation(String.raw`ReadableStream is not a constructor`)],
-    ["constructor escape", "return <Controller", "({}).constructor.constructor('return globalThis')(); return <Controller", evaluation(String.raw`Function\.prototype\.constructor is not a valid constructor\.`)],
-    ["prototype mutation", "return <Controller", "Array.prototype.push = () => 0; return <Controller", evaluation(String.raw`Cannot assign to read only property 'push' of 'root\.%ArrayPrototype%\.push'`)],
+  // Check both layers. Even a TypeScript cast cannot confer host authority.
+  const evaluation = (message: string): RegExp => new RegExp(String.raw`isolated evaluation failed: TypeError: ${message}`);
+  for (const [name, expression, diagnostic] of [
+    ["clock", "Date.now()", evaluation(String.raw`secure mode Calling %SharedDate%\.now\(\) throws`)],
+    ["random", "Math.random()", evaluation(String.raw`secure mode %SharedMath%\.random\(\) throws`)],
+    ["Bun ambient authority", "Bun.env.HOME", /TS\d+ .*Cannot find name 'Bun'/],
+    ["filesystem read", "(globalThis as any).Bun.file('/etc/hosts')", evaluation(".*file.*undefined")],
+    ["network access", "(globalThis as any).fetch('https://example.invalid/')", evaluation(".*not a function")],
+    ["network socket", "(globalThis as any).Bun.connect({hostname:'127.0.0.1',port:9})", evaluation(".*connect.*undefined")],
+    ["dynamic module loading", "import('./source.tsx')", /runtime imports are not declared build inputs/],
+    ["WebAssembly", "(globalThis as any).WebAssembly.compile(new Uint8Array())", evaluation(".*compile.*undefined")],
+    ["CompressionStream", "new (globalThis as any).CompressionStream('gzip')", evaluation(".*not a function")],
+    ["ReadableStream", "new (globalThis as any).ReadableStream()", evaluation(".*not a function")],
+    ["constructor escape", "({}).constructor.constructor('return globalThis')()", evaluation(String.raw`Function\.prototype\.constructor is not a valid constructor\.`)],
+    ["prototype mutation", "Array.prototype.push = () => 0", evaluation(".*read.only.*push.*")],
   ] as const) {
-    const source = valid.replace("export default (", replacement.includes("await") ? "export default async (" : "export default (").replace(needle,replacement);
-    const item = await fixture(source);
+    const item = await fixture(valid.replace("return <Controller", `${expression}; return <Controller`));
     await rejectsWith(compileApsides(item.sourcePath,item.output), diagnostic, name);
   }
+  const dom = await fixture('/// <reference lib="dom" />\n' + valid);
+  await rejectsWith(compileApsides(dom.sourcePath, dom.output), /lib\.dom\.d\.ts/, "ambient declarations outside the closed ES library");
   const dependency = {path:"dependency.ts",source:'export const declared = "present";\n'};
   const importsDependency = `import { declared } from "./dependency.ts";\nif (declared !== "present") throw new Error("dependency differs");\n${valid}`;
   const declared = await fixture(importsDependency, digest(importsDependency), [{...dependency,declared:true}]);
@@ -178,7 +219,7 @@ try {
   const undeclared = await fixture(importsDependency, digest(importsDependency), [{...dependency,declared:false}]);
   // The diagnostic names the missing module and the importing source line,
   // and the build stops at typecheck, before evaluation.
-  await rejectsWith(compileApsides(undeclared.sourcePath,undeclared.output), /TS2307 \[ERROR\]: Cannot find module '[^'\n]*\/dependency\.ts'\.\n\s+at [^\n]*\/source\.tsx:1:\d+/, "undeclared import", /error: Uncaught/);
+  await rejectsWith(compileApsides(undeclared.sourcePath,undeclared.output), /TS2307 \[ERROR\]: Cannot find module '[^'\n]*\/dependency\.ts'[^\n]*\n\s+at [^\n]*\/source\.tsx:1:\d+/, "undeclared import", /error: Uncaught/);
   // Handler chaining compiles end to end: a handler output's `.changed`
   // type-checks as an <On trigger> and the output itself as an <On inputs>
   // entry, and both lower to that output's Output-mode input.
@@ -216,5 +257,5 @@ export default () => {
   await rejectsWith(compileApsides(loop.sourcePath,loop.output), /handler derive may not trigger on or read its own output \(source\.tsx:8:\d+\)/, "self-triggering handler");
   const tamed = await fixture(valid.replace("return <Controller", "if ('b'.localeCompare('a') <= 0 || new Error().stack !== '') throw new Error('unsafe SES taming'); return <Controller"));
   await compileApsides(tamed.sourcePath,tamed.output);
-  console.log("Apsides source build passed: locked snapshots, Deno typecheck, declared-input closure and denied capabilities with their diagnostics, two-build/two-evaluation equality, source maps, generated fixtures, preservation diff, and scenario coverage.");
+  console.log("Apsides source build passed: locked snapshots, TypeScript typecheck, declared-input closure and denied capabilities with their diagnostics, two-build/two-evaluation equality, source maps, generated fixtures, preservation diff, and scenario coverage.");
 } finally { await rm(root,{recursive:true,force:true}); }

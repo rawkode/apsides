@@ -4,6 +4,11 @@
 handler that reaches one external HTTPS host, the ConfigMap it writes, and a
 Deployment that rolls out when that ConfigMap changes.
 
+The two unprivileged nginx Pods use read-only root filesystems and bounded
+scratch space. Kubernetes only marks a replica ready after an HTTP GET to
+`/` succeeds on port 8080. This checks serving readiness. Verify the flag
+values separately in the handler's output.
+
 - **Input.** `useConfigMap` observes `feature-settings` in `default`. An
   operator creates and edits it; this domain never manages it. Its
   `environment` key names the flag set to fetch.
@@ -26,6 +31,9 @@ network or TLS error, a non-2xx answer, or a response that is not the
 expected document. A failed invocation commits nothing, so the storefront
 keeps the last flags fetched successfully while the runtime retries the same
 event with backoff and reports a `handler-invocation-failed` condition.
+The engine keeps thrown values private. For service and parsing failures,
+the handler logs a warning with the environment and failure category,
+omitting response bodies, flag names and exception text.
 
 ## Declared capabilities
 
@@ -100,8 +108,8 @@ declarations and fails the build on a type error. To check both files in an
 editor-style run:
 
 ```sh
-deno check --config examples/events/deno.json \
-  examples/events/program.tsx examples/events/handlers/sync-flags.ts
+cuenv task exampleTypes
+bun --bun tsc --project examples
 ```
 
 ## Where the handler runs

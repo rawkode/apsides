@@ -16,6 +16,7 @@ const DatabaseApi = () => {
         deletionPolicy="orphan"
         spec={{
           instances: 1,
+          resources: { requests: { cpu: "250m", memory: "256Mi" }, limits: { memory: "512Mi" } },
           imageName: "ghcr.io/cloudnative-pg/postgresql:17@sha256:70664ebcfa1100361b5bdc28bbf06fdbe08db2dc4ad7bd14de33c5e05fe8ea8e",
           storage: { size: "1Gi" },
           bootstrap: {
@@ -48,10 +49,16 @@ const DatabaseApi = () => {
             metadata: { labels },
             spec: {
               automountServiceAccountToken: false,
+              securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: { type: "RuntimeDefault" } },
               containers: [{
                 name: "api",
                 image: "docker.io/postgrest/postgrest@sha256:85258123312dc496ad4c2ed832154a65e9746f84df0d6d09b44229ff9230c08e",
-                ports: [{ containerPort: 3000 }],
+                ports: [{ name: "http", containerPort: 3000 }],
+                securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+                readinessProbe: {
+                  httpGet: { path: "/messages?select=id&limit=0", port: "http" },
+                  periodSeconds: 10, timeoutSeconds: 5,
+                },
                 envFrom: [{ configMapRef: { name: "api-config" } }, { configMapRef: { name: "api-settings" } }],
                 env: [{ name: "PGRST_DB_URI", valueFrom: { secretKeyRef: { name: "database-app", key: "uri" } } }],
                 resources: { requests: { cpu: "10m", memory: "32Mi" }, limits: { memory: "128Mi" } },

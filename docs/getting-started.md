@@ -8,10 +8,12 @@ deploy to a cluster or establish production readiness.
 
 ## Prerequisites
 
-- Rust and Cargo as selected by `rust-toolchain.toml`
-- Deno, which hosts the source compiler and performs its type checking and
-  permission-restricted evaluation
-- the repository's JavaScript dependencies and generated Kubernetes types, installed with `cuenv task install`
+With the [installed CLI](/reference/cli-distribution/) and Bun 1.5.0 on
+`PATH`, skip the CLI build and use `aps` in place of `target/debug/aps` below.
+The installed compiler includes the Kubernetes types and controller lock.
+
+To build the CLI from this checkout, install Bun 1.5.0, cuenv 0.56.1 and
+the Rust toolchain selected by `rust-toolchain.toml`.
 
 The full native image build also needs podman or Docker with the pinned
 builder and runtime images in its local image store, prepared Cargo
@@ -22,7 +24,8 @@ dependencies, and `cargo-cyclonedx`. Those requirements are covered in [Build an
 From the repository root:
 
 ```sh
-cargo build --locked -p cli
+cuenv task install
+cuenv task build
 target/debug/aps --help
 ```
 
@@ -31,13 +34,10 @@ The Cargo package is `cli`; its binary is `aps`.
 ## Compile the example
 
 Choose a fresh output directory. The compiler refuses to reuse an existing
-output or `<output>.source` staging directory, which a failed run leaves
-behind; it names the path, so remove it or choose another `--output`. On a clean Cargo cache, run `cargo fetch --locked`
-first; without it, `aps compile` fails with "prepared native dependencies are
-incomplete".
+output or `<output>.source` staging directory. If a run fails, choose another
+`--output` or remove the incomplete directories it reports.
 
 ```sh
-cargo fetch --locked
 target/debug/aps compile \
   --source examples/web-application/program.tsx \
   --output work/apsides-compiled

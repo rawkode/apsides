@@ -13,6 +13,9 @@ use std::{
     path::{Component, Path},
 };
 
+// The controller has the same dependency graph for every program.
+const CONTROLLER_LOCK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/controller/Cargo.lock"));
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Manifest {
@@ -106,11 +109,11 @@ pub fn emit(plan: &CompiledPlan, output: &Path, stage: &Path) -> Result<()> {
         main_rs.as_bytes(),
         &mut files,
     )?;
-    let boundary = b"This is a local native compilation artifact. It is not a production OCI bundle.\nDeployment remains blocked until provenance, image identity, platform ceiling, claims, short-lived credentials, and generation transition gates pass.\nThe generated Rust embeds validated IR and the program's locked, bundled handler modules. Only the controller's embedded handler engine evaluates those bundles; the TSX program itself is never evaluated at runtime.\nCargo dependencies currently resolve from the prepared local cache. Cross-host reproducibility is not yet established.\n";
+    let boundary = b"This is a local native compilation artifact. It is not a production OCI bundle.\nDeployment remains blocked until provenance, image identity, platform ceiling, claims, short-lived credentials, and generation transition gates pass.\nThe generated Rust embeds validated IR and the program's locked, bundled handler modules. Only the controller's embedded handler engine evaluates those bundles; the TSX program itself is never evaluated at runtime.\nController dependencies are locked by the compiler. Native builds require a prepared Cargo cache. Cross-host reproducibility is not yet established.\n";
     write(output, "BOUNDARY.txt", boundary, &mut files)?;
-    // The manifest is the completion marker. A failed offline resolution
-    // or a missing compiler output must leave no verifiable artifact.
-    prepare_lock(&assets, output, &mut files)?;
+    // Publish the manifest only after every required input is in place.
+    packaging::workspace::verify(&assets, output, &files)?;
+    write(output, "controller/Cargo.lock", CONTROLLER_LOCK, &mut files)?;
     record_source(output, stage, &mut files)?;
     let manifest = Manifest {
         schema_version: "apsides.dev/local-artifact/v1".into(),
@@ -237,7 +240,11 @@ fn file_digest(root: &Path, name: &str) -> Result<String> {
         return Err(format!("expected a regular artifact file without symlinks: {name}").into());
     }
     if name == "controller/Cargo.lock" {
-        return Ok(hash(&packaging::workspace::lock(root)?));
+        let lock = packaging::workspace::lock(root)?;
+        if lock != CONTROLLER_LOCK {
+            return Err("controller/Cargo.lock differs from the compiler's pinned lock".into());
+        }
+        return Ok(hash(&lock));
     }
     if name == "source/build-inputs.json" {
         let inputs =
@@ -253,6 +260,14 @@ fn file_digest(root: &Path, name: &str) -> Result<String> {
 }
 
 pub fn verify(root: &Path) -> Result<Value> {
+    let (plan, stage) = verified_plan(root)?;
+    Ok(
+        json!({"status":"integrity-verified","irDigest":plan.ir_digest,"stage":stage,"productionReady":false,"provenanceVerified":false}),
+    )
+}
+
+/// Return the very plan checked against the complete artifact manifest.
+pub fn verified_plan(root: &Path) -> Result<(CompiledPlan, String)> {
     let bytes = packaging::fs::read_regular(&root.join("manifest.json"), 8 * 1024 * 1024)?;
     let manifest: Manifest =
         serde_json::from_value(compiler_core::parse_strict(std::str::from_utf8(&bytes)?)?)?;
@@ -327,54 +342,7 @@ pub fn verify(root: &Path) -> Result<Value> {
     if packaging::fs::file_manifest(&root.join("controller/src"))? != expected {
         return Err("controller sources differ from the validated plan".into());
     }
-    Ok(
-        json!({"status":"integrity-verified","irDigest":plan.ir_digest,"stage":manifest.stage,"productionReady":false,"provenanceVerified":false}),
-    )
-}
-
-fn prepare_lock(assets: &Path, root: &Path, files: &mut BTreeMap<String, String>) -> Result<()> {
-    packaging::workspace::verify(assets, root, files)?;
-    packaging::fs::write_new(
-        &root.join("controller/Cargo.lock"),
-        &fs::read(assets.join("Cargo.lock"))?,
-        0o644,
-    )?;
-    // Start from the compiler's own lock. Cargo adds the generated root package
-    // without upgrading versions already selected in that lock; resolution is
-    // preparation, and all subsequent native builds require --locked. Host
-    // cargo runs with the toolchain the checkout pins (unless RUSTUP_TOOLCHAIN
-    // chooses one), wherever the output is, and never installs one.
-    let output = packaging::HostCargo::locate(assets)?
-        .command()
-        .args([
-            "metadata",
-            "--offline",
-            "--format-version",
-            "1",
-            "--manifest-path",
-        ])
-        .arg(root.canonicalize()?.join("controller/Cargo.toml"))
-        .current_dir(assets)
-        .output()?;
-    if !output.status.success() {
-        return Err(format!(
-            "prepared native dependencies are incomplete; Cargo metadata could not lock the generated controller offline{}",
-            if String::from_utf8_lossy(&output.stderr).contains("rustup") {
-                format!(
-                    " (rustup could not run the pinned toolchain: install the toolchain named in {}, or set RUSTUP_TOOLCHAIN)",
-                    assets.join("rust-toolchain.toml").display()
-                )
-            } else {
-                String::new()
-            }
-        )
-        .into());
-    }
-    files.insert(
-        "controller/Cargo.lock".into(),
-        hash(&packaging::workspace::lock(root)?),
-    );
-    Ok(())
+    Ok((plan, manifest.stage))
 }
 
 #[cfg(test)]

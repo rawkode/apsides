@@ -30,7 +30,14 @@ pub const BUILDER_IMAGE: &str =
 pub const REPOSITORY: &str = "https://github.com/rawkode/apsides";
 /// The repository of the controller images the releases record.
 const IMAGE_REPOSITORY: &str = "localhost/apsides/cnpg-controller";
-pub(crate) const BUILD_TIMEOUT: Duration = Duration::from_mins(45);
+// A cold native build alone can take over 45 minutes on a rootless vfs
+// engine. Let the builder enforce its four-hour compile deadline and
+// leave time for image inspection, probe, vendoring and packaging.
+pub(crate) const BUILD_TIMEOUT: Duration = Duration::from_hours(5);
+// Both commands verify the complete OCI archive, its layers and the
+// embedded controller. With the V8 binary, a debug CLI on a shared runner
+// can spend more than the default two minutes on that check alone.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(600);
 /// Every program the scenarios deploy, by the directory prepare writes its
 /// release to, in the order `inputs.json` names them.
 const RELEASES: [(&str, &str); 8] = [
@@ -124,6 +131,7 @@ pub async fn prepare(options: &Options) -> Result<Inputs> {
             .arg(release)
             .arg("--trust-policy")
             .arg(&trust_policy)
+            .timeout(RELEASE_TIMEOUT)
             .run()
             .await?;
     }
@@ -251,6 +259,7 @@ async fn build_release(build: &Build<'_>) -> Result<PathBuf> {
         .arg(artifact.join("sbom/sbom.json"))
         .arg("--output")
         .arg(&release)
+        .timeout(RELEASE_TIMEOUT)
         .run()
         .await?;
     Ok(release)
@@ -263,7 +272,7 @@ async fn build_release(build: &Build<'_>) -> Result<PathBuf> {
 ///
 /// [`RELEASES`] builds several programs in the same job. Each build's
 /// `<artifact>.native-context` holds `cargo vendor`'s output -- routinely
-/// 700+ MB once `deno_core` is in the dependency graph -- and nothing reads
+/// 700+ MB once `v8` is in the dependency graph -- and nothing reads
 /// it, `build/` or `build.source/` again once `aps release` has copied what
 /// it needs into `release/` (`check.yml`'s "Pack the prepared inputs" step
 /// packs only each program's `release/` directory). Left in place across the
@@ -391,7 +400,7 @@ pub(crate) fn absolute(path: &Path) -> Result<PathBuf> {
 }
 
 /// Variables `aps build` needs beyond the inherited allowlist: where Cargo,
-/// rustup and Deno keep their caches; which container engine compiles
+/// rustup keep their caches; which container engine compiles
 /// (`APSIDES_CONTAINER_ENGINE`); where the native build caches the pinned
 /// `rusty_v8` archive it fetches before the network-less compile
 /// (`APSIDES_RUSTY_V8_CACHE`; see `crates/packaging/src/rusty_v8.rs`) and
@@ -401,11 +410,10 @@ pub(crate) fn absolute(path: &Path) -> Result<PathBuf> {
 /// engine than the one holding the pinned images, and CI's cache steps
 /// (keyed to the paths this crate's caller sets) end up caching directories
 /// nothing ever writes to.
-const BUILD_ENV_NAMES: [&str; 8] = [
+const BUILD_ENV_NAMES: [&str; 7] = [
     "CARGO_HOME",
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",
-    "DENO_DIR",
     "APSIDES_CONTAINER_ENGINE",
     "APSIDES_RUSTY_V8_CACHE",
     "APSIDES_BUILD_CACHE",

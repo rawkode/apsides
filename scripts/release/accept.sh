@@ -12,17 +12,9 @@ export PATH="$RUNNER_TEMP:$PATH"
 curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64 -o "$RUNNER_TEMP/kind"
 echo "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  $RUNNER_TEMP/kind" | sha256sum -c -
 chmod +x "$RUNNER_TEMP/kind"
-deno install --frozen
-deno run --allow-all packages/compiler/src/kubernetes.ts
-# Same locked declaration inputs as cuenv task acceptancePrepare.
-for example in examples/cnpg examples/cnpg/initial examples/cnpg/cleanup; do
-    deno run --allow-all packages/compiler/src/crds.ts \
-        https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_clusters.yaml \
-        Cluster "$example/.aps/crds/cnpg.ts" v1
-done
-deno run --allow-all packages/compiler/src/crds.ts \
-    https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases/postgresql.cnpg.io_backups.yaml \
-    Backup examples/cnpg/cleanup/.aps/crds/backup.ts v1
+bun install --frozen-lockfile --ignore-scripts
+bun run generate
+bun scripts/example-types.ts
 
 export APSIDES_CONTAINER_ENGINE=docker
 export APSIDES_RUSTY_V8_CACHE="$RUNNER_TEMP/verified-v8"

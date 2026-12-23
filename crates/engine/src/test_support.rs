@@ -14,15 +14,18 @@
 //! is never trusted by anything other than a test that explicitly passes
 //! its `ca_der` as an `engine::FixtureEgressOverride::trust_anchor_der`
 //! with `acknowledgement == engine::FIXTURE_ACKNOWLEDGEMENT` -- see that
-//! constant's doc comment for why the two are gated together. A test that
-//! wants to exercise the "untrusted issuer" failure path instead simply
-//! never sets `fixture_trust_anchor` at all.
+//! constant's doc comment for why the two are gated together. To check
+//! rejection of an untrusted issuer on loopback, use a different anchor.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use hickory_resolver::config::{ConnectionConfig, NameServerConfig};
+use hickory_resolver::proto::op::{Message, Metadata};
+use hickory_resolver::proto::rr::{Name, RData, Record, RecordType, rdata::A};
+use hickory_resolver::proto::serialize::binary::BinEncodable;
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -51,6 +54,58 @@ pub const FIXTURE_HOST: &str = "apsides-fixture.invalid";
 /// `hickory-resolver` special-cases), so it is safe to route to a real
 /// (test-local) resolver instead of a well-known public one.
 pub const RESOLVABLE_FIXTURE_HOST: &str = "apsides-fixture.example";
+
+/// Start a single-use loopback nameserver.
+///
+/// Only the expected name can resolve, including when the resolver must
+/// append a cluster search suffix.
+/// The socket closes after the matching response or an idle timeout.
+///
+/// # Errors
+///
+/// Returns an error if the name is invalid or the UDP socket cannot be set up.
+pub fn fixture_nameserver(host: &str) -> Result<NameServerConfig, String> {
+    let mut expected = Name::from_ascii(host).map_err(|err| err.to_string())?;
+    expected.set_fqdn(true);
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|err| err.to_string())?;
+    socket
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .map_err(|err| err.to_string())?;
+    let addr = socket.local_addr().map_err(|err| err.to_string())?;
+    let mut connection = ConnectionConfig::udp();
+    connection.port = addr.port();
+    let mut config = NameServerConfig::udp(addr.ip());
+    config.connections = vec![connection];
+    std::thread::spawn(move || {
+        let mut buf = [0_u8; 512];
+        while let Ok((len, from)) = socket.recv_from(&mut buf) {
+            let Ok(request) = Message::from_vec(&buf[..len]) else {
+                continue;
+            };
+            let mut response = Message::response(request.metadata.id, request.metadata.op_code);
+            response.metadata = Metadata::response_from_request(&request.metadata);
+            response.metadata.recursion_available = true;
+            response.add_queries(request.queries.iter().cloned());
+            let matched = request.queries.first().is_some_and(|query| {
+                query.query_type() == RecordType::A && query.name() == &expected
+            });
+            if matched {
+                response.add_answer(Record::from_rdata(
+                    expected.clone(),
+                    60,
+                    RData::A(A(Ipv4Addr::LOCALHOST)),
+                ));
+            }
+            let Ok(bytes) = response.to_bytes() else {
+                continue;
+            };
+            if socket.send_to(&bytes, from).is_err() || matched {
+                break;
+            }
+        }
+    });
+    Ok(config)
+}
 
 pub struct HttpsFixtureServer {
     pub addr: SocketAddr,

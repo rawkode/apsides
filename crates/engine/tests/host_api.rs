@@ -21,6 +21,7 @@ use serde_json::json;
 /// `lib: ["esnext"]` plus those declarations.
 const HOST_GLOBALS: &[&str] = &[
     "console",
+    "Bun",
     "Deno",
     "URL",
     "URLSearchParams",
@@ -112,4 +113,68 @@ fn log_accepts_values_json_cannot_encode() -> Result<(), String> {
             "apsides.log threw on an unencodable value: {other:?}"
         )),
     }
+}
+
+fn execute(bundle: &str) -> Result<serde_json::Value, engine::InvokeError> {
+    let mut invocation = handler_invocation(bundle);
+    invocation.event = json!({"count": 3, "__proto__": {"isInjected": true}, "unicode": "☃"});
+    invoke_handler_with_watchdog(invocation, &Arc::new(AtomicUsize::new(0))).result
+}
+
+#[test]
+fn module_evaluation_and_microtasks_finish_in_order() -> Result<(), engine::InvokeError> {
+    let value = execute(
+        r"
+        const steps = [];
+        const first = Promise.reject('caught this turn');
+        queueMicrotask(() => steps.push('queued'));
+        await first.catch(() => steps.push('caught'));
+        export async function handler(event) {
+            await Promise.resolve();
+            return [steps, event.count, event.unicode, event.isInjected ?? null, event.__proto__.isInjected];
+        }
+    ",
+    )?;
+    assert_eq!(value, json!([["queued", "caught"], 3, "☃", null, true]));
+    assert_eq!(execute("export function handler() {}")?, json!(null));
+    Ok(())
+}
+
+#[test]
+fn only_the_named_callable_export_of_a_closed_module_can_run() {
+    use engine::{EngineError, InvokeError};
+    assert!(matches!(
+        execute("export const other = 1"),
+        Err(InvokeError::ExportNotFound(_))
+    ));
+    assert!(matches!(
+        execute("export const handler = undefined"),
+        Err(InvokeError::ExportNotCallable(_))
+    ));
+    assert!(matches!(
+        execute("import './other.js'; export function handler() {}"),
+        Err(InvokeError::Engine(EngineError::Imports))
+    ));
+    assert!(execute("export async function handler() { await import('node:fs'); }").is_err());
+    assert!(execute("export async function handler() { await import('data:text/javascript,export default 1'); }").is_err());
+}
+
+#[test]
+fn stalled_promises_and_uncaught_errors_fail_closed_without_impersonating_termination()
+-> Result<(), String> {
+    for source in [
+        "await new Promise(() => {}); export function handler() {}",
+        "export function handler() { return new Promise(() => {}); }",
+        "export function handler() { Promise.reject('unhandled'); }",
+        "export function handler() { queueMicrotask(() => { throw Error('uncaught'); }); }",
+        "export function handler() { throw Error('execution terminated'); }",
+        "export function handler() { const v = {}; v.self = v; return v; }",
+        "export function handler() { return { get field() { throw Error('no'); } }; }",
+    ] {
+        let Err(error) = execute(source) else {
+            return Err(format!("unexpected success for {source}"));
+        };
+        assert!(!error.is_isolate_termination(), "{source}: {error}");
+    }
+    Ok(())
 }

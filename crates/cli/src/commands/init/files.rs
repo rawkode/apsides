@@ -7,14 +7,20 @@
 //! package. Its generated Kubernetes modules are not in Git, so init copies those
 //! from the compiler assets.
 
+pub(super) const PROGRAM: &str = include_str!("templates/program.tsx");
+pub(super) const GITOPS: &str = include_str!("templates/gitops.tsx");
+pub(super) const VALUES: &str = include_str!("templates/release.values.json");
+
 pub(super) const PROJECT_FILES: &[(&str, &str)] = &[
-    ("program.tsx", include_str!("templates/program.tsx")),
-    ("deno.json", include_str!("templates/deno.json")),
     ("tsconfig.json", include_str!("templates/tsconfig.json")),
     (".gitignore", ".aps/\n"),
 ];
 
 pub(super) const SDK_FILES: &[(&str, &str)] = &[
+    (
+        "http-service.ts",
+        include_str!("../../../../../packages/kubernetes/src/http-service.ts"),
+    ),
     (
         "index.ts",
         include_str!("../../../../../packages/kubernetes/src/index.ts"),
@@ -22,6 +28,14 @@ pub(super) const SDK_FILES: &[(&str, &str)] = &[
     (
         "model.ts",
         include_str!("../../../../../packages/kubernetes/src/model.ts"),
+    ),
+    (
+        "policies.ts",
+        include_str!("../../../../../packages/kubernetes/src/policies.ts"),
+    ),
+    (
+        "workloads.ts",
+        include_str!("../../../../../packages/kubernetes/src/workloads.ts"),
     ),
     (
         "runtime.ts",

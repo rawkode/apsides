@@ -1,50 +1,14 @@
-// Phase 5a spike gate: the one unsafe module in this crate.
-//
-// `v8::new_rust_allocator` is `unsafe fn` because it hands V8 a vtable of
-// `unsafe extern "C" fn` pointers plus an opaque handle pointer, and V8 calls
-// them back across the FFI boundary for the isolate's lifetime with no
-// borrow-checker supervision. There is no safe wrapper for a *custom*
-// (capped) V8 ArrayBuffer allocator anywhere in the `v8`/`deno_core` public
-// API; `v8::array_buffer::new_default_allocator()` is safe but is a bare
-// malloc/free allocator with no cap. Confined here per the workspace hard
-// rule (see crates/engine/Cargo.toml header comment and the Apsides v0.3
-// plan, "Phase 5 -> 5a. Spike gate").
-//
-// IMPORTANT SCOPE LIMIT, found during review: this allocator only governs
-// memory V8 itself requests through `v8::ArrayBuffer::Allocator` -- i.e.
-// ordinary `new ArrayBuffer(n)` / `new Uint8Array(n)` allocations. It does
-// **not** cover:
-//   - Resizable/growable `ArrayBuffer`s (`new ArrayBuffer(0, {maxByteLength})`,
-//     and `Deno.core.deserialize`/`structuredClone`, which can produce one
-//     directly from V8's structured-clone deserializer): V8
-//     reserves/commits their backing memory through its own page allocator,
-//     bypassing this vtable entirely, and `.resize()` can then grow one past
-//     this cap with zero calls into `allocate`. Both are closed separately,
-//     in `lib.rs`'s bootstrap guard script (`BOOTSTRAP_GUARD_SCRIPT`), before
-//     user code runs; see `tests/spike.rs`'s
-//     `deserialize_route_is_closed_by_hiding_deno`,
-//     `structured_clone_route_is_closed_by_hiding_deno`, and
-//     `guarded_constructor_toctou_and_resize_transfer_are_closed` for the
-//     regression tests (one per bypass route two review rounds found).
-//   - Backing stores an op builds directly from a Rust `Box<[u8]>` (e.g. via
-//     `serde_v8`'s buffer conversions) and hands to V8 as an already-owned
-//     buffer. Those never call into this allocator's `allocate`/
-//     `allocate_uninitialized` at all -- V8 just takes ownership of Rust
-//     memory that was already sized and allocated on the Rust side. Any
-//     future op that returns data to JS (e.g. Phase 5b's `op_apsides_fetch`)
-//     must therefore bound its own response size itself (the plan's
-//     `RESPONSE_TOO_LARGE`/`maxObjectBytes` caps), not rely on this cap.
-#![allow(
-    unsafe_code,
-    reason = "v8::new_rust_allocator is FFI; see module doc comment above"
-)]
+//! V8 memory limits. The FFI allocator only governs fixed-size buffers.
+//! The bootstrap removes growth and deserialization paths before any user
+//! code runs. The bridge copies response data through the capped constructor.
+//! V8 invokes both the allocator and the near-heap-limit callback with
+//! opaque pointers. Their allocations must outlive the registered callbacks.
+#![allow(unsafe_code, reason = "V8 allocator and heap limit FFI callbacks")]
 
 use std::alloc::{self, Layout};
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use deno_core::v8;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Byte alignment requested from the system allocator for V8-owned
 /// `ArrayBuffer` backing stores. 16 is what V8's own default allocator uses
@@ -56,7 +20,7 @@ const ALIGN: usize = 16;
 /// V8 may call the allocator vtable from any of its background threads
 /// (e.g. during a background GC sweep that frees a detached buffer), so this
 /// must be `Send + Sync`; `AtomicUsize` gives that without a lock.
-struct CappedAllocatorState {
+pub(super) struct CappedAllocatorState {
     /// Shared with the `Arc<AtomicUsize>` returned to the caller, so tests
     /// can observe live usage without reaching back into V8.
     used: Arc<AtomicUsize>,
@@ -64,6 +28,14 @@ struct CappedAllocatorState {
 }
 
 impl CappedAllocatorState {
+    /// Conservatively skip a response allocation that cannot currently fit.
+    /// The allocator repeats the check atomically before committing bytes.
+    pub(super) fn fits(&self, len: usize) -> bool {
+        len <= self
+            .cap_bytes
+            .saturating_sub(self.used.load(Ordering::Relaxed))
+    }
+
     /// Reserves `len` bytes against the cap. Returns `false` (reservation
     /// refused) if it would exceed `cap_bytes`; the allocator vtable must
     /// then return a null pointer, which V8 treats as allocation failure.
@@ -182,15 +154,53 @@ const VTABLE: v8::RustAllocatorVtable<CappedAllocatorState> = v8::RustAllocatorV
 pub fn capped_array_buffer_allocator(
     cap_bytes: usize,
     usage: Arc<AtomicUsize>,
-) -> v8::UniqueRef<v8::Allocator> {
+) -> (v8::UniqueRef<v8::Allocator>, Arc<CappedAllocatorState>) {
     let state = Arc::new(CappedAllocatorState {
         used: usage,
         cap_bytes,
     });
-    let handle = Arc::into_raw(state);
+    let handle = Arc::into_raw(Arc::clone(&state));
     // SAFETY: `handle` is a valid `Arc<CappedAllocatorState>` pointer just
     // produced above by `Arc::into_raw`, kept alive until `drop_handle`
     // reclaims it (V8 owns that call), and `VTABLE`'s function pointers all
     // match the `T = CappedAllocatorState` type of `handle`.
-    unsafe { v8::new_rust_allocator(handle, &VTABLE) }
+    (unsafe { v8::new_rust_allocator(handle, &VTABLE) }, state)
+}
+
+struct HeapLimit {
+    handle: v8::IsolateHandle,
+    terminated: Arc<AtomicBool>,
+    headroom: AtomicUsize,
+}
+
+pub(super) fn watch_heap(isolate: &mut v8::Isolate, terminated: Arc<AtomicBool>) {
+    let limit = Arc::new(HeapLimit {
+        handle: isolate.thread_safe_handle(),
+        terminated,
+        headroom: AtomicUsize::new(0),
+    });
+    let ptr = Arc::as_ptr(&limit).cast_mut().cast::<c_void>();
+    isolate.set_slot(limit);
+    isolate.add_near_heap_limit_callback(near_heap_limit, ptr);
+}
+
+pub(super) fn unwatch_heap(isolate: &mut v8::Isolate) {
+    isolate.remove_near_heap_limit_callback(near_heap_limit, 0);
+    isolate.remove_slot::<Arc<HeapLimit>>();
+}
+
+unsafe extern "C" fn near_heap_limit(data: *mut c_void, current: usize, initial: usize) -> usize {
+    // SAFETY: watch_heap stores the Arc in a private isolate slot before
+    // registering the callback. Runtime removes the callback first in Drop.
+    let limit = unsafe { &*data.cast::<HeapLimit>() };
+    limit.terminated.store(true, Ordering::SeqCst);
+    limit.handle.terminate_execution();
+    // Give V8 bounded headroom to unwind instead of hitting a fatal allocation
+    // failure while it propagates the termination exception.
+    let step = crate::HEAP_LIMIT_TERMINATION_HEADROOM_STEP_BYTES;
+    let granted = limit.headroom.fetch_add(step, Ordering::SeqCst);
+    if granted >= crate::HEAP_LIMIT_TERMINATION_HEADROOM_TOTAL_CAP_BYTES {
+        return current;
+    }
+    initial.saturating_add(granted.saturating_add(step))
 }

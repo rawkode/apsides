@@ -1,0 +1,18 @@
+{
+  "entry": "program.tsx",
+  "inputs": [
+    {
+      "path": "program.tsx",
+      "sha256": "ebfdf89d9d77185c1425d9cc54585010883edc93248c5046cfdf3a5ac529f6d8"
+    },
+    {
+      "path": "release.values.json",
+      "sha256": "84498fb2a2f2ba84f26a92eff5cc1ee1f7f369a6207c2e10ab5b4e0cd3c76454"
+    },
+    {
+      "path": "rules.ts",
+      "sha256": "3751b3a0af4c1b563793d55f0b6ca43672e18c40dda5849aa13c344730a87655"
+    }
+  ],
+  "schemaVersion": "apsides.dev/source-lock/v1"
+}

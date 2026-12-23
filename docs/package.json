@@ -1,0 +1,18 @@
+{
+  "name": "apsides-docs",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "scripts": {
+    "prepare:content": "bun scripts/prepare-content.mjs",
+    "dev": "bun --bun astro dev",
+    "build": "bun --bun astro check && bun --bun astro build && bun scripts/check-links.mjs",
+    "preview": "bun --bun astro preview"
+  },
+  "dependencies": {
+    "astro": "7.3.1",
+    "@astrojs/check": "0.9.6",
+    "@astrojs/starlight": "0.41.11",
+    "typescript": "5.9.3"
+  }
+}

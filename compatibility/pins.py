@@ -6,6 +6,19 @@ TENANTS = "16752eb2929feb1d0e7de6ad4fa0a2e1972825ac"
 PODINFO = "6.17.0"
 KUBE = "1.34.3"
 
+# Same immutable operator release as crates/acceptance/src/cnpg.rs.
+EXAMPLES = {
+    "cnpg.yaml": ("https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.30.0/cnpg-1.30.0.yaml",
+                  "f8bede43fe4ee0d478c2355b204a36876b2ae4faac60f2a9452280b293da3b88"),
+    **{f"{name}.yaml": (
+        "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/"
+        f"config/crd/bases/postgresql.cnpg.io_{name}.yaml", digest)
+        for name, digest in (
+            ("clusters", "ae47f4a00f6e998faef57e480f9a3960cd48ea16a79270861fc7442601507472"),
+            ("backups", "694bafce2eda4603629657c2141a89189c15250c74215002a6987538d3d78ff5"),
+        )},
+}
+
 # Each chart archive includes all of the dependencies used by helm template.
 OFFLINE = {
     "helm.tar.gz": ("https://get.helm.sh/helm-v3.17.3-linux-amd64.tar.gz",
@@ -31,15 +44,21 @@ OFFLINE = {
     "ingress-nginx.tgz": ("https://github.com/kubernetes/ingress-nginx/releases/download/helm-chart-4.13.3/ingress-nginx-4.13.3.tgz",
                           "616437d8121bd8b558bd3651c00ded094649235f714f0a6980fbb76bf5ba59b0"),
 }
-LIVE = {
-    "argocd.yaml": ("https://raw.githubusercontent.com/argoproj/argo-cd/v3.3.8/manifests/install.yaml",
-                    "75390e0cc232195d6d1a9614631f2beb0baa23ef227db380351ea235904a1f0d"),
+SCHEMA_SOURCES = {
     "flux.yaml": ("https://github.com/fluxcd/flux2/releases/download/v2.8.5/install.yaml",
                   "0dbac9ec9765afb4c7127194458ed53cae8f5a2652568b9b3239293d4cbf54d5"),
     "envoy.yaml": ("https://github.com/envoyproxy/gateway/releases/download/v1.8.1/install.yaml",
                    "d1bf4e4854c4f701cd8dc676d0a110a43b6c64cefee15fdf5c305ecdf8bcce5b"),
 }
+# The offline import tests use the served Flux and Gateway API schemas.
+OFFLINE = OFFLINE | SCHEMA_SOURCES
+LIVE = {
+    **SCHEMA_SOURCES,
+    "argocd.yaml": ("https://raw.githubusercontent.com/argoproj/argo-cd/v3.3.8/manifests/install.yaml",
+                    "75390e0cc232195d6d1a9614631f2beb0baa23ef227db380351ea235904a1f0d"),
+}
 IMAGES = {
+    "docker.io/openebs/mayastor-operator-diskpool:v2.10.0": "e39d11762a20b08db61e8e73ab4935b90fe4c5a662fd88070ee057d4bf4f8ebd",
     "docker.io/library/bash:5.2.37": "3bee76a96d86d5d2d5efc7c1c570e5a7c95db22348a26944e0e546fa174e3324",
     "gcr.io/google-samples/gb-frontend:v5": "a908df8486ff66f2c4daa0d3d8a2fa09846a1fc8efd65649c0109695c7c5cbff",
     "ghcr.io/stefanprodan/podinfo:6.17.0": "fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0",

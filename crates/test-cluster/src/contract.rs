@@ -95,8 +95,7 @@ impl FixtureRelease {
         let fixtures = read("fixtures.json")?;
         let overlay = read("fixture-overlay.json")?;
         let coverage = read("fixture-coverage.json")?;
-        require_fixture_workloads(&plan, &fixtures)?;
-        let checked = validate_coverage(&plan, &fixtures, &overlay, &coverage)?;
+        let checked = check_contract(&plan, &fixtures, &overlay, &coverage)?;
         Ok(Self {
             root: root.to_path_buf(),
             release_digest: format!("sha256:{:x}", Sha256::digest(&bytes)),
@@ -158,6 +157,36 @@ impl FixtureRelease {
     }
 }
 
+fn check_contract(
+    plan: &CompiledPlan,
+    fixtures: &Value,
+    overlay: &Value,
+    coverage: &Value,
+) -> Result<Vec<CoverageCase>> {
+    if !plan.ir.test_only {
+        return input("expected the synthetic fixture projection");
+    }
+    require_fixture_workloads(plan, fixtures)?;
+    validate_coverage(plan, fixtures, overlay, coverage)
+}
+
+/// Check the generated inputs to the generic kind runner before building a
+/// native controller. The runner still verifies the complete release itself.
+///
+/// # Errors
+/// Rejects an incompatible workload, coverage mismatch or missing CRD.
+pub fn preflight(
+    plan: &CompiledPlan,
+    fixtures: &Value,
+    overlay: &Value,
+    coverage: &Value,
+    crds: &[PathBuf],
+) -> Result<usize> {
+    let cases = check_contract(plan, fixtures, overlay, coverage)?;
+    crate::crds::snapshot(crds, plan)?;
+    Ok(cases.len())
+}
+
 /// A fixture document, parsed from the same bytes whose digest is checked
 /// against the release manifest, so a file swapped after `read_release`
 /// verified it is refused rather than used.
@@ -180,8 +209,7 @@ fn verified_document(root: &Path, name: &str, expected: &str) -> Result<Value> {
     Ok(compiler_core::parse_strict(text)?)
 }
 
-/// Every container of every Deployment must run the local fixture image and
-/// never pull.
+/// Is the referenced key present before the first Pod starts?
 fn seeded_key(
     plan: &CompiledPlan,
     fixtures: &Value,
@@ -199,7 +227,7 @@ fn seeded_key(
         .ir
         .resources
         .iter()
-        .find(|r| matches(&r.name, &r.namespace, &r.kind))
+        .find(|r| r.api_version == "v1" && matches(&r.name, &r.namespace, &r.kind))
     {
         // Handler output resources have metadata only. Synthesizing data
         // here would silently take ownership from their handler.
@@ -215,14 +243,51 @@ fn seeded_key(
     })
 }
 
-fn require_fixture_workloads(plan: &CompiledPlan, fixtures: &Value) -> Result<()> {
-    for resource in plan
-        .ir
-        .resources
-        .iter()
-        .filter(|item| matches!(item.kind.as_str(), "Deployment" | "PersistentVolumeClaim"))
+/// The local image serves two fixed HTTP endpoints. A port in a shared Pod
+/// network namespace cannot establish which of several containers is ready.
+fn fixture_readiness(container: &Value, count: usize) -> bool {
+    let Some(probe) = container.get("readinessProbe") else {
+        return true;
+    };
+    let get = &probe["httpGet"];
+    if count != 1
+        || ["exec", "grpc", "tcpSocket"]
+            .iter()
+            .any(|key| probe.get(*key).is_some())
+        || get.get("host").is_some()
+        || get.get("httpHeaders").is_some()
+        || get.get("scheme").is_some_and(|scheme| scheme != "HTTP")
     {
-        if resource.kind == "PersistentVolumeClaim" {
+        return false;
+    }
+    // Keep production probes intact. The PostgREST response in the test
+    // image simulates a successful empty query and never opens a database.
+    let expected = match get.get("path").map(Value::as_str) {
+        None | Some(Some("/")) => 8080,
+        Some(Some("/messages?select=id&limit=0")) => 3000,
+        _ => return false,
+    };
+    get["port"] == expected
+        || get["port"].as_str().is_some_and(|name| {
+            container["ports"].as_array().is_some_and(|ports| {
+                ports.iter().any(|port| {
+                    port["name"] == name
+                        && port["containerPort"] == expected
+                        && port
+                            .get("protocol")
+                            .is_none_or(|protocol| protocol == "TCP")
+                })
+            })
+        })
+}
+
+fn require_fixture_workloads(plan: &CompiledPlan, fixtures: &Value) -> Result<()> {
+    for resource in
+        plan.ir.resources.iter().filter(|item| {
+            item.is("apps/v1", "Deployment") || item.is("v1", "PersistentVolumeClaim")
+        })
+    {
+        if resource.is("v1", "PersistentVolumeClaim") {
             return input(format!(
                 "FixtureRequired: {} needs storage that the test cluster does not provide",
                 resource.id
@@ -241,16 +306,12 @@ fn require_fixture_workloads(plan: &CompiledPlan, fixtures: &Value) -> Result<()
                 resource.id
             ));
         }
-        for container in spec["containers"].as_array().into_iter().flatten() {
-            if [
-                "command",
-                "args",
-                "startupProbe",
-                "readinessProbe",
-                "livenessProbe",
-            ]
-            .iter()
-            .any(|field| container.get(*field).is_some())
+        let containers = spec["containers"].as_array().map_or(&[][..], Vec::as_slice);
+        for container in containers {
+            if !fixture_readiness(container, containers.len())
+                || ["command", "args", "startupProbe", "livenessProbe"]
+                    .iter()
+                    .any(|field| container.get(*field).is_some())
             {
                 return input(format!(
                     "FixtureRequired: {} needs a workload-specific command or health probe",
@@ -430,7 +491,31 @@ mod tests {
                 .count(),
             plan.ir.reactions.len()
         );
-        require_fixture_workloads(&plan, &fixtures)?;
+        assert_eq!(
+            preflight(&plan, &fixtures, &overlay, &coverage, &[])?,
+            cases.len()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_keeps_production_and_command_dependent_workloads_out() -> Result<()> {
+        let mut plan = testing::plan()?;
+        let (fixtures, overlay, coverage) = testing::fixture_documents(&plan)?;
+        plan.ir.test_only = false;
+        assert!(preflight(&plan, &fixtures, &overlay, &coverage, &[]).is_err());
+        plan.ir.test_only = true;
+        let workload = plan
+            .ir
+            .resources
+            .iter_mut()
+            .find(|r| r.kind == "Deployment")
+            .ok_or_else(|| crate::Error::Input("missing test Deployment".into()))?;
+        workload.desired["spec"]["template"]["spec"]["containers"][0]["command"] = json!(["nginx"]);
+        assert!(
+            matches!(preflight(&plan, &fixtures, &overlay, &coverage, &[]),
+            Err(crate::Error::Input(message)) if message.contains("FixtureRequired"))
+        );
         Ok(())
     }
 
@@ -480,6 +565,40 @@ mod tests {
         std::fs::write(&path, br#"{"inputs":[1]}"#)?;
         assert!(verified_document(directory.path(), "fixtures.json", &digest).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn fixture_readiness_is_limited_to_the_local_http_responder() {
+        let mut container = json!({"ports":[{"name":"http","containerPort":8080}],
+            "readinessProbe":{"httpGet":{"path":"/","port":"http"},"periodSeconds":5}});
+        assert!(fixture_readiness(&container, 1));
+        assert!(!fixture_readiness(&container, 2));
+        container["ports"][0]["protocol"] = json!("UDP");
+        assert!(!fixture_readiness(&container, 1));
+        container["readinessProbe"] = json!({"httpGet":{"port":8080,"scheme":"HTTP"}});
+        assert!(fixture_readiness(&container, 1));
+        for extra in [
+            json!({"port":8081}),
+            json!({"port":3000}),
+            json!({"port":8080,"path":"/messages?select=id&limit=0"}),
+            json!({"port":3000,"path":"/messages?select=id&limit=1"}),
+            json!({"port":"other"}),
+            json!({"port":8080,"scheme":"HTTPS"}),
+            json!({"port":8080,"path":"/flags"}),
+            json!({"port":8080,"host":"external.example"}),
+            json!({"port":8080,"httpHeaders":[{"name":"x-test","value":"1"}]}),
+        ] {
+            container["readinessProbe"]["httpGet"] = extra;
+            assert!(!fixture_readiness(&container, 1));
+        }
+        container["ports"] = json!([{"name":"http","containerPort":3000}]);
+        container["readinessProbe"] = json!({
+            "httpGet":{"port":"http","path":"/messages?select=id&limit=0"}
+        });
+        assert!(fixture_readiness(&container, 1));
+        assert!(!fixture_readiness(&container, 2));
+        container["readinessProbe"]["httpGet"]["port"] = json!(3000);
+        assert!(fixture_readiness(&container, 1));
     }
 
     #[test]
@@ -605,13 +724,13 @@ mod tests {
     }
 
     /// Runs `fixtures.ts`'s own `buildFixtureOutputs` (the function B3's
-    /// review residual found out of sync with Rust) through a real Deno
+    /// review residual found out of sync with Rust) through a real Bun
     /// process on [`cross_language_ir`], and writes its four documents to
     /// `destination` under the names `contract.rs::load` reads. Bypasses the
     /// JSX renderer entirely (`compiler.ts`'s full pipeline), since the SDK
     /// cannot author the mixed-input reaction this needs; this still
     /// exercises the exact TypeScript function the review flagged, with a
-    /// real Deno evaluation, not a hand-maintained duplicate of its output.
+    /// real Bun evaluation, not a hand-maintained duplicate of its output.
     fn run_fixtures_ts(ir: &Value, destination: &std::path::Path) -> Result<()> {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -623,26 +742,26 @@ mod tests {
             format!(
                 r"import {{ buildFixtureOutputs }} from {fixtures_ts:?};
 const ir = {ir};
-const destination = Deno.args[0];
+const destination = process.argv[2];
 const outputs = buildFixtureOutputs(ir);
-await Deno.writeTextFile(`${{destination}}/fixture-ir.json`, JSON.stringify(outputs.fixtureIr));
-await Deno.writeTextFile(`${{destination}}/fixtures.json`, JSON.stringify(outputs.fixtures));
-await Deno.writeTextFile(`${{destination}}/fixture-overlay.json`, JSON.stringify(outputs.overlay));
-await Deno.writeTextFile(`${{destination}}/fixture-coverage.json`, JSON.stringify(outputs.coverage));
+await Bun.write(`${{destination}}/fixture-ir.json`, JSON.stringify(outputs.fixtureIr));
+await Bun.write(`${{destination}}/fixtures.json`, JSON.stringify(outputs.fixtures));
+await Bun.write(`${{destination}}/fixture-overlay.json`, JSON.stringify(outputs.overlay));
+await Bun.write(`${{destination}}/fixture-coverage.json`, JSON.stringify(outputs.coverage));
 ",
                 fixtures_ts = fixtures_ts.display(),
                 ir = ir
             ),
         )?;
-        let status = std::process::Command::new("deno")
-            .args(["run", "--allow-read", "--allow-write"])
+        let status = std::process::Command::new("bun")
+            .args(["--no-install", "--no-env-file"])
             .arg(&harness)
             .arg(destination)
             .status()
-            .map_err(|error| crate::Error::Infrastructure(format!("deno spawn failed: {error}")))?;
+            .map_err(|error| crate::Error::Infrastructure(format!("bun spawn failed: {error}")))?;
         if !status.success() {
             return Err(crate::Error::Infrastructure(
-                "deno fixtures.ts harness failed".into(),
+                "bun fixtures.ts harness failed".into(),
             ));
         }
         Ok(())

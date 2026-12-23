@@ -11,7 +11,7 @@ const MAX_COMPILER_CLOSURE_BYTES: usize = 8 * 1024 * 1024;
 /// vendored dependency closure, not an arbitrary round number.
 ///
 /// A real `cargo vendor --offline --versioned-dirs` of `controller/Cargo.lock`
-/// once `crates/engine`'s `deno_core`/`v8` are in the dependency graph
+/// once `crates/engine`'s `v8` crate is in the dependency graph
 /// (342 locked packages, as of this pin) stages 37,408 files under `vendor/`
 /// alone, plus a few hundred more for the trusted Apsides crate sources and
 /// packaging code `validate_native_compiler` below also requires --
@@ -55,7 +55,7 @@ pub struct NativeCompiler {
 ///
 /// `crates/packaging` fetches them, SHA-256-verified against
 /// `scripts/rusty-v8/pins.json`, and stages them into the network-less
-/// build context (see `crates/engine`'s `deno_core` dependency). Recorded
+/// build context (see `crates/engine`'s `v8` dependency). Recorded
 /// by identity, not just as an opaque `build_context_files` entry, so the
 /// compiler closure states what the staged file is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
