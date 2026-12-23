@@ -83,7 +83,7 @@ def academy_jobs(run, root, bundles, discovery):
             deployment.write_text(template.replace(image + "latest", image + sha))
             stream = sources.render_root(shutil.which("kubectl"), copy, root)
             values.write_text(json.dumps({"TARTAN_IMAGE": image + sha}) + "\n")
-            run("lock", "--source", source, "--refresh")
+            run("lock", "--source", source, "--refresh", "--values-only")
         expected = sources.documents(stream)
         if len(expected) != count:
             raise ValueError(f"unexpected {name} inventory")
@@ -152,7 +152,7 @@ def waddle_job(run, root, rendered, updated):
                 raise ValueError("example no longer matches the release fixture")
         else:
             values.write_text(json.dumps(inputs, indent=2) + "\n")
-            run("lock", "--source", source, "--refresh")
+            run("lock", "--source", source, "--refresh", "--values-only")
         artifact = root / f"waddle-next-release-{revision}"
         receipt = json.loads(run("compile", "--source", source, "--output", artifact))
         digest = receipt["irDigest"]
@@ -170,7 +170,7 @@ def waddle_job(run, root, rendered, updated):
                 ("DIGEST", "sha256:" + "0" * 64, "WADDLE_NEXT_SERVER_IMAGE_DIGEST requires a nonzero SHA-256"),
                 ("JEV_JUDGMENTS_DIGEST", "latest", "WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST requires a nonzero SHA-256")):
             values.write_text(json.dumps({**inputs, key: invalid}))
-            run("lock", "--source", source, "--refresh")
+            run("lock", "--source", source, "--refresh", "--values-only")
             try:
                 run("check", "--diagnostics", "--source", source)
             except subprocess.CalledProcessError as error:
@@ -180,4 +180,4 @@ def waddle_job(run, root, rendered, updated):
                 raise ValueError(f"accepted invalid release input {key}")
     finally:
         values.write_bytes(original)
-        run("lock", "--source", source, "--refresh")
+        run("lock", "--source", source, "--refresh", "--values-only")

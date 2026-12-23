@@ -160,9 +160,21 @@ function check(program: string, artifact: string, digest: string) {
     rejected(/expected IR digest/, "--expect-ir-digest", wrong, "--directory", blocked);
     rejected(/blocked by Kubernetes policy/, "--rules", stricter, "--expect-ir-digest", digest);
     rejected(/blocked by Kubernetes policy/, "--rules", stricter, "--directory", blocked, "--diagnostics");
-    const approved = cli("render", "--artifact", artifact, "--directory", join(work, "approved-stage"),
+    const stage = join(work, "approved-stage");
+    const approved = cli("render", "--artifact", artifact, "--directory", stage,
       "--rules", rules, "--expect-ir-digest", digest);
     assert.deepEqual(approved.policy, lint);
+    const yaml = join(stage, "resources.yaml");
+    const fromFile = cli("lint", "--file", yaml, "--rules", rules);
+    assert.equal(fromFile.status, "passed");
+    assert.deepEqual(fromFile.policies, lint.policies);
+    assert.deepEqual(fromFile.platform, lint.platform);
+    assert.equal(fromFile.manifest.digest, sha(yaml));
+    assert.deepEqual(fromFile.manifest.normalizations, []);
+    const invalid = spawnSync(aps, ["lint", "--file", "-", "--profile", "gitops"],
+      {input: "apiVersion: v1\nkind: ConfigMap\nkind: Service\n", encoding: "utf8"});
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.stdout, "");
     const rendered = cli("render", "--artifact", artifact, "--format", "json");
     assert.equal(rendered.items[0].kind, "Namespace");
     assert.equal(rendered.items.length, 5);

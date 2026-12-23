@@ -9,6 +9,9 @@ pub fn command(arguments: &cli::Lock) -> Result<()> {
     command.arg(std::path::absolute(&arguments.source)?);
     if arguments.refresh {
         command.arg("--refresh");
+        if arguments.values_only {
+            command.arg("--values-only");
+        }
     }
     for module in &arguments.modules {
         command.arg(std::path::absolute(module)?);

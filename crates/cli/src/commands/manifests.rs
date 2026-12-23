@@ -31,15 +31,12 @@ fn driver(mode: &str, directory: Option<&Path>, input: &impl serde::Serialize) -
     Ok(())
 }
 
-fn same_objects(expected: &[Value], plan: &CompiledPlan) -> bool {
-    // Compiler validation enforces unique Kubernetes identities. Its canonical
-    // resource order may differ from a chart's original document order.
-    expected.len() == plan.ir.resources.len()
-        && plan
-            .ir
-            .resources
-            .iter()
-            .all(|r| expected.contains(&r.desired))
+struct Imported {
+    plan: CompiledPlan,
+    changes: Vec<Value>,
+    text: String,
+    discovery_digest: Option<String>,
+    indices: std::collections::BTreeMap<String, usize>,
 }
 
 /// # Errors
@@ -82,10 +79,7 @@ pub fn prepare(arguments: &cli::Prepare) -> Result<()> {
     }))
 }
 
-/// # Errors
-/// Fails before publishing if the source does not reproduce the input objects.
-pub fn import(arguments: &cli::Import) -> Result<()> {
-    let directory = init::destination(&arguments.directory)?;
+fn import_project(arguments: &cli::Import, directory: &Path) -> Result<Imported> {
     let manifests = if arguments.file == Path::new("-") {
         let mut data = String::new();
         io::stdin().take(LIMIT + 1).read_to_string(&mut data)?;
@@ -111,7 +105,7 @@ pub fn import(arguments: &cli::Import) -> Result<()> {
         }
         input["parameters"] = parameters;
     }
-    let (plan, changes) = init::create(&directory, |stage| {
+    init::create(directory, |stage| {
         driver("import", Some(stage), &input)?;
         let validated = compile::plan(&stage.join("program.tsx"), arguments.diagnostics)?;
         let desired: Vec<Value> = serde_json::from_str(&read(&stage.join("desired.json"))?)?;
@@ -119,11 +113,35 @@ pub fn import(arguments: &cli::Import) -> Result<()> {
         if !arguments.normalize && !changes.is_empty() {
             return Err("unexpected import normalizations".into());
         }
-        if !same_objects(&desired, &validated) {
-            return Err("import changed the desired objects, refusing to publish".into());
+        // The compiler enforces unique identities but may reorder a chart.
+        // Bind each compiled ID to its original input object by full equality.
+        let mismatch = "import changed the desired objects, refusing to publish";
+        if desired.len() != validated.ir.resources.len() {
+            return Err(mismatch.into());
         }
-        Ok((validated, changes))
-    })?;
+        let mut indices = std::collections::BTreeMap::new();
+        for resource in &validated.ir.resources {
+            let index = desired
+                .iter()
+                .position(|item| item == &resource.desired)
+                .ok_or(mismatch)?;
+            indices.insert(resource.id.clone(), index);
+        }
+        Ok(Imported {
+            plan: validated,
+            changes,
+            text: manifests,
+            indices,
+            discovery_digest: discovery.map(|text| packaging::digest::digest(text.as_bytes())),
+        })
+    })
+}
+
+/// # Errors
+/// Fails before publishing if the source does not reproduce the input objects.
+pub fn import(arguments: &cli::Import) -> Result<()> {
+    let directory = init::destination(&arguments.directory)?;
+    let Imported { plan, changes, .. } = import_project(arguments, &directory)?;
     let mut receipt = json!({
         "status": "imported", "directory": directory, "entry": "program.tsx",
         "resources": plan.ir.resources.len(), "irDigest": plan.ir_digest, "normalizations": changes,
@@ -133,6 +151,38 @@ pub fn import(arguments: &cli::Import) -> Result<()> {
         receipt["values"] = json!("release.values.json");
     }
     report::emit(&receipt)
+}
+
+/// Validate the same inventory as import, with no persistent source tree.
+pub(super) fn lint(file: &Path, options: &cli::Lint) -> Result<(Value, bool)> {
+    let temp = tempfile::tempdir()?;
+    let request = cli::Import {
+        file: file.to_owned(),
+        directory: temp.path().join("review"),
+        api_resources: options.api_resources.clone(),
+        parameters: None,
+        normalize: options.normalize,
+        diagnostics: options.policy.diagnostics,
+        id: cli::IMPORT_ID.into(),
+        namespace: options.namespace.clone(),
+        control_namespace: cli::IMPORT_CONTROL.into(),
+        cluster_binding: cli::IMPORT_BINDING.into(),
+        policy_ref: cli::IMPORT_POLICY.into(),
+    };
+    let result = import_project(&request, &request.directory)?;
+    let file = if file == Path::new("-") {
+        Path::new("<stdin>")
+    } else {
+        file
+    };
+    let source = json!({"text": result.text, "indices": result.indices, "file": file});
+    let (mut report, denied) = check::evaluate_at(&result.plan, &options.policy, Some(&source))?;
+    report["manifest"] = json!({
+        "digest": packaging::digest::digest(result.text.as_bytes()),
+        "apiResourcesDigest": result.discovery_digest, "namespace": options.namespace,
+        "normalizations": result.changes
+    });
+    Ok((report, denied))
 }
 
 fn static_objects(plan: &CompiledPlan) -> Result<Vec<&Value>> {
