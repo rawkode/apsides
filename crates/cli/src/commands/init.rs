@@ -26,7 +26,7 @@ pub fn command(arguments: &cli::Init) -> Result<()> {
     }))
 }
 
-fn destination(requested: &Path) -> Result<PathBuf> {
+pub(super) fn destination(requested: &Path) -> Result<PathBuf> {
     let absolute = if requested.is_absolute() {
         requested.to_path_buf()
     } else {
@@ -54,6 +54,17 @@ fn destination(requested: &Path) -> Result<PathBuf> {
 }
 
 fn initialize(destination: &Path) -> Result<()> {
+    create(destination, |stage| {
+        fs::write(stage.join("program.tsx"), files::PROGRAM)?;
+        generate_source_lock(stage)
+    })
+}
+
+/// Prepare all files in a private staging tree, and publish only a complete project.
+pub(super) fn create<T>(
+    destination: &Path,
+    generate: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
     reject_existing_outputs(destination)?;
     let parent = destination
         .parent()
@@ -61,19 +72,20 @@ fn initialize(destination: &Path) -> Result<()> {
     let stage = create_stage(parent)?;
     let result = (|| {
         write_stage(&stage)?;
-        generate_source_lock(&stage)?;
-        publish(&stage, destination)
+        let result = generate(&stage)?;
+        publish(&stage, destination)?;
+        Ok(result)
     })();
     let _ = fs::remove_dir_all(&stage);
     result
 }
 
 fn reject_existing_outputs(destination: &Path) -> Result<()> {
-    for name in PROJECT_FILES
-        .iter()
-        .map(|(name, _)| *name)
-        .chain(["apsides.lock.json", ".aps"])
-    {
+    for name in PROJECT_FILES.iter().map(|(name, _)| *name).chain([
+        "program.tsx",
+        "apsides.lock.json",
+        ".aps",
+    ]) {
         if fs::symlink_metadata(destination.join(name)).is_ok() {
             return Err(format!("init refuses to overwrite {name}").into());
         }
@@ -151,7 +163,7 @@ fn publish(stage: &Path, destination: &Path) -> Result<()> {
         for name in PROJECT_FILES
             .iter()
             .map(|(name, _)| *name)
-            .chain(["apsides.lock.json"])
+            .chain(["program.tsx", "apsides.lock.json"])
         {
             let target = destination.join(name);
             copy_exclusive(&stage.join(name), &target)?;

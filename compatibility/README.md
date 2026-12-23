@@ -13,6 +13,13 @@ python3 compatibility/qualify.py --cache work/compatibility/cache \
 
 Run the last command without deployment credentials in a network-denied job with the build dependencies populated. No Helm plugin, dependency update, release install or remote Kustomize base is needed. The runner sets a private home for renderers and Cargo offline mode for compilation. Enforce network isolation at the runner. The offline report in `work/compatibility/evidence/report.json` records observations, including expected failures. A zero exit means all expected boundaries held. Each chart and controller needs separate live evidence.
 
+## GitOps pipelines
+
+[`cuenv task gitopsTest`](../docs/guides/gitops.md) exercises the general
+`aps import` and `aps render` commands. It tests Kustomize, generated CRD types
+and strict API readback against the pinned Academy and Waddle inventories.
+The next experiment imposes its own narrower admission policy on chart inputs.
+
 ## Native import
 
 The experiment takes an entire reviewed public YAML stream and an independently approved raw digest. Example using a checkout of Argo CD examples at `8088f4c0d970abb09e250248cc97e35623447cb5` and a fresh output directory.

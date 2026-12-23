@@ -102,6 +102,10 @@ pub enum Command {
     },
     /// Create a TypeScript authoring project.
     Init(Init),
+    /// Turn rendered YAML or JSON into a locked TypeScript project.
+    Import(Import),
+    /// Emit validated static manifests for a GitOps owner or kubectl.
+    Render(Render),
     /// Refresh the source lock for an authoring program.
     Lock(Lock),
     /// Custom resource definition tooling.
@@ -109,7 +113,7 @@ pub enum Command {
         #[command(subcommand)]
         command: Crds,
     },
-    /// Validate compiled IR.
+    /// Validate locked TypeScript or compiled IR without publishing an artifact.
     Check(Check),
     /// Compile a program into a validated artifact.
     Compile(Compile),
@@ -136,6 +140,53 @@ pub struct Init {
     /// Directory to initialize.
     #[arg(long, default_value = ".")]
     pub directory: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct Import {
+    /// Rendered YAML or JSON. Use - to read stdin.
+    #[arg(long, default_value = "-")]
+    pub file: PathBuf,
+    /// Destination for the new project. Existing project files are never overwritten.
+    #[arg(long)]
+    pub directory: PathBuf,
+    /// Local YAML or JSON containing CRDs or Kubernetes APIResourceList documents.
+    #[arg(long)]
+    pub api_resources: Option<PathBuf>,
+    /// Controller domain id.
+    #[arg(long, default_value = "imported")]
+    pub id: String,
+    /// Namespace for namespaced objects that omit metadata.namespace.
+    #[arg(long, default_value = "default")]
+    pub namespace: String,
+    /// Separate namespace for controller state.
+    #[arg(long, default_value = "apsides-system")]
+    pub control_namespace: String,
+    /// Target identity written into the project.
+    #[arg(long, default_value = "local-fixture")]
+    pub cluster_binding: String,
+    /// Platform policy reference written into the project.
+    #[arg(long, default_value = "platform/imported")]
+    pub policy_ref: String,
+}
+
+#[derive(Args, Debug)]
+pub struct Render {
+    /// Locked project entry. Defaults to program.tsx.
+    #[arg(long, conflicts_with = "artifact")]
+    pub source: Option<PathBuf>,
+    /// Reuse a locally verified, production-mode compilation.
+    #[arg(long)]
+    pub artifact: Option<PathBuf>,
+    /// Emit a YAML document stream or a Kubernetes JSON List.
+    #[arg(long, value_enum, default_value_t = RenderFormat::Yaml)]
+    pub format: RenderFormat,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderFormat {
+    Yaml,
+    Json,
 }
 
 #[derive(Args, Debug)]
@@ -172,9 +223,15 @@ pub struct CrdsFetch {
 
 #[derive(Args, Debug)]
 pub struct Check {
-    /// Compiled IR to validate.
+    /// Compiled IR to validate offline.
+    #[arg(long, conflicts_with = "source", required_unless_present = "source")]
+    pub ir: Option<PathBuf>,
+    /// Check a locked TSX source including its handler contracts.
     #[arg(long)]
-    pub ir: PathBuf,
+    pub source: Option<PathBuf>,
+    /// Include compiler messages in local stderr. May reveal private source.
+    #[arg(long, requires = "source")]
+    pub diagnostics: bool,
 }
 
 #[derive(Args, Debug)]

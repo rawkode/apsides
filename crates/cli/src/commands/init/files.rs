@@ -7,8 +7,9 @@
 //! package. Its generated Kubernetes modules are not in Git, so init copies those
 //! from the compiler assets.
 
+pub(super) const PROGRAM: &str = include_str!("templates/program.tsx");
+
 pub(super) const PROJECT_FILES: &[(&str, &str)] = &[
-    ("program.tsx", include_str!("templates/program.tsx")),
     ("tsconfig.json", include_str!("templates/tsconfig.json")),
     (".gitignore", ".aps/\n"),
 ];

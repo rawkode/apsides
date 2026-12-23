@@ -50,8 +50,19 @@ fn summary(plan: &CompiledPlan, output: &Path, stage: &str) -> serde_json::Value
     })
 }
 
+/// Validate a locked source without writing a controller workspace.
+pub(super) fn plan(source: &Path, diagnostics: bool) -> Result<CompiledPlan> {
+    let temporary = tempfile::tempdir()?;
+    let stage = stage_with_diagnostics(source, &temporary.path().join("compile"), diagnostics)?;
+    source::plan(&stage, cli::Mode::Production)
+}
+
 /// Run the Oxc/Bun source compiler into a staging directory beside the output.
 pub(super) fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
+    stage_with_diagnostics(source, output, false)
+}
+
+fn stage_with_diagnostics(source: &Path, output: &Path, diagnostics: bool) -> Result<PathBuf> {
     let stage = output.with_extension("source");
     for path in [output, stage.as_path()] {
         if fs::symlink_metadata(path).is_ok() {
@@ -85,8 +96,15 @@ pub(super) fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
     command
         .arg(fs::canonicalize(source)?)
         .arg(std::path::absolute(&stage)?);
+    if diagnostics {
+        command.arg("--diagnostics");
+    }
     if !command.status()?.success() {
-        return Err("Oxc/Bun source compilation failed".into());
+        return Err(if diagnostics {
+            "Oxc/Bun source compilation failed"
+        } else {
+            "Oxc/Bun source compilation failed. Run aps check --source <program.tsx> --diagnostics locally for details"
+        }.into());
     }
     Ok(stage)
 }

@@ -45,6 +45,7 @@ export default defineConfig({
           label: "Guides",
           items: [
             { label: "TypeScript authoring", slug: "guides/typescript-authoring" },
+            { label: "GitOps with existing manifests", slug: "guides/gitops" },
             { label: "Build and deploy", slug: "guides/build-and-deploy" },
             { label: "Multi-cluster delivery", slug: "guides/environment-delivery" },
             { label: "Custom resources", slug: "guides/custom-resources" },

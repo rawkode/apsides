@@ -10,6 +10,6 @@ export type {
 } from "./runtime.ts";
 export type {
   ConfigMapDefinition, DeploymentDefinition, PersistentVolumeClaimDefinition, ServiceDefinition,
-  ObjectMetadata, DomainBudgets, DomainOptions, ApsidesIR,
+  Json, ObjectMetadata, DomainBudgets, DomainOptions, ApsidesIR,
   ApiResourceDescriptor, ResourceDefinition, ResourceDescriptor, ResourceScope,
 } from "./model.ts";

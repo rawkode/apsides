@@ -97,7 +97,7 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
     const bytes = await readFile(physical);
     if (bytes.byteLength > MAX_MODULE_BYTES) throw new Error(`source module exceeds 1 MiB budget: ${input.path}`);
     const actualDigest = sha256(bytes);
-    if (actualDigest !== input.sha256) throw new Error(`source lock digest mismatch: ${input.path}`);
+    if (actualDigest !== input.sha256) throw new Error(`source lock digest mismatch: ${input.path}. Review changes and run aps lock with the intended source and modules.`);
     author.set(input.path, { logical: input.path, virtual: `apsides:/source/${input.path}`, physical, text: bytes.toString("utf8"), sha256: actualDigest });
   }
   if (author.size > MAX_MODULES) throw new Error(`source lock exceeds ${MAX_MODULES} module budget`);
@@ -727,14 +727,20 @@ const exists = async (path: string): Promise<boolean> => { try { await lstat(pat
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [source, output, ...extra] = process.argv.slice(2);
-  if (!source || !output || extra.length) {
+  const diagnostics = extra.length === 1 && extra[0] === "--diagnostics";
+  if (!source || !output || (extra.length && !diagnostics)) {
     console.error("usage: compiler.ts SOURCE OUTPUT");
     process.exitCode = 2;
   } else {
     try {
       await compileApsides(resolve(source), resolve(output));
-    } catch {
+    } catch (error) {
       // Author code and tool diagnostics may contain private source or values.
+      // Keep the opt-in output short and quote controls and workflow commands.
+      if (diagnostics && error instanceof Error) {
+        const detail = error.message.slice(0, 4096).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, "?");
+        for (const line of detail.split("\n").slice(0, 40)) console.error("apsides | " + line);
+      }
       console.error("apsides: source compilation failed");
       process.exitCode = 1;
     }

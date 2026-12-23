@@ -16,3 +16,10 @@ for (const [file, args, code, diagnostic] of [
   assert.ok(!result.stderr.includes("private-canary"));
 }
 console.log("Source CLI failures return bounded diagnostics and exit codes without exception traces.");
+
+const local = spawnSync(process.execPath, ["--no-install", "--no-env-file",
+  fileURLToPath(new URL("compiler.ts", import.meta.url)),
+  "/missing-example/program.tsx", "/missing-example/out", "--diagnostics"], {encoding: "utf8"});
+assert.equal(local.status, 1);
+assert.match(local.stderr, /^apsides \| /);
+assert(!local.stderr.includes("at async"));

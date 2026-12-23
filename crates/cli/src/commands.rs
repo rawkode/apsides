@@ -9,6 +9,7 @@ pub mod diff;
 pub mod fleet;
 pub mod init;
 pub mod lock;
+pub mod manifests;
 pub mod release;
 pub mod test;
 pub mod verify;

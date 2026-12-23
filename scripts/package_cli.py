@@ -58,6 +58,7 @@ STATIC_SOURCES = (
     "packages/compiler/src/evaluate.ts",
     "packages/compiler/src/typecheck.ts",
     "packages/compiler/src/fixtures.ts",
+    "packages/compiler/src/manifests.ts",
     "packages/compiler/src/source-lock.ts",
     "packages/kubernetes/package.json",
     "packages/kubernetes/tsconfig.json",
@@ -116,9 +117,9 @@ def source_files() -> tuple[str, ...]:
     # URLs/digests, both of which `aps build` verifies offline.
     pins = _git_files(["scripts/runtime-base", "scripts/rusty-v8"])
     generated = [str(path.relative_to(ROOT)) for path in (ROOT / KUBERNETES_MODULES).rglob("*.ts")]
-    if not generated:
+    if not generated or not (ROOT / KUBERNETES_MODULES / "resources.json").is_file():
         raise PackagingError("the Kubernetes modules are not generated; run `cuenv task install`")
-    files = sorted({*expected, *recursive, *pins, *generated})
+    files = sorted({*expected, *recursive, *pins, *generated, f"{KUBERNETES_MODULES}/resources.json"})
     if not recursive or any(not item.startswith(tuple(f"crates/{crate}/src/" for crate in CRATES)) for item in recursive):
         raise PackagingError("invalid tracked Rust source closure")
     return tuple(files)
