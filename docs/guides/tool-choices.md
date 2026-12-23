@@ -44,6 +44,22 @@ The [Academy and Waddle rehearsal](gitops.md) and the
    the first. Verify identities, generations, rollout health and traffic.
    Record API checks and workload checks separately.
 
+### Why a resource count can miss a change
+
+In the [Tartan rehearsal](gitops.md#review-a-tartan-configuration-change),
+both Kustomize builds contain 21 objects. Adding one build version changes
+the generated ConfigMap name. The release review needs three answers.
+
+- **Kustomize** shows which ConfigMap the Deployment will mount.
+- **Apsides** shows the replacement, the changed Deployment fields and
+  the names added to and removed from the controller's permissions.
+- **Flux** applies the change. The drill checks that it prunes only the
+  retired ConfigMap and preserves the other 20 object identities on
+  promotion and rollback.
+
+An image-only job should fail this review. Its allowed fields exclude the
+configuration and volume reference, even when every image has a digest.
+
 ## When to choose a native controller
 
 Use a static render when another reconciler owns the desired objects. Choose
