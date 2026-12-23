@@ -1,5 +1,6 @@
 import variant from "@jitl/quickjs-wasmfile-release-sync";
 import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline } from "quickjs-emscripten-core";
+import { writeOutput } from "./bun-child.ts";
 
 export const isolation = Object.freeze({
   engine: "QuickJS-Wasm",
@@ -26,7 +27,7 @@ export async function evaluate(source: string): Promise<string> {
 if (import.meta.main) {
   try {
     const result = await evaluate(await Bun.stdin.text());
-    await Bun.write(Bun.stdout, result);
+    await writeOutput(result);
   } catch (error) {
     // This is an internal pipe. The CLI suppresses untrusted diagnostics by default.
     const reason = error as { name?: string; message?: string };

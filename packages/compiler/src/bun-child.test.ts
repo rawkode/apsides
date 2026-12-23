@@ -65,6 +65,13 @@ try {
   const result = await runBun(tool, script("console.log((await Bun.stdin.text()).length)"), "x".repeat(4 * 1024 * 1024));
   assert.equal(result.stdout.trim(), String(4 * 1024 * 1024));
   await clean();
+  const message = JSON.stringify(Array.from({length: 60_000}, (_, n) => [n, "π", "☸"]));
+  const output = await runBun(tool, script(`
+    import { writeOutput } from ${JSON.stringify(join(import.meta.dir, "bun-child.ts"))};
+    await writeOutput(await Bun.stdin.text());
+  `), message);
+  assert.equal(output.stdout, message, "a large response must cross the pipe byte for byte");
+  await clean();
   console.log("Bun child environment, identity, budgets and cleanup passed.");
 } finally {
   for (const [key, value] of originals) change(key, value);

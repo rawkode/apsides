@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isScalar, parseAllDocuments, stringify, visit } from "yaml";
+import { writeOutput } from "./bun-child.ts";
 import { generateCrdTypes } from "./crds.ts";
 import { parseCanonicalLock, writeSourceLock } from "./source-lock.ts";
 
@@ -241,7 +242,7 @@ if (import.meta.main) {
     const input = JSON.parse(await Bun.stdin.text());
     if (mode === "import" && directory) await importProject(directory, input);
     else if (mode === "prepare" && directory) await prepareProject(directory, input);
-    else if (mode === "yaml") await Bun.write(Bun.stdout, yamlStream(input));
+    else if (mode === "yaml") await writeOutput(yamlStream(input));
     else fail("expected import, prepare or yaml");
   } catch (error) {
     console.error("aps: " + (error instanceof InputError ? error.message : "manifest processing failed"));
