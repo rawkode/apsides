@@ -23,10 +23,10 @@ It excludes manifests, desired and observed values, arbitrary labels and
 annotations, source paths, credentials, and hashes of private contents. Names
 are operational metadata and should not contain secrets.
 
-The default implementation is SQLite. A deployment uses a persistent
-absolute database path on application-owned storage; there is no remote
-endpoint. A future backend can implement the same immutable-snapshot and
-conditional-head contract.
+By default the inventory is kept in the control namespace, so a deployment can
+run from any machine, including a temporary CI runner. Setting
+`APSIDES_INVENTORY_DATABASE` keeps it in a persistent local SQLite file instead.
+Both implement the same immutable-snapshot and conditional-head contract.
 
 ## Prune is a compiled lifecycle choice
 
@@ -73,9 +73,9 @@ deployment. A restarted process must reload the existing head. Conditional
 publication rejects stale writers; retrying the exact committed snapshot is
 idempotent, including after a lost response.
 
-Kubernetes coordination and the inventory database do not share a transaction.
+The registry commit and inventory publication do not share a transaction.
 If inventory publication fails after the Kubernetes transition commits, retry
-the same transition. The database tracks resource identity; it does not grant
+the same transition. The inventory tracks resource identity; it does not grant
 mutation authority or prove that an old writer stopped.
 
 ## Current implementation boundary

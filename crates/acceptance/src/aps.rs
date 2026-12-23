@@ -2,7 +2,7 @@
 //!
 //! Each run gets a cleared environment: the inherited tool allowlist, the
 //! scenario's issuer kubeconfig as `KUBECONFIG`, and the scenario's inventory
-//! database. Nothing else reaches the process.
+//! database if it keeps its records in one. Nothing else reaches the process.
 
 use crate::{Error, Result, ensure, valid_digest};
 use serde::Deserialize;
@@ -16,11 +16,23 @@ use test_cluster::process::{Invocation, Output, Running};
 /// verification time.
 const DEPLOY_TIMEOUT: Duration = Duration::from_secs(600);
 
+const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// What `aps bootstrap` is given.
+pub struct BootstrapRun<'a> {
+    pub release: &'a Path,
+    pub trust_policy: &'a Path,
+    pub evidence: &'a Path,
+    pub kubeconfig: &'a Path,
+    pub subject: &'a str,
+    pub node_image_digest: &'a str,
+}
+
 /// The CLI and the only state it is given.
 pub struct Aps {
     executable: PathBuf,
     kubeconfig: PathBuf,
-    database: PathBuf,
+    database: Option<PathBuf>,
 }
 
 /// One finished `aps` run.
@@ -32,7 +44,7 @@ pub struct Run {
 
 impl Aps {
     #[must_use]
-    pub const fn new(executable: PathBuf, kubeconfig: PathBuf, database: PathBuf) -> Self {
+    pub const fn new(executable: PathBuf, kubeconfig: PathBuf, database: Option<PathBuf>) -> Self {
         Self {
             executable,
             kubeconfig,
@@ -49,6 +61,30 @@ impl Aps {
         Ok(self.invocation(release, executor).output().await?.into())
     }
 
+    /// `aps bootstrap` of `release` with the administrator's `kubeconfig`,
+    /// approving deployments started by the user `subject`.
+    ///
+    /// # Errors
+    /// Fails only when the process cannot run or exceeds its deadline.
+    pub async fn bootstrap(&self, request: &BootstrapRun<'_>, apply: bool) -> Result<Run> {
+        let mut invocation = Invocation::new(&self.executable)
+            .arg("bootstrap")
+            .arg("--artifact")
+            .arg(request.release)
+            .arg("--trust-policy")
+            .arg(request.trust_policy)
+            .arg("--environment-evidence")
+            .arg(request.evidence)
+            .args(["--ci-user", request.subject])
+            .args(["--node-image-digest", request.node_image_digest])
+            .env("KUBECONFIG", request.kubeconfig)
+            .timeout(BOOTSTRAP_TIMEOUT);
+        if apply {
+            invocation = invocation.arg("--apply");
+        }
+        Ok(invocation.output().await?.into())
+    }
+
     /// Start `aps deploy --artifact <release> --executor <executor>` and
     /// return at once, for a scenario that stops it part-way.
     ///
@@ -59,14 +95,17 @@ impl Aps {
     }
 
     fn invocation(&self, release: &Path, executor: &str) -> Invocation {
-        Invocation::new(&self.executable)
+        let invocation = Invocation::new(&self.executable)
             .arg("deploy")
             .arg("--artifact")
             .arg(release)
             .args(["--executor", executor])
             .env("KUBECONFIG", &self.kubeconfig)
-            .env("APSIDES_INVENTORY_DATABASE", &self.database)
-            .timeout(DEPLOY_TIMEOUT)
+            .timeout(DEPLOY_TIMEOUT);
+        match &self.database {
+            Some(database) => invocation.env("APSIDES_INVENTORY_DATABASE", database),
+            None => invocation,
+        }
     }
 }
 

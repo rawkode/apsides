@@ -100,8 +100,9 @@ adoption approval, lifecycle policy, finalizers or old-writer termination.
 
 Resource history belongs in immutable metadata-only inventory through the
 `InventoryStore` trait. Review metadata, claims and transition audit records use
-their own typed immutable stores. SQLite is the default backend, using a
-persistent local file on application-owned storage. Protected Kubernetes
+their own typed immutable stores. By default all of them are `ConfigMap`s in the
+control namespace; a persistent local SQLite file is the alternative. Protected
+Kubernetes
 coordination stores compact transition inputs, immutable references, capacity
 admission, writer checkpoints and the executor binding needed for conditional
 lifecycle updates.
@@ -116,7 +117,7 @@ See
 | --- | --- |
 | `compiler-core` | strict IR validation, canonical identity, capabilities and policy checks |
 | `deploy` | provider-neutral lifecycle planning and transition reduction |
-| `platform` | protected Kubernetes state, proxy transport and generation lifecycle |
+| `platform` | protected Kubernetes state, deployment records kept in the cluster, proxy transport and generation lifecycle |
 | `runtime` | native fixed-plan reconciliation, handler dispatch and output commit, and the synchronous startup with Landlock lockdown |
 | `engine` | the embedded `deno_core`/V8 handler sandbox: isolate limits, the `apsides` operations, egress address vetting and the Landlock primitives |
 | `release` | release integrity, signed provenance, compiler closure and OCI verification |

@@ -41,7 +41,7 @@ const COLLISION: &str = "new target collides with a protected claim";
 #[tokio::test]
 #[ignore = "creates a kind cluster; needs kind on podman or Docker and `cuenv task acceptancePrepare`"]
 async fn a_claimed_object_cannot_be_claimed_by_another_domain() -> Result {
-    scenario::run("ownership-collision", async |scenario| {
+    scenario::run_with_database("ownership-collision", async |scenario| {
         let owner = Candidate::read(&scenario.inputs.owner_release)?;
         let contender = Candidate::read(&scenario.inputs.initial_release)?;
         collide(scenario, &owner, &contender).await
@@ -99,7 +99,7 @@ async fn collide(scenario: &mut Scenario<'_>, owner: &Candidate, contender: &Can
     let before = json!({
         "registry": registry_metadata(&objects).await?,
         "objects": object_inventory(&objects).await?,
-        "metadata": metadata_rows(&scenario.database)?,
+        "metadata": metadata_rows(scenario.database()?)?,
         "owned": {"uid": claimed["metadata"]["uid"], "resourceVersion": claimed["metadata"]["resourceVersion"]},
     });
 
@@ -115,7 +115,7 @@ async fn collide(scenario: &mut Scenario<'_>, owner: &Candidate, contender: &Can
     let after = json!({
         "registry": registry_metadata(&objects).await?,
         "objects": object_inventory(&objects).await?,
-        "metadata": metadata_rows(&scenario.database)?,
+        "metadata": metadata_rows(scenario.database()?)?,
         "owned": {"uid": claimed_after["metadata"]["uid"], "resourceVersion": claimed_after["metadata"]["resourceVersion"]},
     });
     ensure(
@@ -165,7 +165,7 @@ async fn preview_changes_nothing(
         "registry": registry_metadata(&objects).await?,
         "objects": object_versions(&objects).await?,
     });
-    let rows = metadata_rows(&scenario.database)?;
+    let rows = metadata_rows(scenario.database()?)?;
     let run = scenario
         .deploy(platform, &owner.root, "deploy-owner-held")
         .await?;
@@ -194,7 +194,7 @@ async fn preview_changes_nothing(
         "the preview created api-config",
     )?;
     hold.release().await?;
-    let rows_after = metadata_rows(&scenario.database)?;
+    let rows_after = metadata_rows(scenario.database()?)?;
     let written = rows_after
         .as_object()
         .into_iter()

@@ -82,7 +82,8 @@ pub struct Settings<'a> {
     /// of `candidates`.
     pub policies: &'a BTreeMap<String, PolicyState>,
     pub trust_policy: &'a Value,
-    pub database: &'a Path,
+    /// The local database, or none to keep the records in the cluster.
+    pub database: Option<&'a Path>,
     pub node: &'a str,
     pub node_image_digest: &'a str,
     pub environment_qualification: &'a str,
@@ -132,6 +133,45 @@ pub async fn bootstrap(objects: &Objects, settings: &Settings<'_>) -> Result<Pla
         identities,
         rollout_keys,
     })
+}
+
+/// The platform `aps bootstrap` prepared for `scope`, with the account that
+/// stands in for CI. The account's name is [`ci_user`].
+///
+/// # Errors
+/// Fails when the account is refused.
+pub async fn prepared_by_aps(objects: &Objects, scope: &Domain) -> Result<Platform> {
+    let control = scope.control_namespace.as_str();
+    objects
+        .create(&json!({
+            "apiVersion": "v1", "kind": "ServiceAccount", "automountServiceAccountToken": false,
+            "metadata": {"name": ISSUER, "namespace": control},
+        }))
+        .await?;
+    let admin = PlatformClient::new(
+        objects.client().clone(),
+        control,
+        &scope.namespace,
+        &scope.cluster_binding,
+    )?;
+    let store = Arc::new(admin.cluster_records());
+    Ok(Platform {
+        objects: objects.clone(),
+        admin: admin
+            .with_claim_store(store.clone())
+            .with_audit_store(store.clone())
+            .with_review_store(store),
+        control: control.to_owned(),
+        policies: BTreeMap::new(),
+        identities: BTreeMap::new(),
+        rollout_keys: Vec::new(),
+    })
+}
+
+/// The user name of the account standing in for CI.
+#[must_use]
+pub fn ci_user(control: &str) -> String {
+    format!("system:serviceaccount:{control}:{ISSUER}")
 }
 
 impl Settings<'_> {
@@ -250,16 +290,25 @@ async fn registry(
         }),
     )
     .await?;
-    let store = Arc::new(coordination::SqliteCoordination::open_local(settings.database).await?);
     let admin = PlatformClient::new(
         objects.client().clone(),
         control,
         workload,
         &domain.cluster_binding,
-    )?
-    .with_claim_store(store.clone())
-    .with_audit_store(store.clone())
-    .with_review_store(store);
+    )?;
+    let admin = if let Some(database) = settings.database {
+        let store = Arc::new(coordination::SqliteCoordination::open_local(database).await?);
+        admin
+            .with_claim_store(store.clone())
+            .with_audit_store(store.clone())
+            .with_review_store(store)
+    } else {
+        let store = Arc::new(admin.cluster_records());
+        admin
+            .with_claim_store(store.clone())
+            .with_audit_store(store.clone())
+            .with_review_store(store)
+    };
     let domains = settings.policies.keys().cloned().collect::<Vec<_>>();
     admin
         .bootstrap_registry(
@@ -406,6 +455,7 @@ async fn permissions(objects: &Objects, settings: &Settings<'_>, scope: &Domain)
     for domain in settings.policies.keys() {
         updated.push(format!("apsides-activation-{domain}"));
         updated.push(format!("apsides-inventory-{domain}"));
+        updated.push(format!("apsides-published-inventory-{domain}"));
         trust_inputs.push(format!("apsides-trust-{domain}"));
         trust_inputs.push(format!("apsides-deploy-identity-{domain}"));
     }

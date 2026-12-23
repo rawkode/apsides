@@ -18,7 +18,8 @@ use tower::service_fn;
 
 // `Send + Sync` keeps the fixture futures themselves `Send`, which is what a
 // multi-threaded runtime needs of them.
-type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type TestResult<T = ()> =
+    std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[cfg(feature = "deployer")]
 mod capacity_accounting;
@@ -687,7 +688,7 @@ fn wire_with_identity_and_authority(
     (Client::new(service, "control"), calls)
 }
 
-fn plan() -> TestResult<CompiledPlan> {
+pub(crate) fn plan() -> TestResult<CompiledPlan> {
     Ok(parse_and_validate(&json!({"schemaVersion":"apsides.dev/ir/v2","testOnly":false,
         "domain":{"id":"example","namespace":"workload","controlNamespace":"control","clusterBinding":"cluster-a","policyRef":"platform/example","enforcement":"api-bound","minKubernetesVersion":"1.34","budgets":{"maxResources":64,"maxInputs":64,"maxReactions":64,"maxObjectBytes":262_144,"maxQueueDepth":128,"maxConcurrentRequests":4}},
         "resources":[{"id":"config","apiVersion":"v1","kind":"ConfigMap","name":"config","namespace":"workload","desired":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"config","namespace":"workload"},"data":{"value":"approved"}},"lifecycle":{"deletionPolicy":"orphan"},"source":{"file":"program.ts","line":1,"column":1}}],
@@ -2510,6 +2511,26 @@ async fn inventory_refuses_forged_commits_wrong_claims_and_uid_regression()
     Ok(())
 }
 
+/// Records in the cluster need create and get on any name, and update on the
+/// one object that changes.
+#[cfg(feature = "deployer")]
+fn assert_record_access(report: &DeploymentPermissions) {
+    let configmaps = |verb: &str, names: &[&str]| {
+        report.required_resources.iter().any(|access| {
+            access.namespace.as_deref() == Some("control")
+                && access.resource == "configmaps"
+                && access.verb == verb
+                && access.resource_names == names
+        })
+    };
+    assert!(configmaps("get", &[]) && configmaps("create", &[]));
+    assert!(configmaps(
+        "update",
+        &["apsides-published-inventory-example"]
+    ));
+    assert!(!configmaps("update", &[]));
+}
+
 #[cfg(feature = "deployer")]
 #[test]
 fn ci_permission_report_distinguishes_creation_scope_and_runtime_authority()
@@ -2601,6 +2622,7 @@ fn ci_permission_report_distinguishes_creation_scope_and_runtime_authority()
     for capability in &plan.request.next.compiled.capabilities {
         assert!(delegated.contains(&capability));
     }
+    assert_record_access(&report);
     let encoded = serde_json::to_string(&report)?;
     assert!(!encoded.contains("program.ts"));
     assert!(!encoded.contains("approved\""));

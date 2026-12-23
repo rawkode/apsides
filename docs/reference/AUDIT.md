@@ -3,8 +3,8 @@
 The protected namespace registry retains each domain's current committed
 transition and at most one unfinished transition. Before a successor replaces the
 committed record, deployment archives that predecessor through `AuditStore`. The
-default SQLite backend shares the configured metadata database with claims,
-reviews and inventory through separate typed tables.
+record is kept with claims, reviews and inventory: in the control namespace by
+default, or in the configured SQLite database through separate typed tables.
 
 Audit records contain registry scope, canonical allocation identities and
 sequence, executor identity, phase events, ownership actions, cleanup outcomes,
@@ -17,19 +17,19 @@ Deployment writes the already committed predecessor and verifies an exact typed
 readback before the Kubernetes registry CAS removes that predecessor. The same CAS
 commits the successor, promotes its active writer checkpoint and advances the
 domain's protected audit head. Each audit links to the preceding reference, so
-the registry remains bounded while the database retains an addressable chain.
+the registry remains bounded while the store retains an addressable chain.
 
-An audit write followed by a lost registry CAS can leave an unselected row. That
-row describes a transition that had already committed; it does not claim the
-successor committed. Conflicting immutable rows, missing or corrupt prior heads,
+An audit write followed by a lost registry CAS can leave an unselected record. It
+describes a transition that had already committed; it does not claim the
+successor committed. Conflicting immutable records, missing or corrupt prior heads,
 false backend readbacks and malformed protected chains block pruning. Audit
 garbage collection is not implemented.
 
 ## Read transition status
 
 Use standard Kubernetes authentication with exact GET permission for the registry
-and its authority anchor. Configure a read-only local database path for the
-metadata store:
+and its authority anchor, and GET permission for ConfigMaps in the control
+namespace, where the records are kept:
 
 ```sh
 aps audit \
@@ -40,8 +40,8 @@ aps audit \
   --control-namespace apsides-system
 ```
 
-`APSIDES_INVENTORY_DATABASE` selects the existing absolute local database path.
-The command does not initialize or repair tables: it opens the local SQLite
+If deployments keep their records in a local database, set
+`APSIDES_INVENTORY_DATABASE` to its absolute path. The command does not initialize or repair tables: it opens the local SQLite
 file read-only and performs SELECTs against an existing validated schema.
 
 A current record returns `status: retained` and its recorded phase. An archived

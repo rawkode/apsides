@@ -1,6 +1,6 @@
 # Protected Kubernetes platform state
 
-`platform` uses an authenticated `kube::Client` supplied by the trusted deployment environment. It never loads a project kubeconfig, runs a project hook, or accepts an artifact's policy as platform authority. Initial platform bootstrap installs the control objects and permissions; routine execution does not require a permanent Apsides administrator.
+`platform` uses an authenticated `kube::Client` supplied by the trusted deployment environment. It never loads a project kubeconfig, runs a project hook, or accepts an artifact's policy as platform authority. Initial platform bootstrap, by [`aps bootstrap`](/guides/build-and-deploy/#prepare-the-cluster), installs the control objects and permissions; routine execution does not require a permanent Apsides administrator.
 
 All JSON uses `schemaVersion: "apsides.dev/platform/v1"`, camelCase fields, strict unknown-field rejection, and a 512 KiB serialized state limit, except the deployment identity policy below, which is versioned separately as `apsides.dev/deployment-identity/v2`. Every ConfigMap stores exactly one data entry, `state.json`. Kubernetes metadata UID and resourceVersion are read separately and retained across conditional PUTs. Missing, corrupt, deleting or oversized records block. No expiry grants a stale claim or transition to another executor.
 

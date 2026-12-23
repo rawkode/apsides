@@ -3,9 +3,11 @@
 
 use crate::support::committed_report;
 use acceptance::{
-    Error, Result, aps, ensure,
+    Error, Result, aps,
+    bootstrap::{self, Platform},
+    ensure,
     objects::{Objects, deleting, text},
-    pair::{self, CONTROL_NAMESPACE, Candidate},
+    pair::{CONTROL_NAMESPACE, Candidate},
     scenario::{self, Scenario, note},
     wait,
 };
@@ -52,13 +54,7 @@ async fn apply_then_delete(
                 .all(|resource| resource.lifecycle.deletion_policy == DeletionPolicy::Delete),
         "the cluster-wide pair is not a bounded removal",
     )?;
-    let policy = pair::removal_policy(&full.plan, &removed)?;
-    let platform = scenario
-        .prepare(
-            &[full, reduced],
-            &BTreeMap::from([(domain.clone(), policy)]),
-        )
-        .await?;
+    let platform = prepare(scenario, full, reduced).await?;
     let objects = scenario.objects.clone();
 
     note("deploying every object");
@@ -71,6 +67,17 @@ async fn apply_then_delete(
         "controller-applied-every-object",
         &json!({"report": committed_report(&committed), "uids": applied}),
     );
+
+    note("approving the reduced program");
+    let approved = scenario
+        .aps_bootstrap(reduced, true, "bootstrap-reduced")
+        .await?;
+    ensure(
+        approved["report"]["pausesRunningController"] == true
+            && names(&approved, "update").contains(&format!("apsides-policy-{domain}")),
+        "approving the reduced program did not report its policy change",
+    )?;
+    unchanged(scenario, reduced, "bootstrap-reduced-again").await?;
 
     note("deploying the reduced program");
     let run = scenario
@@ -111,6 +118,58 @@ async fn apply_then_delete(
         }),
     );
     Ok(())
+}
+
+/// Prepare the empty cluster with `aps bootstrap` alone.
+async fn prepare(
+    scenario: &mut Scenario<'_>,
+    full: &Candidate,
+    reduced: &Candidate,
+) -> Result<Platform> {
+    scenario.load_images(&[full, reduced]).await?;
+    note("planning, then making, the platform's objects");
+    let planned = scenario
+        .aps_bootstrap(full, false, "bootstrap-plan")
+        .await?;
+    ensure(
+        planned["status"] == "planned"
+            && scenario
+                .objects
+                .get("v1", "Namespace", None, CONTROL_NAMESPACE)
+                .await?
+                .is_none(),
+        "planning a bootstrap wrote to the cluster",
+    )?;
+    let applied = scenario.aps_bootstrap(full, true, "bootstrap-full").await?;
+    ensure(
+        names(&applied, "create") == names(&planned, "create")
+            && names(&applied, "update").is_empty(),
+        "the bootstrap differs from its plan",
+    )?;
+    unchanged(scenario, full, "bootstrap-full-again").await?;
+    scenario.recorder.check("bootstrap", &applied);
+    bootstrap::prepared_by_aps(&scenario.objects, &full.plan.ir.domain).await
+}
+
+async fn unchanged(scenario: &mut Scenario<'_>, candidate: &Candidate, label: &str) -> Result {
+    let report = scenario.aps_bootstrap(candidate, true, label).await?;
+    ensure(
+        ["create", "update", "delete"]
+            .iter()
+            .all(|action| names(&report, action).is_empty()),
+        format!("repeating a bootstrap changed the cluster: {report}"),
+    )
+}
+
+/// The names of the objects a bootstrap reported `action` for.
+fn names(report: &Value, action: &str) -> Vec<String> {
+    report["report"]["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|change| change["action"] == action)
+        .map(|change| text(change, "/name").to_owned())
+        .collect()
 }
 
 fn label(resource: &Resource) -> String {

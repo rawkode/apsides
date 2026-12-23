@@ -44,8 +44,8 @@ remain active wire names. TypeScript authoring uses `@apsides/kubernetes`.
 
 Reconciliation uses Kubernetes Server-Side Apply (SSA) only. Force is opt-in at
 the domain or resource level and remains subject to independent policy. Resource
-history is metadata-only inventory through an `InventoryStore` trait, with
-SQLite as the default local backend. OCI is an optional way to
+history is metadata-only inventory through an `InventoryStore` trait, kept in
+the cluster by default or in a local SQLite file. OCI is an optional way to
 distribute the new release; upgrades do not require retrieving historical OCI
 artifacts.
 

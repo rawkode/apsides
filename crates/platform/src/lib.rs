@@ -70,6 +70,14 @@ pub use writer_checkpoint::WriterCheckpoint;
 #[cfg(feature = "deployer")]
 mod activation;
 #[cfg(feature = "deployer")]
+mod bootstrap;
+#[cfg(feature = "deployer")]
+mod bootstrap_access;
+#[cfg(feature = "deployer")]
+pub use bootstrap::{
+    Bootstrap, BootstrapAction, BootstrapChange, BootstrapReport, DeploymentSubject,
+};
+#[cfg(feature = "deployer")]
 mod cleanup;
 #[cfg(feature = "deployer")]
 mod inventory_capture;
@@ -87,6 +95,10 @@ mod credentials;
 mod crypto;
 mod model;
 mod ownership;
+#[cfg(feature = "deployer")]
+mod records;
+#[cfg(feature = "deployer")]
+pub use records::ClusterRecords;
 mod registry;
 mod registry_model;
 mod transition_audit;

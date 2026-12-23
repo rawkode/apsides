@@ -12,10 +12,11 @@ use acceptance::{
     scenario::{self, Scenario},
     wait, workload,
 };
+use base64::Engine as _;
 use deploy::Phase;
 use platform::{NamespaceRegistry, Versioned, WriterCheckpoint};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 use test_cluster::process::Ending;
 
 /// How long a stopped run may take to reach its phase.
@@ -332,19 +333,15 @@ pub async fn writers_healthy(
 }
 
 /// No Secret value, rollout key or token the scenario knows appears in `aps`
-/// output, the controllers' logs collected so far or the inventory database
-/// files; recorded as `check`.
+/// output, the controllers' logs collected so far or the deployment records;
+/// recorded as `check`.
 pub async fn nothing_leaks(scenario: &mut Scenario<'_>, check: &str) -> Result {
     scenario.secret_canaries().await?;
-    let mut stores = Vec::new();
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut path = scenario.database.clone().into_os_string();
-        path.push(suffix);
-        if let Ok(bytes) = std::fs::read(&path) {
-            stores.push((format!("inventory.db{suffix}"), bytes));
-        }
-    }
-    ensure(!stores.is_empty(), "the inventory database was not written")?;
+    let stores = match &scenario.database {
+        Some(database) => database_files(database),
+        None => cluster_records(&scenario.objects).await?,
+    };
+    ensure(!stores.is_empty(), "no deployment record was written")?;
     let leaks = scenario.recorder.leaks(&stores);
     let (searched, too_short) = scenario.recorder.canary_counts();
     ensure(
@@ -356,9 +353,44 @@ pub async fn nothing_leaks(scenario: &mut Scenario<'_>, check: &str) -> Result {
         &json!({
             "canariesSearched": searched,
             "canariesTooShort": too_short,
-            "inventoryFiles": stores.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            "recordsSearched": stores.iter().map(|(name, _)| name).collect::<Vec<_>>(),
             "occurrences": 0,
         }),
     );
     Ok(())
+}
+
+fn database_files(database: &Path) -> Vec<(String, Vec<u8>)> {
+    ["", "-wal", "-shm", "-journal"]
+        .into_iter()
+        .filter_map(|suffix| {
+            let mut path = database.as_os_str().to_owned();
+            path.push(suffix);
+            Some((format!("inventory.db{suffix}"), std::fs::read(path).ok()?))
+        })
+        .collect()
+}
+
+/// Every deployment record in the control namespace, decoded.
+async fn cluster_records(objects: &Objects) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut records = Vec::new();
+    for object in objects
+        .list("v1", "ConfigMap", Some(CONTROL_NAMESPACE), None)
+        .await?
+    {
+        let name = text(&object, "/metadata/name");
+        if !name.starts_with("apsides-record-") && !name.starts_with("apsides-published-inventory-")
+        {
+            continue;
+        }
+        let mut bytes = object["data"].to_string().into_bytes();
+        if let Some(encoded) = object["binaryData"]["record"].as_str() {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| Error::Infrastructure(format!("{name} is not base64")))?;
+            bytes.extend(decoded);
+        }
+        records.push((name.to_owned(), bytes));
+    }
+    Ok(records)
 }

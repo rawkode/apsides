@@ -18,6 +18,7 @@ running the deployment protocol.
 | `aps test --cluster` | every generated reactor case of a fixture release, run against its controller on a disposable, egress-denied kind cluster | production image behaviour, application behaviour or release trust |
 | `aps verify` | local artifact integrity and recomputed plan | trusted release provenance |
 | `aps verify-release` | release integrity and signed provenance under a trust policy, offline | platform admission or live cluster behaviour |
+| `aps bootstrap` | the platform objects and access one program's deployments need, reported first and written only with `--apply` | release trust or a running controller |
 | `aps deploy` | the same release checks, then authorized, resumable lifecycle execution | application workload readiness |
 
 ## Compile and build
@@ -287,6 +288,55 @@ flag. This also covers a resumed transition: resume revalidates the exact
 authenticated review metadata against a fresh projection of the plan, so a
 surface that changed after review is refused there too.
 
+## Prepare the cluster
+
+A platform administrator runs `aps bootstrap` with their own Kubernetes
+credentials before a program's first deployment, and again whenever a change to
+the program needs different access. CI never runs it: it approves what CI may
+deploy.
+
+```sh
+aps bootstrap \
+  --artifact path/to/release-or-compiled-program \
+  --trust-policy trust.json \
+  --ci-user "https://token.actions.githubusercontent.com#repo:OWNER/REPO:ref:refs/heads/main" \
+  --node-image-digest sha256:… \
+  --environment-evidence evidence.json
+```
+
+This only prints a report of what would change and the policy being approved:
+every permission, the enforcement gaps and the indirect risks. Read it, then add
+`--apply`. Repeating the command changes nothing.
+
+| Option | Meaning |
+| --- | --- |
+| `--trust-policy` | the [trust policy](#trust-policy) releases must verify against |
+| `--ci-user` or `--ci-group` | the CI job's identity, exactly as the API server names it after authentication |
+| `--node-image-digest` | the node image you qualified; Kubernetes does not report one |
+| `--environment-evidence` | your record of qualifying the proxy on those nodes; its SHA-256 is stored |
+| `--certificate-days` | lifetime of each generation's certificates, 365 by default and at most; deploy again before it ends |
+| `--image-pull-secrets` | names of registry Secrets in the control namespace; omit it to keep the approved ones |
+
+It creates the namespaces, the registry and its authority, the deployment
+identity and, if the program has sensitive inputs, a rollout key. It never
+replaces those. It keeps the trust, policy, proxy and identity records and the
+deployment roles in line with the program, and removes the deployment identity's
+access to namespaces that neither the program nor the live release uses.
+
+- When the program drops objects marked for deletion, the approval includes
+  deleting exactly those. Approve the new release just before deploying it.
+- A changed policy stops the running controller from writing until the next
+  deployment commits. The report says so in `pausesRunningController`.
+- It refuses to change anything a deployment in progress depends on, and to
+  replace a registry that was deleted.
+- One program can use each workload namespace's registry.
+- Kubernetes cannot limit creation by name, and generated names are not known in
+  advance, so the deployment identity can read every Secret in the control
+  namespace. Keep nothing else there.
+
+The API server must already accept the CI job's credential; configuring its OIDC
+issuer is outside Apsides.
+
 ## Deployment inputs
 
 `aps deploy` reads `dist/apsides` by default or accepts exactly one current
@@ -314,19 +364,29 @@ The trusted CI job must also provide:
 - platform trust, policy ceiling, generation identity and proxy qualification;
 - an executor identity, supplied explicitly for trusted local jobs or derived
   from the supported GitHub Actions run identity;
-- persistent inventory configuration; and
+- access to keep deployment records in the control namespace, or a persistent
+  local database for them; and
 - any separately approved ownership intent required for adoption.
 
-The metadata store is a local SQLite database on application-owned persistent
-storage. `APSIDES_INVENTORY_DATABASE` must be an absolute path:
+Deployment records are the history a later deployment needs: which objects the
+domain owns, and which release is live. By default `aps deploy` keeps them as
+`ConfigMap`s in the control namespace, so consecutive deployments can run on
+different temporary CI machines with no shared disk. Back that namespace up with
+the cluster: recreating it discards the history, and the next deployment refuses
+to continue an existing registry without it.
+
+To keep the records in a local SQLite database on application-owned persistent
+storage instead, set an absolute path:
 
 ```sh
 export APSIDES_INVENTORY_DATABASE=/absolute/path/on/persistent-storage/inventory.db
 aps deploy --artifact path/to/verified-release
 ```
 
-Do not use an ephemeral CI filesystem as durable inventory. Connection values
-are deployment configuration and never enter inventory snapshots or reports.
+Do not put that file on an ephemeral CI filesystem. Its path is deployment
+configuration and never enters inventory snapshots or reports. The two places are
+not synchronized and records do not move between them, so choose one before a
+domain's first deployment.
 
 The command returns a v5 deployment review. If the platform-owned deployment
 identity explicitly enables preview, the same command captures conditional SSA

@@ -270,7 +270,9 @@ impl Cluster {
         self.directory.path()
     }
 
-    fn admin_kubeconfig(&self) -> PathBuf {
+    /// The admin kubeconfig kind wrote.
+    #[must_use]
+    pub fn admin_kubeconfig(&self) -> PathBuf {
         self.directory.path().join("admin.kubeconfig")
     }
 

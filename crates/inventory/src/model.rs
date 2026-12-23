@@ -78,7 +78,10 @@ pub struct VersionedInventory {
 }
 
 impl InventoryScope {
-    pub(crate) fn key(&self) -> Result<String> {
+    /// Validate the scope and return the key its records are kept under.
+    /// # Errors
+    /// Rejects an empty, oversized or malformed scope.
+    pub fn key(&self) -> Result<String> {
         if (self.cluster.is_empty()
             || self.cluster.len() > 256
             || self.cluster.chars().any(char::is_control))
@@ -147,8 +150,9 @@ pub fn snapshot_id(scope: &InventoryScope, snapshot: &InventorySnapshot) -> Resu
     compiler_core::digest(snapshot).map_err(|_| Error::Invalid("snapshot digest"))
 }
 
-#[cfg(feature = "sqlite-backend")]
-pub(crate) fn valid_digest(value: &str) -> bool {
+/// Whether `value` is a canonical SHA-256 snapshot identifier.
+#[must_use]
+pub fn valid_digest(value: &str) -> bool {
     value.strip_prefix("sha256:").is_some_and(|hex| {
         hex.len() == 64
             && hex
