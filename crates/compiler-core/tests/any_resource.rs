@@ -71,6 +71,46 @@ fn has_risk(plan: &CompiledPlan, risk: &str) -> bool {
 }
 
 #[test]
+fn autoscaler_versions_keep_their_schema_and_share_one_rest_identity() -> TestResult {
+    let autoscaler = |version: &str, name: &str| {
+        resource(
+            version,
+            "HorizontalPodAutoscaler",
+            "horizontalpodautoscalers",
+            name,
+            &json!({"spec":{"maxReplicas":4,"scaleTargetRef":{
+                "apiVersion":"apps/v1","kind":"Deployment","name":name
+            }}}),
+        )
+    };
+    let mut v1 = autoscaler("autoscaling/v1", "cpu");
+    let mut v2 = autoscaler("autoscaling/v2", "memory");
+    v1["desired"]["spec"]["targetCPUUtilizationPercentage"] = json!(75);
+    v2["desired"]["spec"]["metrics"] = json!([{"type":"Resource","resource":{
+        "name":"memory","target":{"type":"Utilization","averageUtilization":75}
+    }}]);
+    let plan = compile(&[v1.clone(), v2.clone()])?;
+    assert!(!has_risk(&plan, "opaque-custom-resource-effects"));
+    for name in ["cpu", "memory"] {
+        assert!(grants(&plan, "patch", "horizontalpodautoscalers", &[name]));
+    }
+
+    let mut duplicate = autoscaler("autoscaling/v2", "cpu");
+    duplicate["id"] = json!("second-owner");
+    assert!(compile(&[v1.clone(), duplicate]).is_err());
+    let mut alias = v1.clone();
+    alias["apiResource"]["plural"] = json!("other");
+    assert!(compile(&[alias]).is_err());
+    assert!(compile(&[autoscaler("autoscaling/v3", "future")]).is_err());
+    for (mut wrong, version) in [(v1, "autoscaling/v2"), (v2, "autoscaling/v1")] {
+        wrong["apiVersion"] = json!(version);
+        wrong["desired"]["apiVersion"] = json!(version);
+        assert!(compile(&[wrong]).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn every_kind_that_runs_pods_reports_the_same_risks() -> TestResult {
     let privileged = pod(&json!({"privileged":true}));
     let selector = json!({"matchLabels":{"app":"agent"}});
