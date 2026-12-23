@@ -28,8 +28,6 @@ serde_json = "1"
 # this needs no file access under lockdown. No non-default features:
 # the syscall backend is already the default for these targets.
 getrandom = "0.3"
-# Phase 5b `op_apsides_fetch`: promoted from dev-dependencies (Phase 5a used
-# these only in tests/common/mod.rs's `https_get_via_hickory` spike helper).
 # hickory-resolver: explicit-nameserver DNS resolution (no glibc
 # getaddrinfo/`/etc/resolv.conf`) so a resolved address can be vetted before
 # connecting; rustls/tokio-rustls/webpki-roots: a dedicated TLS client

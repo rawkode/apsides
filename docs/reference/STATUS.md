@@ -137,6 +137,10 @@ its jobs complete on the candidate under review.
 - The handler engine initializes a V8 platform with two worker threads and
   uses the operating system entropy syscall. Handler modules run without a
   filesystem loader, and the platform needs no cgroup files to size its pool.
+  The engine tests run `apsides.fetch` after the lockdown step. A private
+  DNS server and an HTTPS server on loopback provide the response. The
+  tests use the disposable fixture identity and trust anchor. A different
+  certificate for the same host must fail the TLS handshake.
 - An unsupported or unenforced Landlock lockdown fails startup closed; the
   fixture-only `allowNoLandlock` startup-config flag is the sole exception and
   does not exist in production configuration. A partially enforced ruleset --
