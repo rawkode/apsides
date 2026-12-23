@@ -52,7 +52,7 @@ fn location(args: &cli::Lint, file: &str) -> Result<Value> {
             .source_root
             .as_deref()
             .or_else(|| args.source.as_deref().and_then(Path::parent))
-            .unwrap_or(Path::new("."));
+            .unwrap_or_else(|| Path::new("."));
         let relative = Path::new(file);
         if relative.is_absolute() {
             return Err("absolute source name in artifact".into());
@@ -143,7 +143,7 @@ mod tests {
         Ok(lint)
     }
 
-    fn decision(findings: Value) -> Value {
+    fn decision(findings: &Value) -> Value {
         json!({"policies": ["first", "platform/required"],
             "irDigest": "reviewed", "findings": findings, "limitReached": false})
     }
@@ -158,7 +158,7 @@ mod tests {
             parse(&["--source", "./my app/program.tsx"])?,
             parse(&["--artifact", "plan", "--source-root", "my app"])?,
         ] {
-            let output = convert(decision(json!([item])), &options)?;
+            let output = convert(decision(&json!([item])), &options)?;
             let run = &output["runs"][0];
             assert_eq!(run["properties"]["apsides"]["irDigest"], "reviewed");
             let finding = &run["results"][0];
@@ -177,7 +177,7 @@ mod tests {
                 physical["region"],
                 json!({"startLine": 8, "startColumn": 5})
             );
-            let clean = convert(decision(json!([])), &options)?;
+            let clean = convert(decision(&json!([])), &options)?;
             assert_eq!(clean["runs"][0]["results"], json!([]));
         }
         Ok(())

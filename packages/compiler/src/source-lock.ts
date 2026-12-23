@@ -1,6 +1,7 @@
 import { canonicalString } from "./fixtures.ts";
 import { isValues, parseValues } from "./values.ts";
 import { createHash } from "node:crypto";
+import { writeSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 
@@ -157,13 +158,13 @@ export async function snapshotEdits(entryFile: string, destination: string) {
 if (import.meta.main) {
   const [entry, ...modules] = process.argv.slice(2);
   if (!entry) {
-    console.error("usage: source-lock.ts ENTRY [MODULE ...]");
+    writeSync(2, "usage: source-lock.ts ENTRY [MODULE ...]\n");
     process.exitCode = 2;
   } else if (modules.length === 2 && modules[0] === "--snapshot" && modules[1]) {
     try {
       await snapshotEdits(entry, modules[1]);
     } catch {
-      console.error("apsides: cannot snapshot edits. Check the lock, declared files and release values");
+      writeSync(2, "apsides: cannot snapshot edits. Check the lock, declared files and release values\n");
       process.exitCode = 1;
     }
   } else {
@@ -176,9 +177,9 @@ if (import.meta.main) {
         console.log(await writeSourceLock(resolve(entry), modules.map(value => resolve(value))));
       }
     } catch {
-      console.error(modules.includes("--values-only")
-        ? "apsides: values-only refresh failed. Check the reviewed lock, release values and unchanged source files"
-        : "apsides: source lock generation failed");
+      writeSync(2, modules.includes("--values-only")
+        ? "apsides: values-only refresh failed. Check the reviewed lock, release values and unchanged source files\n"
+        : "apsides: source lock generation failed\n");
       process.exitCode = 1;
     }
   }
