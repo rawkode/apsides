@@ -77,6 +77,19 @@ def cloud_publication(root, bundles, stages):
             raise ValueError(f"published cloud platform changed the {name} inventory")
 
 
+def reject_app_promotion(run, base, candidate, blocked, reason):
+    """The application job owns only its three image fields and revision."""
+    parameters = Path(__file__).with_name("academy.parameters.json")
+    try:
+        run("render", "--base", base, "--artifact", candidate, "--parameters", parameters,
+            "--directory", blocked, capture_error=True)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1 or reason not in error.stderr or error.stdout or blocked.exists():
+            raise
+    else:
+        raise ValueError(f"application job published {blocked.name}")
+
+
 def pinned_tartan(run, root, stream, discovery):
     """Separate a one-time image review from routine application promotions."""
     app = Path(__file__).with_name("academy.parameters.json")
@@ -110,16 +123,8 @@ def pinned_tartan(run, root, stream, discovery):
         if lint["irDigest"] != digest or lint["status"] != "passed":
             raise ValueError("pinned Tartan release failed GitOps policy")
         if stage == "baseline":
-            blocked = root / "tartan-unreviewed-companions"
-            try:
-                run("render", "--base", prior, "--artifact", artifact, "--parameters", app,
-                    "--directory", blocked, capture_error=True)
-            except subprocess.CalledProcessError as error:
-                if (error.returncode != 1 or "promotion changed an unselected field" not in error.stderr
-                        or error.stdout or blocked.exists()):
-                    raise
-            else:
-                raise ValueError("application job could replace the collector or engine")
+            reject_app_promotion(run, prior, artifact, root / "tartan-unreviewed-companions",
+                                 "promotion changed an unselected field")
         expected = sources.documents(stream)
         for obj in expected:
             if obj["kind"] not in ("Deployment", "StatefulSet"):
@@ -220,6 +225,9 @@ def academy_jobs(run, root, bundles, discovery):
     comparison = json.loads(run("diff", "--base", root / "tartan-base-release", "--head", root / "tartan-release",
                                 "--desired", "--format", "json"))
     review_rotation(comparison, *builds)
+    reject_app_promotion(run, root / "tartan-base-release", root / "tartan-release",
+                         root / "tartan-unreviewed-config",
+                         "promotion must preserve the reviewed program, resources and permissions")
     pinned_tartan(run, root, bundles["tartan"], discovery)
 
 

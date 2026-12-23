@@ -320,7 +320,7 @@ export PATH="$PWD/work/api-bin:$PATH"
 cuenv task gitopsTest
 ```
 
-The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/05c31c44aaa25f3aa0496b42bbe2f1fd4ed5fe3a/projects)
+The test uses the [Academy source](https://github.com/rawkode-academy/rawkode-academy/tree/b49e76fb8cb0672cd99a3382fa6a129a701ac013/projects)
 and [Waddle source](https://github.com/waddle-social/waddle/tree/09208bb21aaba76767b4c5cb7b3f27a190c4060e/infrastructure/waddle.cloud/gitops)
 at fixed commits. These are the four inventories under test.
 
@@ -393,8 +393,8 @@ It preserves the publication boundaries of the three workflows.
 
 | Workflow | Flux CLI | What the rehearsal publishes |
 | --- | --- | --- |
-| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/05c31c44aaa25f3aa0496b42bbe2f1fd4ed5fe3a/.github/workflows/rawkode-cloud.yml) | 2.10.2 | 23 objects at `./` and seven at `./config` in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
-| [Tartan](https://github.com/rawkode-academy/rawkode-academy/blob/05c31c44aaa25f3aa0496b42bbe2f1fd4ed5fe3a/.github/workflows/tartan-container.yml) | 2.10.2 | Two 21-object releases in `rawkode-academy/tartan/gitops`, tagged with the respective source commits and aliased to `latest`. |
+| [Academy cloud](https://github.com/rawkode-academy/rawkode-academy/blob/b49e76fb8cb0672cd99a3382fa6a129a701ac013/.github/workflows/rawkode-cloud.yml) | 2.10.2 | 23 objects at `./` and seven at `./config` in `rawkode-academy/rawkode-academy/cloud-platform`, tagged with the source commit. The bootstrap digest stays unchanged. |
+| [Tartan](https://github.com/rawkode-academy/rawkode-academy/blob/b49e76fb8cb0672cd99a3382fa6a129a701ac013/.github/workflows/tartan-container.yml) | 2.10.2 | Two 21-object releases in `rawkode-academy/tartan/gitops`, tagged with the respective source commits and aliased to `latest`. |
 | Waddle Next | 2.8.5 | Two successive releases of a single ConfigMap at `waddle-social/waddle/gitops-waddle-next-server-image:latest`. |
 
 Tartan's three app image references use the same Git commit tag. The
@@ -445,17 +445,24 @@ digests. Each promotion and rollback must advance the WaddleServer generation
 by one while preserving all 21 UIDs. The controller has named write access
 and cannot list Secrets in the workload namespace.
 
-A separate private API exercises a Tartan configuration change. Between the
-[base revision](https://github.com/rawkode-academy/rawkode-academy/tree/06c2c8f7b0e04ec6c9d3f4b4b2af882122814f42/projects/tartan/gitops)
-and the pinned Academy revision, the rehearsal configuration enabled
-GitHub usernames. Kustomize hashes its contents into the ConfigMap name
-and changes the Deployment's volume reference. `aps diff --desired` must
-show exactly the three app image changes, the telemetry revision,
+### Review a Tartan configuration change
+
+Between the
+[base revision](https://github.com/rawkode-academy/rawkode-academy/tree/05c31c44aaa25f3aa0496b42bbe2f1fd4ed5fe3a/projects/tartan/gitops)
+and the pinned Academy revision, [`rehearsal.cue`](https://github.com/rawkode-academy/rawkode-academy/blob/b49e76fb8cb0672cd99a3382fa6a129a701ac013/projects/tartan/gitops/rehearsal.cue#L48)
+adds `cuenv-build@v0.7.0`. Both Kustomize roots still have 21 objects.
+The content hash in the generated ConfigMap name changes, along with the
+Deployment's volume reference. After the release job supplies its image
+and revision, `aps diff --desired` must show exactly the three app
+image changes, the telemetry revision,
 the volume reference and the old and new ConfigMap. The native controller's
 named permissions for `create`, `list` and `patch` must move to the new name.
-Review this permission change before approving the release.
+The lab attempts to publish this change with the application's
+[image and revision parameters](../../compatibility/gitops/academy.parameters.json).
+The command must fail and leave no output directory. Review the new
+configuration and permissions before approving a new baseline.
 
-The lab supplies a Flux owner for the complete Tartan root. Its Role
+On a separate private API, the lab supplies a Flux owner for the Tartan root. Its Role
 allows named patch and create because Kubernetes checks both permissions
 on a first apply. A collection POST, an unrelated patch, a Secret read
 and deletion of the engine must all return HTTP 403.
@@ -470,6 +477,8 @@ server. It verifies every declared field, including every container image,
 the configuration data and its volume reference. It cannot verify persistent
 volume binding, secret materialization or application readiness. Keep workload
 health checks in the deployment environment.
+
+### Rehearsal boundaries
 
 The controller tests extract verified executables from pinned Docker
 images. Set `APSIDES_FLUX_BIN` to a directory of pinned binaries to reuse
