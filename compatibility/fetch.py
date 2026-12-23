@@ -19,7 +19,9 @@ def fetch(cache, name, url):
     if path.exists():
         verify(path.read_bytes(), name)
         return
-    with urllib.request.urlopen(url, timeout=60) as response:
+    # Some chart hosts refuse urllib's default agent. The digest decides what is accepted.
+    request = urllib.request.Request(url, headers={"User-Agent": "apsides-compatibility"})
+    with urllib.request.urlopen(request, timeout=60) as response:
         data = verify(response.read(100 * 1024 * 1024), name)
     with tempfile.TemporaryDirectory(dir=cache) as directory:
         tmp = Path(directory) / name
