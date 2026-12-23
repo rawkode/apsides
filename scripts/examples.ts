@@ -209,8 +209,32 @@ function check(program: string, artifact: string, digest: string) {
     assert.notEqual(conflict.status, 0);
     assert.match(conflict.stderr, /cannot be used with/);
   }
+  if (program === "examples/autoscaling/program.tsx") {
+    const release = cli("render", "--artifact", artifact, "--profile", "application", "--format", "json");
+    const resource = (kind: string) => release.items.find((item: {kind: string}) => item.kind === kind);
+    const deployment = resource("Deployment");
+    assert(!Object.hasOwn(deployment.spec, "replicas"));
+    assert.equal(resource("HorizontalPodAutoscaler").spec.scaleTargetRef.name, deployment.metadata.name);
+    // Reintroducing a fixed writer or blocking all voluntary evictions must
+    // also fail when reviewing rendered manifests without author code.
+    deployment.spec.replicas = 3;
+    resource("PodDisruptionBudget").spec.minAvailable = "67%";
+    const input = JSON.stringify(release, null, 2);
+    const denied = spawnSync(aps, ["lint", "--file", "-", "--profile", "application"],
+      {input, encoding: "utf8"});
+    assert.equal(denied.status, 1, denied.stderr);
+    const report = JSON.parse(denied.stdout);
+    assert.equal(report.status, "denied");
+    assert.deepEqual(report.findings.map((f: {policy: string}) => f.policy).sort(),
+      ["availability/disruption-budgets", "availability/replica-ownership"]);
+    for (const finding of report.findings) {
+      const field = finding.policy === "availability/replica-ownership" ? "replicas" : "minAvailable";
+      assert.equal(finding.path, "spec." + field);
+      assert.ok(input.split("\n")[finding.source.line - 1]?.includes('"' + field + '"'));
+    }
+  }
   if (program === "examples/workloads/program.tsx") {
-    const lint = cli("lint", "--artifact", artifact, "--profile", "production");
+    const lint = cli("lint", "--artifact", artifact, "--profile", "application");
     assert.equal(lint.status, "passed");
     assert.equal(lint.irDigest, digest);
     const project = join(work, "schedule-denial");
