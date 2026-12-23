@@ -7,6 +7,7 @@ import { writeOutput } from "./bun-child.ts";
 import { generateCrdTypes } from "./crds.ts";
 import type { Schema } from "./kubernetes.ts";
 import { parseCanonicalLock, writeSourceLock } from "./source-lock.ts";
+import { InputError, Parameters } from "./parameters.ts";
 
 type ObjectValue = Record<string, unknown>;
 interface Mapping {
@@ -23,9 +24,9 @@ interface Request {
   manifests: string;
   discovery?: string;
   normalize?: boolean;
+  parameters?: unknown;
   domain: { id: string; namespace: string; controlNamespace: string; policyRef: string; clusterBinding: string };
 }
-class InputError extends Error {}
 const fail = (message: string): never => { throw new InputError(message); };
 const sha = (value: string) => "sha256:" + createHash("sha256").update(value).digest("hex");
 const object = (value: unknown): value is ObjectValue => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -210,7 +211,8 @@ export async function importProject(directory: string, request: Request) {
   const {registry, definitions} = await mappings([...objects(request.discovery ?? ""), ...resources.filter(isCrd)]);
   const changes: Change[] = [];
   const used = new Map<string, { name: string; mapping: Mapping; fields: Set<string> }>();
-  const bindings = new Set(["Controller", "Json"]);
+  const parameters = new Parameters(request.parameters);
+  const bindings = new Set(["Controller", "Json", "ReleaseValues"]);
   const identities = new Set<string>();
   const nodes: string[] = [];
   for (const [index, resource] of resources.entries()) {
@@ -246,12 +248,20 @@ export async function importProject(directory: string, request: Request) {
       used.set(key, component);
     }
     for (const field of Object.keys(body)) component.fields.add(field);
-    const props = Object.entries({ metadata, ...body }).map(([name, value]) => attribute(name, value, 6));
+    const props = parameters.attributes(resource, { metadata, ...body });
     nodes.push(`    <${component.name}\n${props.join("\n")}\n    />`);
   }
   const imports: string[] = [];
   const declarations: string[] = [];
   const modules: string[] = [];
+  const values = parameters.finish();
+  if (values) {
+    const file = join(directory, "release.values.json");
+    await writeFile(file, values.json, { flag: "wx" });
+    modules.push(file);
+    imports.push('import releaseInput from "./release.values.json";');
+    declarations.push(...values.declarations);
+  }
   for (const { name, mapping, fields } of used.values()) {
     const { apiVersion, kind, scope, plural, crd } = mapping;
     let path: string;

@@ -56,6 +56,64 @@ force ownership or implement controller deletion. Use the appropriate owner
 for those operations. `aps render` rejects programs with runtime-only behavior.
 `--format json` emits a `v1/List`.
 
+## Let CI change release values
+
+Tartan runs the same release in its OAuth key preparation and web containers.
+A job should update both together. Use
+[`academy.parameters.json`](../../compatibility/gitops/academy.parameters.json)
+to bind both exact image fields to one value. Install the
+[rehearsal tools](#academy-and-waddle-rehearsal) and run these commands from
+the Apsides checkout. Use a fresh directory for each rehearsal.
+
+```sh
+cuenv task gitopsFixtures
+python3 -B compatibility/gitops_check.py --output work/rehearsal
+kubectl kustomize work/rehearsal/academy/projects/tartan/gitops > work/tartan.yaml
+target/debug/aps import --file work/tartan.yaml --id tartan --namespace tartan \
+  --parameters compatibility/gitops/academy.parameters.json \
+  --api-resources work/rehearsal/schemas.json --directory work/tartan
+```
+
+The rehearsal supplies the matching ExternalSecret and HTTPRoute definitions.
+Inspect `academy-project` and `waddle-project` under the output directory
+for the complete imported projects. The `-checkout` directories show what
+changed for the synthetic promotions. Keep these lab outputs out of Git.
+
+Each parameter has one or more targets. Each target names an API version,
+kind, namespace (omit for a cluster resource), name and JSON Pointer.
+Use the namespace the importer assigns to objects without one. The initial
+values must agree. Two parameters cannot own the same field. The importer
+rejects missing targets, object identity fields, Secrets and CRD schemas.
+It preserves unselected fields even when their contents match.
+
+The project now includes `release.values.json`, an ordinary source input
+with a digest in the lock. Commit that file with the TSX and lock. It holds
+public configuration only. A promotion job can edit it with a JSON tool
+using an image reference supplied by the release build.
+
+```sh
+set -eu
+: "${TARTAN_IMAGE:?set a reviewed image reference including its digest}"
+aps=target/debug/aps
+entry=work/tartan/program.tsx
+values=work/tartan/release.values.json
+"$aps" compile --source "$entry" --output work/before
+jq --arg image "$TARTAN_IMAGE" '.TARTAN_IMAGE = $image' "$values" > "$values.next"
+mv "$values.next" "$values"
+"$aps" lock --source "$entry" --refresh
+"$aps" compile --source "$entry" --output work/after
+"$aps" diff --base work/before --head work/after --desired
+"$aps" lint --artifact work/after --profile gitops
+"$aps" render --artifact work/after > work/candidate.yaml
+```
+
+Require the two expected image paths and unchanged permissions in the diff.
+Use a clean checkout and check the lock diff so a refresh cannot silently
+accept unrelated source edits. The [Waddle mapping](../../compatibility/gitops/waddle.parameters.json)
+binds the release ConfigMap to the server and three extension digests.
+It targets the fully substituted manifests. Preserve the ordering of the
+extension modules and verify the expected names before a promotion.
+
 ## Include platform APIs
 
 Pass `--api-resources work/apis.yaml` with the rendered bundle. Supply served
@@ -174,8 +232,8 @@ rechecks the files and uses the local Rust test binary. With build inputs
 cached, this run needs neither Docker nor an external service.
 
 Synthetic substitutions exercise Waddle's placeholder digest rejection.
-The lab edits the Tartan and Waddle release coordinates in TSX, refreshes
-the locks and recompiles. The comparison allows only the expected paths
+The lab edits the Tartan and Waddle JSON values, refreshes the locks and
+recompiles. The comparison requires identical TSX, only the expected paths
 and requires unchanged permissions. It applies the candidate objects,
 checks their identities and generations, restores the previous objects
 and verifies their data. The Waddle ConfigMap precedes the consuming

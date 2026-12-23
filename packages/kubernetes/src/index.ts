@@ -4,7 +4,8 @@ export {
 } from "./runtime.ts";
 export { HttpService, httpService, type HttpServiceProps } from "./http-service.ts";
 export {
-  definePolicy, evaluatePolicies, policies, policyProfiles, requireLabels,
+  definePolicy, evaluatePolicies, policies, policyProfiles, requireLabels, isPinnedImage, pinnedImage,
+  type PinnedImage,
   type KubernetesPolicy, type PolicyContext, type PolicyFinding, type PolicyResource,
 } from "./policies.ts";
 export type {

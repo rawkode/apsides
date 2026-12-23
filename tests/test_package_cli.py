@@ -32,6 +32,8 @@ class PackageCliTests(unittest.TestCase):
         self.assertIn("packages/compiler/src/compiler.ts", files)
         self.assertIn("packages/compiler/src/crds.ts", files)
         self.assertIn("packages/compiler/src/source-lock.ts", files)
+        self.assertIn("packages/compiler/src/parameters.ts", files)
+        self.assertIn("packages/compiler/src/values.ts", files)
         self.assertIn("packages/kubernetes/src/model.ts", files)
         self.assertIn("scripts/runtime-base/reference", files)
         self.assertIn("crates/packaging/build.rs", files)

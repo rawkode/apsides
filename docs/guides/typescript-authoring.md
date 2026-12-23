@@ -31,6 +31,31 @@ After editing `program.tsx`, review your diff and run
 fresh clone of the project, `aps prepare --directory .` restores the
 ignored editor modules from the lock.
 
+## Supply release data
+
+Keep nonsecret release inputs in a local file ending in `.values.json`.
+Use a flat JSON object containing strings, booleans or safe integers.
+Write integers in decimal without a fraction or exponent to avoid silent rounding.
+Names start with a letter and use letters, digits and underscores.
+The editor offers completion on the keys and infers the type of each value.
+The [guardrails example](../../examples/guardrails/program.tsx) uses this
+pattern with a digest-pinned container image.
+
+```ts
+import { pinnedImage } from "@apsides/kubernetes";
+import release from "./release.values.json";
+
+const image = pinnedImage(release.image);
+```
+
+Pass `image` to `HttpService` or a container. The helper checks for a
+nonzero sha256 digest. Verify image provenance separately. The values file
+is an explicit build input. List it in `aps lock --modules` alongside the
+other modules when adding it. Subsequent edits use `aps lock --refresh`.
+An unchanged TSX file with different values produces different provenance.
+Use [import parameters](gitops.md#let-ci-change-release-values) to extract
+shared values from an existing release.
+
 ## Use the same HTTP defaults in a component
 
 ```tsx

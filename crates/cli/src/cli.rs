@@ -167,6 +167,9 @@ pub struct Import {
     /// Local YAML or JSON containing CRDs or Kubernetes `APIResourceList` documents.
     #[arg(long)]
     pub api_resources: Option<PathBuf>,
+    /// Bind named release values to reviewed object identities and JSON Pointers.
+    #[arg(long)]
+    pub parameters: Option<PathBuf>,
     /// Report and omit optional null fields and quote numeric quantities on built-in objects.
     #[arg(long)]
     pub normalize: bool,

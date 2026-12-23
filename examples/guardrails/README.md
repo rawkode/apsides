@@ -1,6 +1,9 @@
 # A small site with platform checks
 
 The site serves HTTP on port 8080 as UID 101. Two replicas share a Service.
+The public image reference lives in [release.values.json](release.values.json).
+The program uses `pinnedImage(release.image)` to validate the digest before
+constructing the Deployment. Refresh the lock after reviewing a new digest.
 A disruption budget keeps one available during voluntary disruptions.
 The namespace enforces the restricted Pod Security Standard. A NetworkPolicy
 allows ingress from Pods in the namespace and denies egress when the cluster's

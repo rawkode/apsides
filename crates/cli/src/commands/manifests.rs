@@ -97,13 +97,20 @@ pub fn import(arguments: &cli::Import) -> Result<()> {
         read(&arguments.file)?
     };
     let discovery = arguments.api_resources.as_deref().map(read).transpose()?;
-    let input = json!({
+    let mut input = json!({
         "manifests": manifests, "discovery": discovery, "normalize": arguments.normalize,
         "domain": {
             "id": arguments.id, "namespace": arguments.namespace, "controlNamespace": arguments.control_namespace,
             "clusterBinding": arguments.cluster_binding, "policyRef": arguments.policy_ref
         }
     });
+    if let Some(path) = &arguments.parameters {
+        let parameters = compiler_core::parse_strict(&read(path)?)?;
+        if !parameters.is_object() {
+            return Err("expected an object mapping parameter names to fields".into());
+        }
+        input["parameters"] = parameters;
+    }
     let (plan, changes) = init::create(&directory, |stage| {
         driver("import", Some(stage), &input)?;
         let validated = compile::plan(&stage.join("program.tsx"), arguments.diagnostics)?;
@@ -117,11 +124,15 @@ pub fn import(arguments: &cli::Import) -> Result<()> {
         }
         Ok((validated, changes))
     })?;
-    report::emit(&json!({
+    let mut receipt = json!({
         "status": "imported", "directory": directory, "entry": "program.tsx",
         "resources": plan.ir.resources.len(), "irDigest": plan.ir_digest, "normalizations": changes,
         "sourceLock": "apsides.lock.json", "productionReady": false
-    }))
+    });
+    if arguments.parameters.is_some() {
+        receipt["values"] = json!("release.values.json");
+    }
+    report::emit(&receipt)
 }
 
 fn static_objects(plan: &CompiledPlan) -> Result<Vec<&Value>> {

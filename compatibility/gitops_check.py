@@ -1,5 +1,6 @@
 """Rehearse the pinned Academy and Waddle releases without production access."""
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from gitops import api, native, sources
@@ -41,34 +43,42 @@ def review_normalizations(name, changes, requested):
 
 
 def candidate(run, checkout, artifact, name, rendered, original_digest):
-    """Model the release job editing only approved coordinates in locked TSX."""
+    """Edit only the shared values data, then independently predict API changes."""
     if name == "bootstrap":
         return [], None
     source = checkout / "program.tsx"
-    text = source.read_text()
+    source_bytes = source.read_bytes()
+    data = checkout / "release.values.json"
+    values = json.loads(data.read_bytes())
+    desired = copy.deepcopy(rendered)
     if name == "academy":
         image = "ghcr.io/rawkode-academy/tartan"
-        edits = [(image + ":latest", image + "@sha256:" + hashlib.sha256(b"test-only:tartan").hexdigest(), 2)]
+        if values != {"TARTAN_IMAGE": image + ":latest"}:
+            raise ValueError("unexpected Academy parameters")
+        values["TARTAN_IMAGE"] = image + "@sha256:" + hashlib.sha256(b"test-only:tartan").hexdigest()
+        [app] = [o for o in desired if o["kind"] == "Deployment" and o["metadata"]["name"] == "tartan"]
+        pod = app["spec"]["template"]["spec"]
+        for kind in ("containers", "initContainers"):
+            pod[kind][0]["image"] = values["TARTAN_IMAGE"]
         expected = {("Deployment", "tartan"): {"/spec/template/spec/containers/0/image",
                                               "/spec/template/spec/initContainers/0/image"}}
     else:
-        config = next(o for o in rendered if o["kind"] == "ConfigMap" and
-                      o["metadata"]["name"] == "waddle-next-server-image")
-        edits = []
-        for key, value in config["data"].items():
+        [config] = [o for o in desired if o["kind"] == "ConfigMap"
+                    and o["metadata"]["name"] == "waddle-next-server-image"]
+        [server] = [o for o in desired if o["kind"] == "WaddleServer"]
+        if values != config["data"]:
+            raise ValueError("unexpected Waddle parameters")
+        for key in values:
             digest = hashlib.sha256(("revision-two:" + key).encode()).hexdigest()
-            if key.endswith("_GIT_SHA"):
-                edits.append((value, digest[:40], 1))
-            else:
-                edits.append((value, "sha256:" + digest, 2))
+            values[key] = digest[:40] if key.endswith("_GIT_SHA") else "sha256:" + digest
+        config["data"] = values
+        server["spec"]["image"]["digest"] = values["WADDLE_NEXT_SERVER_IMAGE_DIGEST"]
+        for module, key in zip(server["spec"]["extensions"]["modules"], api.EXTENSIONS, strict=True):
+            module["digest"] = values[f"WADDLE_NEXT_EXT_{key}_DIGEST"]
         expected = {("ConfigMap", config["metadata"]["name"]): {"/data"},
                     ("WaddleServer", "waddle"): {"/spec/image/digest",
                                                  *(f"/spec/extensions/modules/{i}/digest" for i in range(3))}}
-    for old, new, occurrences in edits:
-        if text.count(json.dumps(old)) != occurrences:
-            raise ValueError(f"{name} changed its release inputs")
-        text = text.replace(json.dumps(old), json.dumps(new))
-    source.write_text(text)
+    data.write_text(json.dumps(values, indent=2) + "\n")
     run("lock", "--source", source, "--refresh")
     output = artifact.with_name(name + "-candidate")
     revision = json.loads(run("compile", "--source", source, "--output", output))
@@ -81,10 +91,7 @@ def candidate(run, checkout, artifact, name, rendered, original_digest):
             {(c["kind"], c["name"]): set(c["paths"]) for c in delta["changes"]} != expected):
         raise ValueError(f"unexpected {name} release diff")
     updated = json.loads(run("render", "--artifact", output, "--format", "json"))["items"]
-    expected_json = json.dumps(rendered)
-    for old, new, _ in edits:
-        expected_json = expected_json.replace(json.dumps(old), json.dumps(new))
-    if canonical(updated) != canonical(json.loads(expected_json)):
+    if source.read_bytes() != source_bytes or canonical(updated) != canonical(desired):
         raise ValueError(f"{name} candidate changed unrelated fields")
     changed = [obj for obj in updated if (obj["kind"], obj["metadata"]["name"]) in expected]
     return changed, native.Plan(json.loads((output / "ir.json").read_text()), revision["irDigest"])
@@ -122,7 +129,8 @@ def check(aps, root, name, bundle, discovery):
     artifact = root / (name + "-artifact")
     stream = "\n---\n".join(bundle.values())
     requested = sources.documents(stream)
-    options = ["--normalize"] if name == "bootstrap" else []
+    options = ["--normalize"] if name == "bootstrap" else [
+        "--parameters", ROOT / f"compatibility/gitops/{name}.parameters.json"]
     imported = json.loads(run("import", "--id", name, "--directory", project,
                               "--api-resources", discovery, *options, data=stream))
     review_normalizations(name, imported["normalizations"], requested)
@@ -131,6 +139,10 @@ def check(aps, root, name, bundle, discovery):
     checkout.mkdir()
     for source in ("apsides.lock.json", "program.tsx", "tsconfig.json", ".gitignore"):
         shutil.copyfile(project / source, checkout / source)
+    if name != "bootstrap":
+        if imported["values"] != "release.values.json":
+            raise ValueError("expected a locked release values file")
+        shutil.copyfile(project / imported["values"], checkout / imported["values"])
     definitions = json.loads(discovery.read_text())
     definitions["items"].extend(obj for obj in requested if obj["kind"] == "CustomResourceDefinition")
     inputs = root / (name + "-schemas.json")
@@ -202,12 +214,17 @@ def main():
     parser.add_argument("--cache", type=Path, default=ROOT / "work/gitops")
     parser.add_argument("--aps", type=Path, default=ROOT / "target/debug/aps")
     parser.add_argument("--api", action="store_true", help="Start private etcd and kube-apiserver")
+    parser.add_argument("--output", type=Path, help="Keep review projects and artifacts in a fresh directory")
     args = parser.parse_args()
     kubectl = shutil.which("kubectl")
     if kubectl is None:
         raise RuntimeError("provide kubectl from scripts/fleet_api_tools.sh on PATH")
-    with tempfile.TemporaryDirectory(prefix="apsides-gitops-") as temp:
-        root = Path(temp)
+    with ExitStack() as stack:
+        if args.output:
+            root = args.output.resolve()
+            root.mkdir(mode=0o700)
+        else:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="apsides-gitops-")))
         bundles = list(sources.projects(args.cache, Path(kubectl).resolve(), root))
         objects = [doc for _, bundle in bundles for text in bundle.values() for doc in sources.documents(text)]
         definitions = sources.definitions(args.cache, objects)

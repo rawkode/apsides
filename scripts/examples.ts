@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { typecheck } from "../packages/compiler/src/typecheck.ts";
 import "./example-types.ts";
 
 const root = resolve(import.meta.dir, "..");
@@ -32,6 +33,7 @@ function expectPolicyDenial(program: string) {
     .replace("runAsNonRoot: true", "runAsNonRoot: false"));
   writeFileSync(join(project, "apsides.lock.json"), readFileSync(locked));
   writeFileSync(join(project, "rules.ts"), readFileSync("examples/guardrails/rules.ts"));
+  writeFileSync(join(project, "release.values.json"), readFileSync("examples/guardrails/release.values.json"));
   execFileSync(aps, ["lock", "--source", source, "--refresh"]);
   assert.equal(json(join(project, "apsides.lock.json")).inputs.length, json(locked).inputs.length);
   const denied = spawnSync(aps, ["check", "--source", source, "--diagnostics"], {encoding: "utf8"});
@@ -124,7 +126,24 @@ const programs = ["examples", "crates/acceptance/programs"].flatMap(base =>
 ).sort();
 const fleet = "examples/fleet/program.tsx";
 const signals = "examples/fleet/signals/program.tsx";
+
+function checkTargetTypes(plan: { targets: Record<string, {input: unknown}> }) {
+  const inputs = Object.values(plan.targets).map(item => item.input);
+  assert(inputs.length > 0);
+  // Check object literals, including nested fields. A stale editor type
+  // should fail for added, missing and changed target fields alike.
+  typecheck({
+    sources: [
+      ["apsides.target.d.ts", readFileSync("examples/fleet/apsides.target.d.ts", "utf8")],
+      ["check.ts", `import type { target } from "./apsides.target.ts";
+const resolved: (typeof target)[] = ${JSON.stringify(inputs)};`],
+    ],
+    imports: [], sdk: [], groups: [{roots: ["/source/check.ts"], context: "fleet target editor contract"}],
+  });
+}
+
 try {
+  execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "-p", "examples"], {stdio: "inherit"});
   for (const program of programs) {
     if (program === fleet || program === signals) continue;
     const artifact = join(work, program.slice(0, -"/program.tsx".length), "artifact");
@@ -133,6 +152,7 @@ try {
   }
   const directory = join(work, "fleet");
   const targets = JSON.parse(execFileSync("python3", ["examples/fleet/demo.py", "--aps", aps, "--output", directory], {encoding: "utf8"}));
+  checkTargetTypes(json(join(directory, "plan.json")));
   for (const target of Object.keys(targets)) {
     check(fleet, join(directory, target, "artifact"), targets[target].irDigest);
   }

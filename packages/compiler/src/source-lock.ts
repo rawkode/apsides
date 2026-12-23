@@ -1,10 +1,12 @@
 import { canonicalString } from "./fixtures.ts";
+import { isValues, parseValues } from "./values.ts";
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 
 const sha256 = (value: Uint8Array): string => createHash("sha256").update(value).digest("hex");
 const order = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
+const sourceModule = (path: string) => /\.(ts|tsx|js|mjs)$/.test(path) || isValues(path);
 
 export const SOURCE_LOCK_SCHEMA = "apsides.dev/source-lock/v1";
 export const MAX_MODULES = 128;
@@ -27,7 +29,7 @@ export const parseCanonicalLock = (text: string): SourceLock => {
     const item = raw as Record<string, unknown>;
     if (Object.keys(item).sort(order).join(",") !== "path,sha256" || typeof item.path !== "string" || typeof item.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(item.sha256)) throw new Error(`invalid source lock input ${index}`);
     const path = normalizeLogical(item.path, `source lock input ${index}`);
-    if (!/\.(ts|tsx|js|mjs)$/.test(path)) throw new Error(`unsupported source module extension: ${path}`);
+    if (!sourceModule(path)) throw new Error(`unsupported source module extension: ${path}`);
     if (seen.has(path)) throw new Error(`duplicate source lock input: ${path}`); seen.add(path);
     return { path, sha256: item.sha256 };
   });
@@ -61,8 +63,10 @@ export const writeSourceLock = async (entryFile: string, moduleFiles: readonly s
       throw new Error(`expected a regular source module within 1 MiB: ${file}`);
     }
     const logical = posix.normalize(relative(root, file).split(sep).join("/"));
-    if (!logical || logical.startsWith("../") || !/\.(ts|tsx|js|mjs)$/.test(logical)) throw new Error(`unsupported source module: ${file}`);
-    return { path: logical, sha256: sha256(await readFile(file)) };
+    if (!logical || logical.startsWith("../") || !sourceModule(logical)) throw new Error(`unsupported source module: ${file}`);
+    const bytes = await readFile(file);
+    if (isValues(logical)) parseValues(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
+    return { path: logical, sha256: sha256(bytes) };
   }));
   inputs.sort((a,b) => order(a.path,b.path));
   const lock = { entry: relative(root, entry).split(sep).join("/"), inputs, schemaVersion: SOURCE_LOCK_SCHEMA };

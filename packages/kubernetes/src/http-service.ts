@@ -1,5 +1,5 @@
 import type { Container } from "./api/core/v1.ts";
-import { isPinnedImage, isPositiveQuantity } from "./policies.ts";
+import { isPinnedImage, isPositiveQuantity, type PinnedImage } from "./policies.ts";
 import {
   Deployment, Service, makeElement,
   type ApsidesElement, type DeploymentProps, type ServiceProps,
@@ -11,7 +11,7 @@ export interface HttpServiceProps {
   readonly namespace: string;
   /** Additional labels are never part of the immutable selector. */
   readonly labels?: Readonly<Record<string, string>>;
-  readonly image: `${string}@sha256:${string}`;
+  readonly image: PinnedImage;
   readonly containerPort: number;
   /** The Service listens on port 80 by default. */
   readonly servicePort?: number;

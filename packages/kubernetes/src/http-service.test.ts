@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  Controller, HttpService, httpService, policies, policyProfiles,
+  Controller, HttpService, httpService, policies, policyProfiles, isPinnedImage, pinnedImage,
   type ApsidesIR, type HttpServiceProps,
 } from "./index.ts";
 import { renderExport } from "./compiler.ts";
@@ -12,6 +12,13 @@ const props = {
   readinessPath: "/ready",
   resources: {requests: {cpu: "25m", memory: "32Mi"}, limits: {memory: "128Mi"}},
 } satisfies HttpServiceProps;
+assert.equal(pinnedImage(props.image), props.image);
+assert(isPinnedImage(`localhost:5000/team/api:v2@sha256:${"b".repeat(64)}`));
+for (const invalid of ["repo:latest", "invalid " + props.image, "https://" + props.image,
+  "repo@sha256:" + "0".repeat(64), props.image + "@extra"]) {
+  assert(!isPinnedImage(invalid));
+  assert.throws(() => pinnedImage(invalid), /non-placeholder sha256/);
+}
 const source = {fileName: "apsides:/source/program.tsx", lineNumber: 13, columnNumber: 5};
 const compile = (spec: HttpServiceProps) => renderExport(jsxDEV(Controller, {
   id: "test", namespace: spec.namespace, controlNamespace: "apsides-system",

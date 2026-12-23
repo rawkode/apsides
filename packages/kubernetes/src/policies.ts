@@ -221,9 +221,19 @@ const podSecurity = definePolicy("security/pods", ({resource, deny}) => {
 
 const digest = /^sha256:[a-f0-9]{64}$/;
 const isPinned = (value: unknown) => typeof value === "string" && digest.test(value) && !value.endsWith("0".repeat(64));
-export function isPinnedImage(value: unknown): boolean {
+export type PinnedImage = `${string}@sha256:${string}`;
+
+/** Narrow a configuration value to an image reference with a nonzero digest. */
+export function isPinnedImage(value: unknown): value is PinnedImage {
   const parts = typeof value === "string" ? value.split("@") : [];
-  return parts.length === 2 && !!parts[0] && isPinned(parts[1]);
+  const name = parts[0];
+  return parts.length === 2 && !!name && !/\s|\/\/|^\/|\/$/.test(name) && isPinned(parts[1]);
+}
+
+/** Validate a string from a locked values file before using it in a component. */
+export function pinnedImage(value: string): PinnedImage {
+  if (!isPinnedImage(value)) throw new Error("expected an image with a non-placeholder sha256 digest");
+  return value;
 }
 const pinnedImages = definePolicy("supply-chain/images", ({resource, deny}) => {
   const pod = podOf(resource);

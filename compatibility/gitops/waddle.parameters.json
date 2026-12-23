@@ -1,0 +1,75 @@
+{
+  "WADDLE_NEXT_SERVER_GIT_SHA": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "waddle-next-server-image",
+      "path": "/data/WADDLE_NEXT_SERVER_GIT_SHA"
+    }
+  ],
+  "WADDLE_NEXT_SERVER_IMAGE_DIGEST": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "waddle-next-server-image",
+      "path": "/data/WADDLE_NEXT_SERVER_IMAGE_DIGEST"
+    },
+    {
+      "apiVersion": "waddle.social/v1alpha1",
+      "kind": "WaddleServer",
+      "namespace": "waddle-next",
+      "name": "waddle",
+      "path": "/spec/image/digest"
+    }
+  ],
+  "WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "waddle-next-server-image",
+      "path": "/data/WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST"
+    },
+    {
+      "apiVersion": "waddle.social/v1alpha1",
+      "kind": "WaddleServer",
+      "namespace": "waddle-next",
+      "name": "waddle",
+      "path": "/spec/extensions/modules/0/digest"
+    }
+  ],
+  "WADDLE_NEXT_EXT_GITHUB_DIGEST": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "waddle-next-server-image",
+      "path": "/data/WADDLE_NEXT_EXT_GITHUB_DIGEST"
+    },
+    {
+      "apiVersion": "waddle.social/v1alpha1",
+      "kind": "WaddleServer",
+      "namespace": "waddle-next",
+      "name": "waddle",
+      "path": "/spec/extensions/modules/1/digest"
+    }
+  ],
+  "WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "namespace": "flux-system",
+      "name": "waddle-next-server-image",
+      "path": "/data/WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST"
+    },
+    {
+      "apiVersion": "waddle.social/v1alpha1",
+      "kind": "WaddleServer",
+      "namespace": "waddle-next",
+      "name": "waddle",
+      "path": "/spec/extensions/modules/2/digest"
+    }
+  ]
+}

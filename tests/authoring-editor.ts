@@ -13,6 +13,7 @@ const apps = 'import { Deployment } from "@apsides/kubernetes/apps/v1.ts";\n';
 const net = 'import { NetworkPolicy } from "@apsides/kubernetes/networking.k8s.io/v1.ts";\n';
 const policy = 'import { resourcePolicy, policies } from "@apsides/kubernetes";\n';
 const http = 'import { HttpService, httpService, type HttpServiceProps } from "@apsides/kubernetes";\n';
+const release = 'import values from "./editor.values.json";\n';
 const metadata = 'metadata={{ name: "test", namespace: "default" }}';
 
 function verify(project: string) {
@@ -22,16 +23,20 @@ function verify(project: string) {
   const parsed = ts.parseJsonConfigFileContent(file.config, ts.sys, project, undefined, config);
   assert.deepEqual(parsed.errors, []);
   const probe = join(project, "editor-probe.tsx");
+  const values = join(project, "editor.values.json");
+  const configData = JSON.stringify({image: "repo@sha256:" + "a".repeat(64), replicas: 2});
   let version = 0;
   let source = "";
   const service = ts.createLanguageService({
     ...ts.sys,
+    fileExists: name => name === values || ts.sys.fileExists(name),
+    readFile: name => name === values ? configData : ts.sys.readFile(name),
     getCurrentDirectory: () => project,
     getCompilationSettings: () => parsed.options,
     getScriptFileNames: () => [...parsed.fileNames, probe],
     getScriptVersion: name => name === probe ? String(version) : "0",
     getScriptSnapshot(name) {
-      const text = name === probe ? source : ts.sys.readFile(name);
+      const text = name === probe ? source : name === values ? configData : ts.sys.readFile(name);
       return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
     },
     getDefaultLibFileName: ts.getDefaultLibFilePath,
@@ -48,6 +53,10 @@ function verify(project: string) {
   }
   try {
     assert.deepEqual(service.getSemanticDiagnostics(join(project, "program.tsx")).map(d => d.code), []);
+    assert.deepEqual(diagnostics(release + http + 'import { pinnedImage } from "@apsides/kubernetes";\n' +
+      'const image: HttpServiceProps["image"] = pinnedImage(values.image);'), []);
+    assert(diagnostics(release + 'const replicas: number = values.image;').includes(2322));
+    assert(diagnostics(release + "values.unknown;").includes(2339));
     assert.deepEqual(diagnostics(cnpg + `const spec: ClusterSpec = { instances: 1, storage: { size: "1Gi" } };
       export default <Cluster ${metadata} spec={spec} />;`), []);
     const completed: Record<string, readonly string[]> = {};
@@ -59,6 +68,7 @@ function verify(project: string) {
       ["network", net + `const x = <NetworkPolicy ${metadata} spec={{ /*cursor*/ }} />;`, ["podSelector", "egress", "ingress", "policyTypes"]],
       ["lifecycle", apps + "const x = <Deployment /*cursor*/ />;", ["metadata", "spec", "deletionPolicy", "rolloutOn"]],
       ["http", http + "const x = <HttpService /*cursor*/ />;", ["containerPort", "readinessPath", "resources", "rolloutOn"]],
+      ["release", release + "values./*cursor*/", ["image", "replicas"]],
       ["http-requests", http + "const x = <HttpService resources={{requests: {/*cursor*/}}} />;", ["cpu", "memory"]],
       ["http-deployment", http + "declare const config: HttpServiceProps; httpService(config).deployment.spec./*cursor*/", ["replicas", "template", "strategy"]],
       ["policy", policy + "policies./*cursor*/", ["podSecurity", "leastPrivilege", "pinnedImages", "serviceSelectors"]],

@@ -155,7 +155,8 @@ EXTENSIONS = ("AI_CHATBOT", "GITHUB", "JEV_JUDGMENTS")
 
 def check_coordinates(release, server):
     modules = server["spec"]["extensions"]["modules"]
-    if ([m["digest"] for m in modules] != [release["data"][f"WADDLE_NEXT_EXT_{key}_DIGEST"] for key in EXTENSIONS] or
+    if ([m["name"] for m in modules] != [key.lower().replace("_", "-") for key in EXTENSIONS] or
+            [m["digest"] for m in modules] != [release["data"][f"WADDLE_NEXT_EXT_{key}_DIGEST"] for key in EXTENSIONS] or
             server["spec"]["image"]["digest"] != release["data"]["WADDLE_NEXT_SERVER_IMAGE_DIGEST"]):
         raise ValueError("Waddle release substitutions changed")
 

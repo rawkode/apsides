@@ -46,6 +46,7 @@ export function typecheck(request: CheckRequest): void {
     allowJs: true,
     checkJs: true,
     allowImportingTsExtensions: true,
+    resolveJsonModule: true,
     noUncheckedSideEffectImports: true,
     noEmit: true,
     verbatimModuleSyntax: true,
