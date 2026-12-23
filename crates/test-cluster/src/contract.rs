@@ -243,7 +243,7 @@ fn seeded_key(
     })
 }
 
-/// The local image serves one fixed HTTP endpoint. A port in a shared Pod
+/// The local image serves two fixed HTTP endpoints. A port in a shared Pod
 /// network namespace cannot establish which of several containers is ready.
 fn fixture_readiness(container: &Value, count: usize) -> bool {
     let Some(probe) = container.get("readinessProbe") else {
@@ -257,16 +257,22 @@ fn fixture_readiness(container: &Value, count: usize) -> bool {
         || get.get("host").is_some()
         || get.get("httpHeaders").is_some()
         || get.get("scheme").is_some_and(|scheme| scheme != "HTTP")
-        || get.get("path").is_some_and(|path| path != "/")
     {
         return false;
     }
-    get["port"] == 8080
+    // Keep production probes intact. The PostgREST response in the test
+    // image simulates a successful empty query and never opens a database.
+    let expected = match get.get("path").map(Value::as_str) {
+        None | Some(Some("/")) => 8080,
+        Some(Some("/messages?select=id&limit=0")) => 3000,
+        _ => return false,
+    };
+    get["port"] == expected
         || get["port"].as_str().is_some_and(|name| {
             container["ports"].as_array().is_some_and(|ports| {
                 ports.iter().any(|port| {
                     port["name"] == name
-                        && port["containerPort"] == 8080
+                        && port["containerPort"] == expected
                         && port
                             .get("protocol")
                             .is_none_or(|protocol| protocol == "TCP")
@@ -573,6 +579,9 @@ mod tests {
         assert!(fixture_readiness(&container, 1));
         for extra in [
             json!({"port":8081}),
+            json!({"port":3000}),
+            json!({"port":8080,"path":"/messages?select=id&limit=0"}),
+            json!({"port":3000,"path":"/messages?select=id&limit=1"}),
             json!({"port":"other"}),
             json!({"port":8080,"scheme":"HTTPS"}),
             json!({"port":8080,"path":"/flags"}),
@@ -582,6 +591,14 @@ mod tests {
             container["readinessProbe"]["httpGet"] = extra;
             assert!(!fixture_readiness(&container, 1));
         }
+        container["ports"] = json!([{"name":"http","containerPort":3000}]);
+        container["readinessProbe"] = json!({
+            "httpGet":{"port":"http","path":"/messages?select=id&limit=0"}
+        });
+        assert!(fixture_readiness(&container, 1));
+        assert!(!fixture_readiness(&container, 2));
+        container["readinessProbe"]["httpGet"]["port"] = json!(3000);
+        assert!(fixture_readiness(&container, 1));
     }
 
     #[test]

@@ -104,13 +104,20 @@ for i in {1..20}; do
 done
 for i in {1..5}; do
   test "$(wget -q -T 3 -O - http://127.0.0.1:8080/)" = ok
+  test "$(wget -q -T 3 -O - 'http://127.0.0.1:3000/messages?select=id&limit=0')" = '[]'
 done
-exec 3<>/dev/tcp/127.0.0.1/8080
-printf 'GET /flags HTTP/1.0\r\n\r\n' >&3
-IFS= read -r -t 3 status <&3
-test "$status" = $'HTTP/1.0 404 Not Found\r'
-while IFS= read -r -t 3 header <&3 && [[ "$header" != $'\r' ]]; do :; done
-exec 3>&-
+expect_not_found() {
+  exec 3<>"/dev/tcp/127.0.0.1/$1"
+  printf 'GET %s HTTP/1.0\r\n\r\n' "$2" >&3
+  IFS= read -r -t 3 status <&3
+  test "$status" = $'HTTP/1.0 404 Not Found\r'
+  while IFS= read -r -t 3 header <&3 && [[ "$header" != $'\r' ]]; do :; done
+  exec 3>&-
+}
+expect_not_found 8080 /flags
+expect_not_found 8080 '/messages?select=id&limit=0'
+expect_not_found 3000 /
+expect_not_found 3000 '/messages?select=id&limit=1'
 kill -TERM "$pid"
 wait "$pid"
 CHECK
