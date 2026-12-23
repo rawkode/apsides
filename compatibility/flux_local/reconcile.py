@@ -1,12 +1,14 @@
 """Drive a reviewed, local-only Podinfo overlay through all three Flux controllers."""
+from contextlib import contextmanager
 from copy import copy, deepcopy
 from pathlib import PurePosixPath
 import json
+import secrets
 import shutil
 import tarfile
 import time
 
-from contracts import flux_synced
+from contracts import flux_synced, ready
 from lab import require, select
 from pins import PODINFO
 from git_owner import IMAGE, MAIN
@@ -26,6 +28,9 @@ ROUTE = "/apis/gateway.networking.k8s.io/v1/" + BASE + "httproutes/podinfo"
 MARKER = "/api/v1/" + BASE + "configmaps/retired-marker"
 REVIEW = SOURCE_URL + "/review"
 APPS = SYNC + "/apps"
+REQUEST = "reconcile.fluxcd.io/requestedAt"
+# Leave room for the GitRepository's entire 60s fetch and its consumers.
+RECONCILE_TIMEOUT = 120
 
 
 def chart_files(archive):
@@ -129,11 +134,11 @@ def get(api, path):
     return {} if obj.get("kind") == "Status" else obj
 
 
-def until(alive, ready, label, timeout=55):
+def until(alive, condition, label, timeout=55):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         alive()
-        result = ready()
+        result = condition()
         if result and time.monotonic() < deadline:
             alive()
             return result
@@ -142,6 +147,14 @@ def until(alive, ready, label, timeout=55):
 
 
 def observe(api, repo, url, revision, values, marker, *, site=None):
+    # Git and Helm can take longer than a controller's reconcile interval.
+    # Render the immutable revision before opening the live read window.
+    path = sync_spec(site)["path"].removeprefix("./")
+    approved = json.loads(repo.git("show", revision + ":" + path + "/release.yaml"))["spec"]
+    expected = repo.tools.render(repo.tools.root / "podinfo.tgz", APP, values, skip_tests=True)
+    desired = select(expected, "Deployment", APP)["spec"]
+    require(len(expected) == 3 and repo.head() == revision and approved["values"] == values
+            and desired["template"]["spec"]["containers"][0]["image"] == IMAGE, "wrong review")
     paths = (REVIEW, APPS, RELEASE, CHART, MARKER, DEPLOYMENT, SERVICE, ROUTE)
     first = [get(api, path) for path in paths]
     src, sync, release, chart, retired, deployment, service, route = first
@@ -151,13 +164,7 @@ def observe(api, repo, url, revision, values, marker, *, site=None):
         return None
     if any(obj.get("metadata", {}).get("deletionTimestamp") for obj in first):
         return None
-    path = sync_spec(site)["path"].removeprefix("./")
-    approved = json.loads(repo.git("show", revision + ":" + path + "/release.yaml"))["spec"]
     verify_chain(url, revision, approved, src, sync, release, chart, retired, site=site)
-    expected = repo.tools.render(repo.tools.root / "podinfo.tgz", APP, values, skip_tests=True)
-    desired = select(expected, "Deployment", APP)["spec"]
-    require(len(expected) == 3 and repo.head() == revision and approved["values"] == values
-            and desired["template"]["spec"]["containers"][0]["image"] == IMAGE, "wrong review")
     replicas = desired["replicas"]
     if deployment["spec"]["replicas"] != replicas:
         return None
@@ -178,6 +185,19 @@ def observe(api, repo, url, revision, values, marker, *, site=None):
             "version": max(h["version"] for h in release["status"]["history"]), "marker": marker}
 
 
+def wait_for_revision(api, repo, url, revision, values, marker, alive, label):
+    # Report only fixed resource names on timeout.
+    try:
+        return until(alive, lambda: observe(api, repo, url, revision, values, marker), label,
+                     timeout=RECONCILE_TIMEOUT)
+    except TimeoutError as error:
+        waiting = [name for name, path in (("GitRepository", REVIEW), ("HelmChart", CHART),
+                                           ("Kustomization", APPS), ("HelmRelease", RELEASE))
+                   if not ready(get(api, path))]
+        detail = "waiting for " + ", ".join(waiting) if waiting else "no stable approved readback"
+        raise TimeoutError(f"{label} ({detail})") from error
+
+
 def conflict(api, approved):
     # Conflict with an existing manager must be visible without mutating the object.
     prior = get(api, DEPLOYMENT)
@@ -194,8 +214,56 @@ def conflict(api, approved):
             "unverified replica conflict")
 
 
+def refresh(api, path, alive):
+    """Require a successful observation by a running controller, even at the same generation."""
+    before = get(api, path)
+    meta = before["metadata"]
+    kind = before["kind"]
+    require(not meta.get("deletionTimestamp"), f"{kind} terminating during restart")
+    token = secrets.token_hex(16)
+    api.request(path + "?fieldManager=restart-probe", "PATCH",
+                {"metadata": {"uid": meta["uid"], "annotations": {REQUEST: token}}},
+                content_type="application/merge-patch+json")
+
+    def acknowledged():
+        current = get(api, path)
+        now = current.get("metadata", {})
+        require(now.get("uid") == meta["uid"] and now.get("generation") == meta["generation"]
+                and current.get("spec") == before["spec"] and not now.get("deletionTimestamp"),
+                f"{kind} replaced or changed during restart")
+        # Flux can record a handled request on failure. Both checks are necessary.
+        return (now.get("annotations", {}).get(REQUEST) == token and ready(current)
+                and current["status"].get("lastHandledReconcileAt") == token)
+
+    until(alive, acknowledged, f"{kind} did not acknowledge restart with current readiness",
+          timeout=RECONCILE_TIMEOUT)
+    return kind
+
+
+@contextmanager
+def restarted(api, folder):
+    # The original artifact URLs still appear in status after the old file
+    # server stops. Rebuild both artifacts before starting their consumers.
+    with controllers(api, folder / "sources", names=("source-controller",)) as sources:
+        observed = [refresh(api, path, sources) for path in (REVIEW, CHART)]
+        with controllers(api, folder / "consumers", names=("kustomize-controller", "helm-controller")) as consumers:
+            def alive():
+                sources()
+                consumers()
+
+            observed.extend(refresh(api, path, alive) for path in (APPS, RELEASE))
+            yield alive, observed
+
+
 def repair(api, repo, url, promoted, values, alive):
-    # Block old status until the source AND the chart have observed the new revision.
+    def approved(label):
+        return wait_for_revision(api, repo, url, promoted["commit"], values, False, alive, label)
+
+    # The restart itself must preserve the approved rollout. After this
+    # point no reconcile request or forced upgrade may help repair drift.
+    resumed = approved("Flux restart did not converge on the promoted revision")
+    require(all(resumed[k] == promoted[k] for k in ("uids", "generation", "version", "configDigest")),
+            "restart changed the approved workload")
     current = get(api, REVIEW)
     require(current["spec"]["url"] == url, "foreign source")
     changed = get(api, DEPLOYMENT)
@@ -208,13 +276,9 @@ def repair(api, repo, url, promoted, values, alive):
     require(down["spec"]["replicas"] == 1 and down["metadata"]["generation"] == promoted["generation"] + 1,
             "failed to induce drift")
 
-    def recovered():
-        live = get(api, DEPLOYMENT)
-        if live["spec"]["replicas"] != promoted["replicas"]:
-            return False
-        return observe(api, repo, url, promoted["commit"], values, False)
-
-    fresh = until(alive, recovered, "Helm drift not repaired")
+    until(alive, lambda: get(api, DEPLOYMENT)["spec"]["replicas"] == promoted["replicas"],
+          "Helm did not restore the approved replica count")
+    fresh = approved("Flux readback after drift repair did not converge")
     require(fresh["uids"] == promoted["uids"] and fresh["generation"] == promoted["generation"] + 2,
             "controller replaced workload or repeated writes")
     return fresh
@@ -232,18 +296,18 @@ def exercise(api, original, proposal, root):
             require(not flux_synced(get(api, REVIEW), get(api, APPS), get(api, RELEASE), revision,
                                     values, get(api, CHART), namespace=APP), "old green status accepted")
             pair = point(api, url, revision, prior=pair)
-            return until(alive, lambda: observe(api, repo, url, revision, values, marker), "Flux " + message)
+            return wait_for_revision(api, repo, url, revision, values, marker, alive, "Flux " + message)
 
         with controllers(api, root / "controllers") as running:
             initial = reconcile(running, 2, True, "Initial fixture")
             promoted = reconcile(running, 3, False, "Apply approved promotion")
             conflict(api, promoted)
-        with controllers(api, root / "restarted") as running:
+        with restarted(api, root) as (running, observed):
             repaired = repair(api, repo, url, promoted, release["spec"]["values"], running)
             rollback = reconcile(running, 2, False, "Rollback by new commit")
     require(original.head() == proposal.commit and initial["uids"] == promoted["uids"] == rollback["uids"],
             "receipt moved or lifecycle replaced")
     return {"sourceCommit": proposal.commit, "render": proposal.render,
             "steps": [initial, promoted, rollback], "scope": "loopback", "applicationReadiness": "untested",
-            "conflict": 409, "pruned": True, "restart": True, "driftRecovered": repaired["generation"],
+            "conflict": 409, "pruned": True, "restart": observed, "driftRecovered": repaired["generation"],
             "staleRevision": "held"}

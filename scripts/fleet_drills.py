@@ -127,7 +127,8 @@ def check_flux(report):
                                                      "clockRollback", "changedInput"))
             or promotion["readBack"] != "verified" or promotion["effectCount"] != 1
             or promotion["remote"] is not False or r["scope"] != "loopback"
-            or r["conflict"] != 409 or r["pruned"] is not True or r["restart"] is not True
+            or r["conflict"] != 409 or r["pruned"] is not True
+            or r["restart"] != ["GitRepository", "HelmChart", "Kustomization", "HelmRelease"]
             or r["applicationReadiness"] != "untested" or r["staleRevision"] != "held"):
         raise RuntimeError("incomplete Flux evidence")
     first, applied, restored = r["steps"]
