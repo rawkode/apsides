@@ -1,13 +1,13 @@
 # Fleet verification
 
-Run from the repository root with Node 24, npm 11, Java 21, curl and tar.
+Run from the repository root with Bun 1.5.0, Java 21, curl and tar.
 
 ```sh
-npm ci --prefix verification --ignore-scripts --no-audit --no-fund
-node verification/check.mjs
+bun install --cwd verification --frozen-lockfile --ignore-scripts
+bun verification/check.mjs
 ```
 
-Quint 0.35.0 and its transitive dependencies are locked. The full check fetches Apalache 0.62.4 and verifies the release archive's SHA-256 before extraction. For offline use set `APALACHE_TGZ` to a local copy of [that archive](https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz). Supply model names to select a subset. For example, `node verification/check.mjs --simulate profile waves` runs just the deterministic tests and seeded TypeScript simulations for those models. This fast path needs neither Java nor the archive.
+Quint 0.35.0 and its transitive dependencies are locked. The full check fetches Apalache 0.62.4 and verifies the release archive's SHA-256 before extraction. For offline use set `APALACHE_TGZ` to a local copy of [that archive](https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz). Supply model names to select a subset. For example, `bun verification/check.mjs --simulate profile waves` runs just the deterministic tests and seeded TypeScript simulations for those models. This fast path needs neither Java nor the archive.
 
 Every run prints its own ignored directory under `verification/evidence/`. Archive the whole run in CI. It includes tool versions, test logs and Informal Trace Format (ITF) traces, simulation logs, compiled Quint JSON, checker logs and the deliberately broken model's counterexample under `_apalache-out`. The sources of record are the specifications and shared JSON command vectors. Regenerate test runs and traces from those inputs.
 
