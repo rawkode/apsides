@@ -1,4 +1,5 @@
 """Check exactly what a GitOps owner gets from a rendered directory."""
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
@@ -7,6 +8,8 @@ import subprocess
 
 from . import academy, sources
 
+TARTAN_RULES = Path(__file__).with_name("tartan") / "rules.ts"
+
 
 def canonical(objects):
     # Sort complete objects, including their metadata. Arrays inside objects
@@ -14,10 +17,12 @@ def canonical(objects):
     return sorted(json.dumps(obj, separators=(",", ":"), sort_keys=True) for obj in objects)
 
 
-def kustomize(run, artifact, digest, expected, *, policy=None, promotion=None):
+def kustomize(run, artifact, digest, expected, *, policy=None, promotion=None, rules=None):
     """Round-trip the complete owner boundary, including the Kustomize build."""
     stage = artifact.with_name(artifact.name + "-root")
     gate = ["--profile", policy["profile"]] if policy else []
+    if rules:
+        gate.extend(["--rules", rules])
     comparison = None
     if promotion:
         base, parameters = promotion
@@ -90,6 +95,34 @@ def reject_app_promotion(run, base, candidate, blocked, reason):
         raise ValueError(f"application job published {blocked.name}")
 
 
+def reject_tartan_substitutions(run, objects):
+    """A valid digest alone cannot distinguish a lookalike repository."""
+    workloads = [deepcopy(obj) for obj in objects if obj["kind"] in ("Deployment", "StatefulSet")]
+    expected = []
+    for obj in workloads:
+        policy = "academy/tartan-engine" if obj["kind"] == "StatefulSet" else "academy/tartan-release"
+        resource = f"{obj['kind'].lower()}-{academy.NAMESPACE}-{obj['metadata']['name']}"
+        pod = obj["spec"]["template"]["spec"]
+        for field in ("containers", "initContainers"):
+            for index, container in enumerate(pod.get(field, [])):
+                container["image"] = container["image"].replace("@sha256:", "-other@sha256:")
+                expected.append((policy, resource, f"spec.template.spec.{field}[{index}].image"))
+        if obj["metadata"]["name"] == "tartan":
+            pod["containers"][0]["env"][0]["value"] = "latest"
+            expected.append((policy, resource, "spec.template.spec.containers[0].env[0].value"))
+    stream = "\n---\n".join(json.dumps(obj) for obj in workloads)
+    try:
+        run("lint", "--file", "-", "--profile", "gitops", "--rules", TARTAN_RULES, data=stream)
+    except subprocess.CalledProcessError as error:
+        lint = json.loads(error.stdout)
+        findings = [(f["policy"], f["resource"], f["path"]) for f in lint["findings"]]
+        if (error.returncode != 1 or lint["status"] != "denied" or len(findings) != 8
+                or sorted(findings) != sorted(expected)):
+            raise
+    else:
+        raise ValueError("the Academy rules accepted substitute repositories and a floating revision")
+
+
 def pinned_tartan(run, root, stream, discovery):
     """Separate a one-time image review from routine application promotions."""
     app = Path(__file__).with_name("academy.parameters.json")
@@ -119,8 +152,10 @@ def pinned_tartan(run, root, stream, discovery):
         run("lock", "--source", source, "--refresh", "--values-only")
         artifact = root / f"tartan-pinned-{stage}"
         digest = json.loads(run("compile", "--source", source, "--output", artifact))["irDigest"]
-        lint = json.loads(run("lint", "--artifact", artifact, "--profile", "gitops"))
-        if lint["irDigest"] != digest or lint["status"] != "passed":
+        lint = json.loads(run("lint", "--artifact", artifact, "--profile", "gitops", "--rules", TARTAN_RULES))
+        lock = TARTAN_RULES.with_name("apsides.lock.json")
+        if (lint["irDigest"] != digest or lint["status"] != "passed"
+                or lint["platform"]["lockDigest"] != "sha256:" + hashlib.sha256(lock.read_bytes()).hexdigest()):
             raise ValueError("pinned Tartan release failed GitOps policy")
         if stage == "baseline":
             reject_app_promotion(run, prior, artifact, root / "tartan-unreviewed-companions",
@@ -138,7 +173,9 @@ def pinned_tartan(run, root, stream, discovery):
             if name == "tartan":
                 pod["containers"][0]["env"][0]["value"] = revision
                 academy.check_release(obj, options[key], revision)
-        kustomize(run, artifact, digest, expected, policy=lint, promotion=(prior, parameters))
+        if stage == "baseline":
+            reject_tartan_substitutions(run, expected)
+        kustomize(run, artifact, digest, expected, policy=lint, promotion=(prior, parameters), rules=TARTAN_RULES)
         print(json.dumps({"tartanPinned": stage, "irDigest": digest, "policy": "passed"}), flush=True)
         prior = artifact
 

@@ -174,12 +174,24 @@ with a digest in the lock. Commit that file with the TSX and lock. It holds
 public configuration only. For the initial baseline, obtain full image
 references with reviewed SHA-256 digests from the release jobs. Keep the
 engine on its own release. Supply the full app commit as the telemetry
-revision. These Bash commands use jq and publish only to new local directories.
+revision.
+
+The [Academy policy](../../compatibility/gitops/tartan/rules.ts) checks
+the application and engine against `ghcr.io/rawkode-academy/tartan` and
+the collector against `docker.io/otel/opentelemetry-collector-contrib`
+(also accepted without the `docker.io/` prefix). Use `repository@sha256:…`
+for every image. A digest on a different repository fails. The Deployment
+must also set `TARTAN_REVISION` to a full nonzero lowercase Git SHA-1.
+Keep the rules and their lock in a protected checkout. Verify image
+signatures and the connection between each image and its build separately.
+
+These Bash commands use jq and publish only to new local directories.
 
 ```sh
 set -eu
 : "${TARTAN_IMAGE:?}" "${TARTAN_REVISION:?}" "${TARTAN_ENGINE_IMAGE:?}" "${OTEL_COLLECTOR_IMAGE:?}"
 aps=target/debug/aps
+rules=compatibility/gitops/tartan/rules.ts
 entry=work/tartan/program.tsx
 values=work/tartan/release.values.json
 "$aps" compile --source "$entry" --output work/imported
@@ -191,7 +203,7 @@ mv "$values.next" "$values"
 "$aps" lock --source "$entry" --refresh --values-only
 "$aps" compile --source "$entry" --output work/before
 "$aps" diff --base work/imported --head work/before --desired
-"$aps" render --artifact work/before --profile gitops --base work/imported \
+"$aps" render --artifact work/before --profile gitops --rules "$rules" --base work/imported \
   --parameters work/baseline.json --directory work/reviewed-baseline
 ```
 
@@ -206,8 +218,8 @@ mv "$values.next" "$values"
 "$aps" lock --source "$entry" --refresh --values-only
 "$aps" compile --source "$entry" --output work/after
 "$aps" diff --base work/before --head work/after --desired
-"$aps" lint --artifact work/after --profile gitops
-"$aps" render --artifact work/after --profile gitops --base work/before \
+"$aps" lint --artifact work/after --profile gitops --rules "$rules"
+"$aps" render --artifact work/after --profile gitops --rules "$rules" --base work/before \
   --parameters compatibility/gitops/academy.parameters.json --directory work/candidate
 ```
 
@@ -217,7 +229,9 @@ before emitting any objects. Tartan's two init containers and application must
 use the same reference on each side. A replica edit, a partial image
 change or an additional ConfigMap key fails the check. An unchanged
 release can be replayed. The directory receipt records the base IR
-digest and the digest of the exact parameter file in `promotion`.
+digest and the digest of the exact parameter file in `promotion`. Check
+`policy.platform.lockDigest` against the approved policy lock and compare
+`policy.platform.bundleDigest` with the lint report.
 
 The check compares every desired field, including data omitted from
 the human-readable diff. All mapped fields must exist, keep their scalar
@@ -229,8 +243,8 @@ review. The check also protects each selected container image and
 [image volume](typescript-authoring.md#mount-an-oci-artifact) against
 losing its digest, including when another workload already uses tags.
 A rollback to a previous tag fails. Use a reviewed digest for the old
-image. Keep the policy profile enabled to catch pre-existing risks. For a source upgrade or an intentional
-inventory change, review a new baseline.
+image. Keep the policy profile enabled to catch pre-existing risks.
+For a source upgrade or an intentional inventory change, review a new baseline.
 
 Start from a reviewed commit and protect the source lock. `--values-only`
 accepts changes to already locked `*.values.json` files. It rejects

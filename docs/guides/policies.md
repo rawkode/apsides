@@ -196,6 +196,13 @@ protected revision and reject a missing platform receipt. A reviewer can
 then identify both the release and the checks that ran. Keep messages free
 of object values. The policy can see the full declared inventory.
 
+For an example that limits the values a release job can supply, see the
+[Tartan rules](../../compatibility/gitops/tartan/rules.ts). They check the
+repository of each application, init and companion image, and the Git
+revision passed to the application. The [Academy workflow](gitops.md#let-ci-change-release-values)
+runs those rules alongside the built-in GitOps profile on both the reviewed
+baseline and subsequent promotions.
+
 ## Write a typed resource rule
 
 Use `resourcePolicy` with the component you already import. A callback for
