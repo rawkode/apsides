@@ -121,6 +121,8 @@ pub enum Command {
     },
     /// Validate locked TypeScript or compiled IR without publishing an artifact.
     Check(Check),
+    /// Check local edits against policy and an optional base without changing the lock.
+    Preview(Preview),
     /// Evaluate an independent Kubernetes policy profile on validated desired objects.
     Lint(Lint),
     /// Compile a program into a validated artifact.
@@ -281,6 +283,24 @@ pub struct Lint {
     /// Verified compilation. The application code is never evaluated.
     #[arg(long)]
     pub artifact: Option<PathBuf>,
+    #[command(flatten)]
+    pub policy: PolicyOptions,
+}
+
+#[derive(Args, Debug)]
+pub struct Preview {
+    /// A TSX entry in a project with an existing source lock.
+    #[arg(long, default_value = "program.tsx")]
+    pub source: PathBuf,
+    /// Compare deployment permissions and desired object paths with this verified artifact.
+    #[arg(long)]
+    pub base: Option<PathBuf>,
+    #[command(flatten)]
+    pub policy: PolicyOptions,
+}
+
+#[derive(Args, Debug)]
+pub struct PolicyOptions {
     /// A built-in rule set owned by the checking environment.
     #[arg(long, default_value = "production", value_parser = ["security", "reliability", "gitops", "production"])]
     pub profile: String,

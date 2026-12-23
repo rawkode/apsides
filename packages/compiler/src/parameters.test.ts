@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileApsides } from "./compiler.ts";
 import { importProject } from "./manifests.ts";
-import { refreshSourceLock } from "./source-lock.ts";
+import { refreshSourceLock, snapshotEdits } from "./source-lock.ts";
 import { parseValues } from "./values.ts";
 
 assert.deepEqual(parseValues('{"image":"ref","disable":false,"replicas":0}'), {image: "ref", disable: false, replicas: 0});
@@ -45,12 +45,25 @@ try {
   assert.deepEqual(JSON.parse(await readFile(values, "utf8")), {image: "one"});
   await writeFile(values, '{"image":"first","image":"second"}');
   await assert.rejects(refreshSourceLock(entry), /duplicate release/);
+  const rejected = await mkdtemp(join(root, "invalid-preview-"));
+  await assert.rejects(snapshotEdits(entry, rejected), /duplicate release/);
   assert.equal(await readFile(lock, "utf8"), before);
   const image = '">\n</Controller>{globalThis.fetch("https://invalid/")}';
   await writeFile(values, JSON.stringify({image}));
   const output = join(root, "artifact");
   await assert.rejects(compileApsides(entry, output), /source lock digest mismatch/);
+  const preview = join(root, "preview");
+  await mkdir(preview);
+  await writeFile(join(root, "unlisted.ts"), "throw new Error('unlisted');");
+  await snapshotEdits(entry, preview);
+  const project = join(preview, "project");
+  const receipt = JSON.parse(await readFile(join(preview, "snapshot.json"), "utf8"));
+  assert.deepEqual(receipt.changedInputs, ["release.values.json"]);
+  assert.deepEqual((await readdir(project)).sort(), ["apsides.lock.json", "program.tsx", "release.values.json"]);
+  assert.equal(await readFile(lock, "utf8"), before);
+  await assert.rejects(snapshotEdits(entry, preview), /EEXIST/);
   await refreshSourceLock(entry);
+  assert.equal(await readFile(lock, "utf8"), await readFile(join(project, "apsides.lock.json"), "utf8"));
   await compileApsides(entry, output);
   const ir = JSON.parse(await readFile(join(output, "ir.json"), "utf8"));
   assert.deepEqual(ir.provenance.inputs, JSON.parse(await readFile(lock, "utf8")).inputs);
@@ -65,6 +78,10 @@ try {
     await refreshSourceLock(entry);
     await assert.rejects(compileApsides(entry, join(root, "invalid")), /TS(2322|2741|2739|2339|2345)/);
   }
+  await rm(values);
+  await symlink(join(project, "release.values.json"), values);
+  const linked = await mkdtemp(join(root, "linked-preview-"));
+  await assert.rejects(snapshotEdits(entry, linked), /regular source module/);
 } finally {
   await rm(root, {recursive: true, force: true});
 }

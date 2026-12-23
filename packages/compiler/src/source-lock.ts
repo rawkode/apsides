@@ -1,7 +1,7 @@
 import { canonicalString } from "./fixtures.ts";
 import { isValues, parseValues } from "./values.ts";
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 
 const sha256 = (value: Uint8Array): string => createHash("sha256").update(value).digest("hex");
@@ -48,8 +48,8 @@ export const normalizeLogical = (value: string, context: string): string => {
 
 const canonicalPretty = (value: unknown): string => { return `${JSON.stringify(JSON.parse(canonicalString(value)), null, 2)}\n`; };
 
-/** Record an explicit source closure; dependency discovery never silently expands it. */
-export const writeSourceLock = async (entryFile: string, moduleFiles: readonly string[] = []): Promise<string> => {
+/** A preview copies the exact bytes it hashed into a new private tree. */
+async function capture(entryFile: string, moduleFiles: readonly string[], snapshot?: string) {
   const entry = await realpath(entryFile);
   if (!/\.tsx?$/.test(entry)) throw new Error(`expected a .tsx program or .ts policy entry: ${entryFile}`);
   const root = dirname(entry);
@@ -65,14 +65,25 @@ export const writeSourceLock = async (entryFile: string, moduleFiles: readonly s
     const logical = posix.normalize(relative(root, file).split(sep).join("/"));
     if (!logical || logical.startsWith("../") || !sourceModule(logical)) throw new Error(`unsupported source module: ${file}`);
     const bytes = await readFile(file);
+    if (bytes.byteLength > MAX_MODULE_BYTES) throw new Error("source module grew beyond 1 MiB");
     if (isValues(logical)) parseValues(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
+    if (snapshot) {
+      const copy = join(snapshot, logical);
+      await mkdir(dirname(copy), {recursive: true});
+      await writeFile(copy, bytes, {flag: "wx", mode: 0o600});
+    }
     return { path: logical, sha256: sha256(bytes) };
   }));
   inputs.sort((a,b) => order(a.path,b.path));
-  const lock = { entry: relative(root, entry).split(sep).join("/"), inputs, schemaVersion: SOURCE_LOCK_SCHEMA };
-  const path = resolve(root, "apsides.lock.json");
-  const text = canonicalPretty(lock);
+  const text = canonicalPretty({ entry: relative(root, entry).split(sep).join("/"), inputs, schemaVersion: SOURCE_LOCK_SCHEMA });
   parseCanonicalLock(text);
+  return {root, inputs, text};
+}
+
+/** Record an explicit source closure; dependency discovery never silently expands it. */
+export const writeSourceLock = async (entryFile: string, moduleFiles: readonly string[] = []): Promise<string> => {
+  const {root, text} = await capture(entryFile, moduleFiles);
+  const path = resolve(root, "apsides.lock.json");
   const temp = await mkdtemp(join(root, ".aps-lock-"));
   try {
     const existing = await lstat(path).catch(error => {
@@ -88,18 +99,44 @@ export const writeSourceLock = async (entryFile: string, moduleFiles: readonly s
   return path;
 };
 
-/** Explicitly re-hash only the module list the author previously reviewed. */
-export async function refreshSourceLock(entryFile: string): Promise<string> {
+async function reviewedInputs(entryFile: string) {
+  if (!(await lstat(entryFile)).isFile()) throw new Error("expected a regular source entry");
   const entry = await realpath(entryFile);
   const root = dirname(entry);
   const path = join(root, "apsides.lock.json");
   const info = await lstat(path);
   if (!info.isFile() || info.size > MAX_MODULE_BYTES) throw new Error("invalid source lock");
-  const lock = parseCanonicalLock(await readFile(path, "utf8"));
+  const bytes = await readFile(path);
+  const lock = parseCanonicalLock(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
   if (resolve(root, lock.entry) !== entry || !lock.inputs.some(item => item.path === lock.entry)) {
     throw new Error("source lock entry mismatch");
   }
-  return writeSourceLock(entry, lock.inputs.map(item => resolve(root, item.path)));
+  return {entry, modules: lock.inputs.map(item => resolve(root, item.path)), lock, bytes, path};
+}
+
+/** Explicitly re-hash only the module list the author previously reviewed. */
+export async function refreshSourceLock(entryFile: string): Promise<string> {
+  const {entry, modules} = await reviewedInputs(entryFile);
+  return writeSourceLock(entry, modules);
+}
+
+/** Local authoring only. Compile this snapshot with the ordinary strict lock checks. */
+export async function snapshotEdits(entryFile: string, destination: string) {
+  const {entry, modules, lock, bytes, path} = await reviewedInputs(entryFile);
+  const project = join(destination, "project");
+  await mkdir(project, {mode: 0o700});
+  const {inputs, text} = await capture(entry, modules, project);
+  if (inputs.length !== lock.inputs.length || inputs.some((item, i) => item.path !== lock.inputs[i]?.path)) {
+    throw new Error("preview must preserve the source lock's module list");
+  }
+  if (!(await readFile(path)).equals(bytes)) throw new Error("source lock changed during preview");
+  await writeFile(join(project, "apsides.lock.json"), text, {flag: "wx"});
+  const receipt = {
+    recordedDigest: "sha256:" + sha256(bytes),
+    candidateDigest: "sha256:" + sha256(new TextEncoder().encode(text)),
+    changedInputs: inputs.filter((item, i) => item.sha256 !== lock.inputs[i]?.sha256).map(item => item.path),
+  };
+  await writeFile(join(destination, "snapshot.json"), canonicalPretty(receipt), {flag: "wx"});
 }
 
 if (import.meta.main) {
@@ -107,6 +144,13 @@ if (import.meta.main) {
   if (!entry) {
     console.error("usage: source-lock.ts ENTRY [MODULE ...]");
     process.exitCode = 2;
+  } else if (modules.length === 2 && modules[0] === "--snapshot" && modules[1]) {
+    try {
+      await snapshotEdits(entry, modules[1]);
+    } catch {
+      console.error("apsides: cannot snapshot edits. Check the lock, declared files and release values");
+      process.exitCode = 1;
+    }
   } else {
     try {
       console.log(modules.length === 1 && modules[0] === "--refresh"
