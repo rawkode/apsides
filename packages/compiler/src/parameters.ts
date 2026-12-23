@@ -1,5 +1,6 @@
 /** Bind only explicitly selected scalars. Manifest data always stays quoted. */
 import { isDeepStrictEqual } from "node:util";
+import { isPinnedImage } from "../../kubernetes/src/policies.ts";
 import { isReleaseValue, validParameter, type ReleaseValue } from "./values.ts";
 
 export class InputError extends Error {}
@@ -69,12 +70,24 @@ export class Parameters {
    * exist and agree with its peers on both sides. Only its value may vary. */
   static checkPromotion(parameters: unknown, base: Fields[], head: Fields[]) {
     if (parameters === undefined) throw new InputError("expected release parameters");
-    const mask = (items: Fields[]) => {
+    // A different workload may already use a tag, so the plan-wide set of
+    // risks alone cannot detect the loss of a digest on a selected image.
+    const pinned = new Set<string>();
+    const mask = (items: Fields[], baseline: boolean) => {
       const selection = new Parameters(parameters);
       const masked = items.map(resource => {
         const bindings = selection.#bindings(resource, resource);
         const walk = (value: unknown, path: string): unknown => {
-          if (bindings.take(value, path) !== undefined) return typeof value;
+          const key = bindings.take(value, path);
+          if (key !== undefined) {
+            if (/\/(?:containers|initContainers|ephemeralContainers)\/\d+\/image$/.test(path)) {
+              if (baseline && isPinnedImage(value)) pinned.add(key);
+              if (!baseline && pinned.has(key) && !isPinnedImage(value)) {
+                throw new InputError("promotion cannot replace a pinned container image with an unpinned reference");
+              }
+            }
+            return typeof value;
+          }
           if (Array.isArray(value)) return value.map((item, i) => walk(item, path + "/" + i));
           if (!object(value)) return value;
           return Object.fromEntries(Object.entries(value).map(([k, item]) => [k, walk(item, path + pointer(k))]));
@@ -86,7 +99,7 @@ export class Parameters {
       selection.finish();
       return masked;
     };
-    if (!isDeepStrictEqual(mask(base), mask(head))) {
+    if (!isDeepStrictEqual(mask(base, true), mask(head, false))) {
       throw new InputError("promotion changed an unselected field or the type of a parameter");
     }
   }
