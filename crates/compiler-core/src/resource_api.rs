@@ -98,6 +98,12 @@ pub(crate) const KNOWN_APIS: &[KnownApi] = &[
     known("batch/v1", "CronJob", "cronjobs", Namespaced),
     known("batch/v1", "Job", "jobs", Namespaced),
     known(
+        "autoscaling/v1",
+        "HorizontalPodAutoscaler",
+        "horizontalpodautoscalers",
+        Namespaced,
+    ),
+    known(
         "autoscaling/v2",
         "HorizontalPodAutoscaler",
         "horizontalpodautoscalers",
@@ -207,13 +213,14 @@ pub fn resolve_api(
     let (derived_group, version) = api_version
         .split_once('/')
         .map_or(("", api_version), |(group, version)| (group, version));
-    let known_matches = KNOWN_APIS
-        .iter()
-        .filter(|api| {
-            group_of(api.api_version) == derived_group
-                && (api.kind == kind_name || api.plural == plural)
-        })
-        .all(|api| {
+    // Several served versions can share a REST identity. Once either its
+    // kind or its plural is reserved, require a complete known mapping.
+    let reserved = KNOWN_APIS.iter().any(|api| {
+        group_of(api.api_version) == derived_group
+            && (api.kind == kind_name || api.plural == plural)
+    });
+    let known_matches = !reserved
+        || KNOWN_APIS.iter().any(|api| {
             api.api_version == api_version
                 && api.kind == kind_name
                 && api.plural == plural
@@ -225,11 +232,15 @@ pub fn resolve_api(
         || !dns_label(version, 63)
         || !kind(kind_name)
         || !dns_label(plural, 63)
-        || !known_matches
     {
         return Err(Error::Invalid(
             "invalid Kubernetes API resource mapping".into(),
         ));
+    }
+    if !known_matches {
+        return Err(Error::Invalid(format!(
+            "unsupported Kubernetes API resource mapping for {api_version}/{kind_name} ({plural})"
+        )));
     }
     Ok(ResolvedApiResource {
         api_group: api_group.into(),
