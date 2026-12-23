@@ -9,6 +9,14 @@ python3 examples/fleet/drill/fixture.py --output work/fleet-drill
 
 The script signs ephemeral cluster snapshots, resolves the seven enrolled targets and compiles two source-locked candidates. Every journal operation starts a separate `aps fleet waves` or `aps fleet fence` process. It checks the new head commitment, signs an independent test checkpoint and opens the journal again. A negative case only passes when the CLI rejects it for the expected reason and the next process observes the unchanged head.
 
+The first build runs before the short-lived delivery checkpoint is issued.
+The drill samples the test topology again and resolves the full plan. An
+input change stops approval. After an upgrade build or rollback rebuild,
+the offline witness checks its retained pin, replays the delivery history
+and compares each fence with the state it retained before the build. It can
+issue a new checkpoint only for that same head. It then publishes fresh
+test observations and projections. The production time limits still apply.
+
 ## What the drill exercises
 
 1. Supersede a pending QA deployment. The previous executor needs independent drain before the new review can proceed. An unused physical generation remains available at allocation sequence 1. The new fence approval uses review revision 2. Both the previous permit and stale delivery start must fail.
@@ -73,9 +81,11 @@ and apply their compiled resources concurrently. A second activation for 143
 is interrupted after the predecessor is quiescent. A signed PR 144 enrollment
 races with a freeze. The stale command and its retry must both fail.
 
-The API must reject publication while either member is undrained. After
+The lab precompiles a possible change of DNS zone using temporary synthetic
+inputs. The API must reject publication while either member is undrained. After
 independent abandonment and drain, read back the new zone and witness the
-epoch. Only then admit PR 144 to membership. It has no approved release and
+epoch. The resolution from the observed profile must match the staged plan
+before review. Only after publication can PR 144 join. It has no approved release and
 cannot write. Reapprove and resume 142 while 143 still has an unexpired
 projection signed for the old epoch. Check that the 143 Deployment has not
 changed before refreshing its projection. Finally require both new hostnames,

@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from actor import emit, read, require
+from actor import PERMIT_SECONDS, emit, read, require
 
 
 def evaluate(watch, audit, wave, fence, now):
@@ -45,7 +45,7 @@ def check(aps, folder, watch):
 def observe(aps, folder):
     watch = read(folder / "watch.json")
     remaining = watch["activationDue"] - time.time()
-    require(0 < remaining <= 5 and not check(aps, folder, watch), "incident not armed")
+    require(0 < remaining <= PERMIT_SECONDS and not check(aps, folder, watch), "incident not armed")
     emit({"armed": True})
     # No heartbeat or wake-up signal from the worker is needed to alarm.
     time.sleep(max(0, min(remaining, watch["activationDue"] - time.time())))

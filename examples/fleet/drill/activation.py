@@ -8,7 +8,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from fixture import Fixture
+from fixture import Fixture, lab_observer
 from journal import digest, load, now, require, write
 from demo import ROOT
 
@@ -133,7 +133,7 @@ def enroll(api, registry, folder):
     registry["targets"]["qa"].update({"namespaceUid": uid, "projectionUid": projection["uid"]})
     install_authorization(api)
     executor(api)
-    return {CLUSTER: source["resourceVersion"]}
+    return {CLUSTER: lab_observer(api, SOURCE, source["uid"])}
 
 
 class ProtectedFixture(Fixture):

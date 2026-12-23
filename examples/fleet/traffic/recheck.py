@@ -7,7 +7,6 @@ from admission import (CONTROL, configure, deny_stale_projection, generation, he
                        publish_epoch, refresh_projection, register, replace_writer, stop)
 from exercise import cm_url
 from endpoint import require
-from journal import load
 from staging import APP, EU, US, NAMES, PATHS, objects
 
 
@@ -49,7 +48,7 @@ def exercise(drill, prior, cutover, path, route, retire):
     published = api.request(source, "PUT", cm, cutover)
     publish_epoch(api, drill, EU, published)
     patch_current(api, PATHS["Service"], service, prior, deny=True)
-    reviewed = drill.compile("rotated", load(drill.artifacts / "catalog.json"))
+    reviewed = drill.admitted_rotation()
     drill.review(reviewed, retain=["qa", US])
     # Renew the review before independent read-back. Both receipts must
     # still identify the original deployment, never the intermediate review.

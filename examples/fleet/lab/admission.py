@@ -15,7 +15,7 @@ from control_plane import control_plane, ports, stop
 from exercise import (CONTROL, HERE, NS, PROFILE, USERS, cli, cm_url, create, identity, resources,
                       role_label, wait_admission)
 from demo import ROOT, digest, write
-from drill.fixture import Fixture
+from drill.fixture import Fixture, lab_observer
 from webhook import registration
 
 APP = "shop-qa"
@@ -47,7 +47,7 @@ def prepare(server, registry, output, *, cluster="qa-01", targets=("qa",)):
     registry["clusters"][cluster].update(endpoint=server.endpoint, sourceUid=source,
         caSha256="sha256:" + sha256(server.ca.read_bytes()).hexdigest(),
         kubeSystemUid=server.request(NS + "kube-system")["metadata"]["uid"])
-    return {cluster: server.request(cm_url(CONTROL))["metadata"]["resourceVersion"]}
+    return {cluster: lab_observer(server, cm_url(CONTROL), source, user=identity("telemetry"))}
 
 
 def account(server, name, namespace, rules, home=CONTROL):
@@ -374,8 +374,7 @@ def patch_current(api, path, obj, user, *, deny=False):
 
 def restore_qa(api, drill, previous, applied, paths):
     publish_epoch(api, drill, "qa", applied)
-    graph = drill.compile("rotated", json.loads(drill.catalog.read_bytes()))
-    drill.review(graph)
+    drill.review(drill.admitted_rotation())
     deny_stale_projection(drill, "qa")
     refresh_projection(api, drill, "qa")
     svc = paths["Service"] + "/shop"
@@ -463,7 +462,8 @@ def main(aps):
     port, = ports(1)
     with control_plane(USERS, webhook_port=port) as api:
         output = api.folder / "drill"
-        with Fixture(aps, output, prepare=lambda p, d: prepare(api, p, d)) as drill:
+        with Fixture(aps, output, prepare=lambda p, d: prepare(api, p, d),
+                     rotation=("qa-01", "next.qa.example.com")) as drill:
             active = drill.reserve("qa")
             user, cutover, writer = bootstrap(api, port, active, output)
             proc = subprocess.Popen([aps, "fleet", "admission", "--config", api.folder / "config.json"])

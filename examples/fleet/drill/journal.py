@@ -100,15 +100,34 @@ class Journal:
         check = self._check_wave if self.kind == "waves" else self._check_fence
         require(not reply["anchored"] and reply["head"] == check(proposal, reply, seq),
                 "unexpected journal commitment")
-        purpose = "delivery-checkpoint" if self.kind == "waves" else "profile-checkpoint"
-        signed = self.sign("checkpoint", purpose, timed(head=reply["head"]))
+        signed = self._checkpoint(reply["head"])
         write(self.folder / f"{seq:04d}.json", {"proposal": proposal, "result": reply, "pin": signed})
+        self.state = reply
+        return self._publish(signed)
+
+    def _checkpoint(self, head):
+        purpose = "delivery-checkpoint" if self.kind == "waves" else "profile-checkpoint"
+        return self.sign("checkpoint", purpose, timed(head=head))
+
+    def _publish(self, signed):
         temporary = self.folder / ".pending-pin"
         write(temporary, signed)
         temporary.replace(self.pin)
-        self.state = reply
+        self.last_pin = signed
         self.state = self.read()
         return self.state
+
+    def attest_unchanged(self):
+        """Before resuming, witness only the independently retained journal head."""
+        require(load(self.pin) == self.last_pin and self.last_pin["payload"]["head"] == self.state["head"],
+                "checkpoint changed during compilation")
+        if self.kind == "waves":
+            proposal = run(self.aps, "propose-checkpoint", *self.args)
+            require(proposal["head"] == self.state["head"], "different delivery history after compilation")
+        else:
+            reply = run(self.aps, "fence", *self.args)
+            require({**reply, "anchored": True} == self.state, "different fence after compilation")
+        return self._publish(self._checkpoint(self.state["head"]))
 
     def read(self, **query):
         path = self.folder / "read.json"
