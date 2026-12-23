@@ -165,6 +165,12 @@ pub struct Import {
     /// Local YAML or JSON containing CRDs or Kubernetes APIResourceList documents.
     #[arg(long)]
     pub api_resources: Option<PathBuf>,
+    /// Report and omit optional null fields and quote numeric quantities on built-in objects.
+    #[arg(long)]
+    pub normalize: bool,
+    /// Include generated source diagnostics in local stderr. May reveal private input.
+    #[arg(long)]
+    pub diagnostics: bool,
     /// Controller domain id.
     #[arg(long, default_value = "imported")]
     pub id: String,

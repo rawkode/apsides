@@ -1,7 +1,11 @@
 //! Run trusted compiler assets with the pinned, offline Bun toolchain.
 
 use crate::{Result, assets};
-use std::{env, fs, process::Command};
+use std::{
+    env, fs,
+    io::{BufWriter, Write as _},
+    process::{Command, ExitStatus, Stdio},
+};
 
 /// Author paths are supplied as absolute arguments. Starting in the verified
 /// asset root prevents a project's bunfig, preloads, .env or tsconfig from
@@ -21,6 +25,19 @@ pub fn script(entry: &str) -> Result<Command> {
         .args(["--no-env-file", "--no-install", "--config=bunfig.toml"])
         .arg(path);
     Ok(command)
+}
+
+/// Send one bounded data request to a trusted tool, never as shell arguments.
+pub fn with_json(command: &mut Command, input: &impl serde::Serialize) -> Result<ExitStatus> {
+    let mut child = command.stdin(Stdio::piped()).spawn()?;
+    let write = (|| -> Result<()> {
+        let mut pipe = BufWriter::new(child.stdin.take().ok_or("missing Bun pipe")?);
+        serde_json::to_writer(&mut pipe, input)?;
+        Ok(pipe.flush()?)
+    })();
+    let status = child.wait()?;
+    write?;
+    Ok(status)
 }
 
 /// Forward transport configuration only for an explicit HTTPS import.

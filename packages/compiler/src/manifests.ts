@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { isScalar, parseAllDocuments, stringify, visit } from "yaml";
 import { writeOutput } from "./bun-child.ts";
 import { generateCrdTypes } from "./crds.ts";
+import type { Schema } from "./kubernetes.ts";
 import { parseCanonicalLock, writeSourceLock } from "./source-lock.ts";
 
 type ObjectValue = Record<string, unknown>;
@@ -14,12 +15,14 @@ interface Mapping {
   plural: string;
   scope: "Namespaced" | "Cluster";
   module?: string;
+  definition?: string;
   crd?: string;
   digest?: string;
 }
 interface Request {
   manifests: string;
   discovery?: string;
+  normalize?: boolean;
   domain: { id: string; namespace: string; controlNamespace: string; policyRef: string; clusterBinding: string };
 }
 class InputError extends Error {}
@@ -97,7 +100,8 @@ async function mappings(definitions: ObjectValue[]) {
       (mapping.crd && (prev.module || (prev.crd && prev.crd !== mapping.crd))))) return fail(`conflicting REST mappings for ${key}`);
     if (!prev || mapping.crd) known.set(key, mapping);
   }
-  for (const entry of JSON.parse(await readFile(catalogue, "utf8")) as Mapping[]) add(entry);
+  const builtin: {resources: Mapping[]; definitions: Record<string, Schema>} = JSON.parse(await readFile(catalogue, "utf8"));
+  for (const entry of builtin.resources) add(entry);
   for (const doc of definitions) {
     if (isCrd(doc)) {
       const spec = doc.spec;
@@ -119,7 +123,7 @@ async function mappings(definitions: ObjectValue[]) {
       }
     } else return fail("discovery input must contain CRDs or APIResourceList documents");
   }
-  return known;
+  return {registry: known, definitions: builtin.definitions};
 }
 
 // Derive every output path from a validated, served GVK. A source lock is
@@ -142,7 +146,7 @@ async function materialize(directory: string, mapping: Mapping, expected?: strin
 /** Rehydrate the imported project's ignored types from the same local CRDs. */
 export async function prepareProject(directory: string, request: { lock: string; discovery?: string }) {
   const lock = parseCanonicalLock(request.lock);
-  const registry = await mappings(objects(request.discovery ?? ""));
+  const {registry} = await mappings(objects(request.discovery ?? ""));
   const generated = new Map([...registry.values()].filter(m => m.crd).map(m => [crdPath(m), m]));
   for (const input of lock.inputs) {
     if (!input.path.startsWith(".aps/crds/") || input.path.split("/").length !== 5) continue;
@@ -158,10 +162,53 @@ function attribute(name: string, value: unknown, indent: number): string {
   return `${" ".repeat(indent)}${name}={${literal}}`;
 }
 
+interface Change {
+  object: number;
+  path: string;
+  action: "omit-optional-null" | "stringify-quantity";
+}
+
+/** Optional handling for Helm output. Follow the pinned built-in schema, not
+ * field names. In particular, never remove dictionary entries or CRD data. */
+function normalizeBuiltin(resource: ObjectValue, definition: string, schemas: Record<string, Schema>,
+                          number: number, changes: Change[]) {
+  const record = (path: string, action: Change["action"]) => {
+    if (changes.length >= 4096) return fail("more than 4096 normalizations. Split the input");
+    changes.push({ object: number, path, action });
+  };
+  function walk(value: unknown, shape: Schema, path: string): unknown {
+    const ref = shape.$ref?.slice("#/definitions/".length);
+    if (ref === "io.k8s.apimachinery.pkg.api.resource.Quantity" && typeof value === "number") {
+      record(path, "stringify-quantity");
+      return String(value);
+    }
+    const schema = ref ? schemas[ref] : shape;
+    if (!schema) return value;
+    if (Array.isArray(value) && schema.items) {
+      return value.map((item, i) => walk(item, schema.items!, path + "/" + i));
+    }
+    if (!object(value)) return value;
+    for (const [key, child] of Object.entries(value)) {
+      const pointer = path + "/" + key.replaceAll("~", "~0").replaceAll("/", "~1");
+      const field = schema.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined;
+      if (child === null && field && !field.nullable && !schema.required?.includes(key)) {
+        record(pointer, "omit-optional-null");
+        delete value[key];
+      } else {
+        const next = field ?? schema.additionalProperties;
+        if (next) value[key] = walk(child, next, pointer);
+      }
+    }
+    return value;
+  }
+  walk(resource, schemas[definition]!, "");
+}
+
 export async function importProject(directory: string, request: Request) {
   const resources = objects(request.manifests);
   if (!resources.length || resources.length > 256) return fail("import requires 1 to 256 objects per controller");
-  const registry = await mappings([...objects(request.discovery ?? ""), ...resources.filter(isCrd)]);
+  const {registry, definitions} = await mappings([...objects(request.discovery ?? ""), ...resources.filter(isCrd)]);
+  const changes: Change[] = [];
   const used = new Map<string, { name: string; mapping: Mapping; fields: Set<string> }>();
   const bindings = new Set(["Controller", "Json"]);
   const identities = new Set<string>();
@@ -170,7 +217,7 @@ export async function importProject(directory: string, request: Request) {
     const key = gvk(resource);
     const mapping = registry.get(key);
     if (!mapping) return fail(`missing API mapping for ${key}. Supply a served CRD or APIResourceList using --api-resources`);
-    const { apiVersion, kind, metadata, ...body } = resource;
+    const { metadata } = resource;
     if (!object(metadata) || typeof metadata.name !== "string" || !metadata.name) return fail(`object ${index + 1} needs a fixed metadata.name`);
     if (mapping.scope === "Namespaced" && metadata.namespace === undefined) metadata.namespace = request.domain.namespace;
     if ((mapping.scope === "Cluster" && metadata.namespace !== undefined) ||
@@ -178,10 +225,14 @@ export async function importProject(directory: string, request: Request) {
     if (Object.keys(metadata).some(field => !["name", "namespace", "labels", "annotations"].includes(field))) {
       return fail(`${key} requires desired metadata only (name, namespace, labels, annotations)`);
     }
-    if (key === "v1/Secret" && ("data" in body || "stringData" in body)) return fail("refusing to import Secret values");
-    if (Object.keys(body).some(field => ["id", "status", "key", "children", "force", "deletionPolicy", "rolloutOn", "ref"].includes(field))) {
+    if (key === "v1/Secret" && ("data" in resource || "stringData" in resource)) return fail("refusing to import Secret values");
+    if (Object.keys(resource).some(field => ["id", "status", "key", "children", "force", "deletionPolicy", "rolloutOn", "ref"].includes(field))) {
       return fail(`${key} contains status or a reserved authoring field`);
     }
+    if (request.normalize && mapping.definition && !isCrd(resource)) {
+      normalizeBuiltin(resource, mapping.definition, definitions, index + 1, changes);
+    }
+    const { apiVersion, kind, metadata: _, ...body } = resource;
     const group = mapping.apiVersion.includes("/") ? mapping.apiVersion.split("/")[0] : "";
     const identity = JSON.stringify([group, mapping.plural, metadata.namespace, metadata.name]);
     if (identities.has(identity)) return fail(`duplicate REST identity at object ${index + 1}`);
@@ -230,6 +281,7 @@ export async function importProject(directory: string, request: Request) {
   await writeFile(entry, source, { flag: "wx" });
   await writeSourceLock(entry, modules);
   await writeFile(join(directory, "desired.json"), JSON.stringify(resources), { flag: "wx" });
+  await writeFile(join(directory, "normalizations.json"), JSON.stringify(changes), { flag: "wx" });
 }
 
 export function yamlStream(resources: ObjectValue[]) {
