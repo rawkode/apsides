@@ -91,17 +91,23 @@ def recover_fleet(drill, request_digest):
     work = drill.output / "recovered"
     work.mkdir(mode=0o700)
 
-    def rebuild(target):
+    # Verify every selection against the same fresh snapshots before any
+    # compiler starts. Re-resolve from fresh observations before approval.
+    for target in selectors:
         selection = {"receipt": drill.output / "evidence" / (target + "-custody.json"),
                      "target": target, "manifest": selectors[target]}
         root = work / target
         reference = restore(drill, selection, root)
+        require("artifact" not in reference and load(root / "resolution.json") == approved["resolution"],
+                "restored source differs from the witnessed baseline")
+
+    def rebuild(target):
+        root = work / target
         plan = root / "resolution.json"
         entry = load(root / "source/apsides.lock.json")["entry"]
         review = run(drill.aps, "compile", "--plan", plan, "--target", target,
                      "--source", root / "source" / entry, "--output", root / "compiled")
-        require("artifact" not in reference and load(plan) == approved["resolution"]
-                and digest(review) == approved["releases"][target]["releaseDigest"],
+        require(digest(review) == approved["releases"][target]["releaseDigest"],
                 "recompiled rollback differs from the witnessed baseline")
         return target, review
 

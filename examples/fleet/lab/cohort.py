@@ -97,7 +97,7 @@ def rotate(api, drill, cutover, late, originals):
     blocked(api, late["namespace"])
     for target in MEMBERS:
         check_writer(api, *originals[target], deny=True)
-    drill.review(drill.compile("rotated", load(drill.catalog)))
+    drill.review(drill.admitted_rotation())
     for target in MEMBERS:
         deny_stale_projection(drill, target)
     # The signed projection is still within its wall-clock lifetime. Its
@@ -165,7 +165,7 @@ def run(aps):
     port, = ports(1)
     with control_plane(USERS, webhook_port=port) as api:
         output = api.folder / "delivery"
-        with Fixture(aps, output, prepare=lambda p, d: prepare(
+        with Fixture(aps, output, rotation=(CLUSTER, "next.preview.example.com"), prepare=lambda p, d: prepare(
                 api, p, d, cluster=CLUSTER, targets=MEMBERS)) as drill:
             late = provision_late(api)
             active = {t: drill.reserve(t) for t in MEMBERS}

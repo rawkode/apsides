@@ -182,7 +182,7 @@ def refresh(drill):
     fence = drill.fence("qa")
     key = drill.secrets / "qa-01.der"
     prior = drill.snapshots["qa-01"]["payload"]
-    sample = {**prior, "resourceVersion": "12", "capturedAt": now(),
+    sample = {**prior, "resourceVersion": str(int(prior["resourceVersion"]) + 1), "capturedAt": now(),
               "observation": {**prior["observation"], "nodesReadySchedulable": 3}}
     snapshot = attestation(key, "environment-snapshot", sample)
     write(drill.output / "snapshots/qa-01.json", snapshot)

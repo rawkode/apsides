@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from actor import commit, exclusive, outcome, preflight, read, require
+from actor import PERMIT_SECONDS, commit, exclusive, outcome, preflight, read, require
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "drill"))
@@ -33,9 +33,11 @@ def child(drill, program, *args):
         process.stdout.close()
 
 
-def receive(process):
-    require(select.select([process.stdout], [], [], 10)[0], "child acknowledgement timed out")
-    return json.loads(process.stdout.readline(1_048_576))
+def receive(process, timeout=10):
+    require(select.select([process.stdout], [], [], timeout)[0], "child acknowledgement timed out")
+    line = process.stdout.readline(1_048_576)
+    require(line, "child exited before acknowledgement")
+    return json.loads(line)
 
 
 def send(process, message):
@@ -76,7 +78,7 @@ def context(drill, ticket, permit, name):
 
 
 def reserve(drill):
-    """The interrupted permit lives for four seconds on the real journal clock."""
+    """Use the real journal clock for the interrupted permit."""
     lane = drill.fence("qa")
     drill.review(drill.original)
     started = drill.waves.submit({**drill.start_command("qa"), "executor": f"ci-{drill.revision}"})
@@ -89,7 +91,7 @@ def reserve(drill):
                  "operationDigest": digest(["apsides.dev/fleet-activation/v1", ticket])}
     at = now()
     signed = lane.sign("activation", "profile-command", {
-        "expected": approved["head"], "operation": operation, "issuedAt": at, "expiresAt": at + 4})
+        "expected": approved["head"], "operation": operation, "issuedAt": at, "expiresAt": at + PERMIT_SECONDS})
     state = lane.submit({"command": "apply", "request": signed})
     permit = state["targets"]["qa"]["pending"]
     context(drill, ticket, permit["id"], "invocation")
@@ -124,7 +126,7 @@ def interrupt(drill, mode, ticket, permit):
             require(worker.wait(timeout=5) == -signal.SIGKILL and now() < permit["expiresAt"],
                     "worker not killed before expiry")
             # No scheduled audit or recovery is run. The observer wakes itself.
-            alert = receive(monitor)
+            alert = receive(monitor, timeout=PERMIT_SECONDS + 10)
             require(monitor.wait(timeout=5) == 2 and alert["alarms"] == [
                 "missed-scheduled-audit", "overdue-activation"], "missed overdue alarm")
     preflight(drill.aps, folder / "invocation.json", "reservation mismatch or expiry")
@@ -188,6 +190,9 @@ def restore(drill, ticket, permit):
             refusal = "re-review the observed registry allocation"
             drill.waves.submit(drill.start_command("stg-eu"), reject="recovery requires fresh approval")
         preflight(drill.aps, drill.output / "invocation.json", refusal)
+        # A stopped writer does not make an old environment projection
+        # current. Recheck both journals and the topology after settlement.
+        drill.reobserve(drill.original[0], drill.output / "original/catalog.json")
         drill.review(drill.original)
         fresh = drill.reserve("qa")
         current = fresh["ticket"]
@@ -220,6 +225,7 @@ def exercise(aps, folder):
     with Fixture(aps, folder) as drill:
         drill.activate("qa")
         for mode in ("before-effect", "lost-receipt"):
+            drill.reobserve(drill.original[0], drill.output / "original/catalog.json")
             with controller(drill):
                 ticket, permit = reserve(drill)
             alert = interrupt(drill, mode, ticket, permit)

@@ -6,6 +6,10 @@ from pathlib import Path
 import subprocess
 import sys
 
+# Leave time to witness the reservation, audit both journals and start
+# the observer on a shared CI runner before the real permit expires.
+PERMIT_SECONDS = 12
+
 
 def require(ok, message):
     if not ok:
@@ -64,7 +68,8 @@ def preflight(aps, context, expected):
     probe = subprocess.run([aps, "fleet", "deploy", "--context", context], timeout=8,
                            capture_output=True, text=True, check=False)
     require(probe.returncode != 0 and expected in probe.stderr,
-            f"deployment did not stop at {expected!r}")
+            f"deployment did not stop at {expected!r} (exit {probe.returncode}): "
+            f"{probe.stderr.strip()[:512]}")
 
 
 def worker(aps, folder, mode):

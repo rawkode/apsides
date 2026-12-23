@@ -8,10 +8,10 @@ from endpoint import PODINFO, StaleConfiguration, config_digest, require, worklo
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE / "lab"))
-from exercise import NS, cli, cm_url, enroll, identity
+from exercise import CONTROL, NS, cli, cm_url, enroll, identity
 from admission import account
 from demo import digest, run, write
-from drill.fixture import Fixture, load, now
+from drill.fixture import Fixture, lab_observer, load, now
 
 EU, US = "stg-eu", "stg-us"
 APP = "shop-staging"
@@ -74,8 +74,8 @@ def normalized(obj):
 class Staging(Fixture):
     """The API and traffic are real. The release registry and QA remain fixtures."""
 
-    def __init__(self, aps, output, servers, *, account=account_for):
-        super().__init__(aps, output, self.enroll)
+    def __init__(self, aps, output, servers, *, account=account_for, rotation=None):
+        super().__init__(aps, output, self.enroll, rotation=rotation)
         self.servers = servers
         self.account = account
         self.users = {}
@@ -88,17 +88,33 @@ class Staging(Fixture):
         self.artifacts = self.output / "original"
 
     def enroll(self, registry, output):
-        versions = {}
+        observers = {}
         for target, api in self.servers.items():
             enroll(api, registry, output, target)
-            self.users[target] = self.account(api)
-        write(self.platform, registry)
+            uid = registry["clusters"][target]["sourceUid"]
+            observers[target] = lab_observer(api, cm_url(CONTROL), uid, user=identity("telemetry"))
+        return observers
+
+    def capture(self):
+        super().capture()
         for target, api in self.servers.items():
-            capture = cli(self.aps, api, output, target, "capture", "reader",
+            capture = cli(self.aps, api, self.output, target, "capture", "reader",
                           signing_key=self.secrets / (target + ".der"))
-            write(output / "snapshots" / (target + ".json"), capture)
-            versions[target] = capture["payload"]["resourceVersion"]
-        return versions
+            observed = self.snapshots[target]["payload"]
+            require({**capture["payload"], "capturedAt": observed["capturedAt"]} == observed,
+                    "reader did not capture the published staging profile")
+            write(self.output / "snapshots" / (target + ".json"), capture)
+            self.snapshots[target] = capture
+
+    def prepare_candidates(self):
+        super().prepare_candidates()
+        if self.rotation:
+            self.capture()
+            self.compile_us("previous", previous=True)
+            self.capture()
+            self.equivalent = self.compile_us("equivalent", equivalent=True)
+        for target, api in self.servers.items():
+            self.users[target] = self.account(api)
 
     def compile(self, name, catalog):
         return super().compile(name, {**catalog, "image": PODINFO})
@@ -117,7 +133,7 @@ class Staging(Fixture):
         plan = run(self.aps, "resolve", "--catalog", folder / "catalog.json", "--platform",
                    folder / "platform.json", "--snapshots", self.output / "snapshots")
         write(folder / "resolution.json", plan)
-        for name, entry in self.plan["targets"].items():
+        for name, entry in self.original[0]["targets"].items():
             same = entry["inputDigest"] == plan["targets"][name]["inputDigest"]
             require(same == (name != US or not previous), "unexpected peer impact")
         review = run(self.aps, "compile", "--plan", folder / "resolution.json", "--target", US,
@@ -128,7 +144,7 @@ class Staging(Fixture):
         if previous:
             self.previous = (folder / US, review["irDigest"])
         if equivalent:
-            require(plan["catalogDigest"] != self.plan["catalogDigest"], "missing distinct edit")
+            require(plan["catalogDigest"] != self.original[0]["catalogDigest"], "missing distinct edit")
         return folder / US
 
     def live(self, target, kind):

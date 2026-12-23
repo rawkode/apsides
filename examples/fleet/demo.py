@@ -52,6 +52,12 @@ def sign(key, purpose, payload):
     return {"signature": base64.b64encode(signature).decode(), "payload": payload}
 
 
+def synthetic_observation(profile, at):
+    """Sample the fixed five-node test topology at the requested instant."""
+    return {"profileRevision": profile["profileRevision"], "nodesTotal": 5, "nodesReadySchedulable": 4,
+            "observedAt": datetime.fromtimestamp(at, timezone.utc).isoformat()}
+
+
 def platform_fixtures(output, secret_dir):
     snapshots = output / "snapshots"
     snapshots.mkdir()
@@ -64,8 +70,7 @@ def platform_fixtures(output, secret_dir):
                    "routing": {"dnsZone": zone, "ingressClasses": [route],
                                "defaultClass": route, "tlsProfile": stage},
                    "scaling": {"mode": "fixed", "min": 1, "default": replicas, "max": 8}}
-        observations = {"profileRevision": 17, "nodesTotal": 5, "nodesReadySchedulable": 4,
-                        "observedAt": datetime.fromtimestamp(now, timezone.utc).isoformat()}
+        observations = synthetic_observation(profile, now)
         source_uid = "profile-" + cluster
         system_uid = "system-" + cluster
         key = secret_dir / (cluster + ".der")
