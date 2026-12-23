@@ -178,9 +178,12 @@ fn publish(stage: &Path, destination: &Path) -> Result<()> {
             .file_name()
             .into_string()
             .map_err(|_| "invalid source name")?;
-        if name == "program.tsx"
-            || !(name == VALUES_FILE || name.ends_with(".ts") || name.ends_with(".tsx"))
-        {
+        // Match the source lock's case-sensitive TypeScript module extensions.
+        let module = matches!(
+            Path::new(&name).extension().and_then(|ext| ext.to_str()),
+            Some("ts" | "tsx")
+        );
+        if name == "program.tsx" || (name != VALUES_FILE && !module) {
             continue;
         }
         if !item.file_type()?.is_file() || fs::symlink_metadata(destination.join(&name)).is_ok() {
@@ -327,7 +330,16 @@ mod tests {
         for name in modules {
             fs::write(stage.join(name), name)?;
         }
-        fs::write(stage.join("desired.json"), "private scratch data")?;
+        let private = [
+            "desired.json",
+            "notes.TS",
+            "notes.TSX",
+            "data.ts.bak",
+            ".ts",
+        ];
+        for name in private {
+            fs::write(stage.join(name), "private scratch data")?;
+        }
         assert!(publish(&stage, &project).is_err());
         assert_eq!(fs::read_to_string(&blocker)?, "local changes");
         assert_eq!(fs::read_dir(&project)?.count(), 1);
@@ -336,7 +348,9 @@ mod tests {
         for name in modules {
             assert_eq!(fs::read_to_string(fresh.join(name))?, name);
         }
-        assert!(!fresh.join("desired.json").exists());
+        for name in private {
+            assert!(!fresh.join(name).exists());
+        }
         Ok(())
     }
 
