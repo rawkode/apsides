@@ -31,7 +31,8 @@ through a node outage requires independent failure domains and capacity.
 [The rules](rules.ts) require labels, a matching Service selector and at least
 two Deployment replicas. They look up the disruption budget in the same
 namespace and require the same name, nonempty Pod labels and one available
-replica. They also include the built-in production profile.
+replica. The built-in application profile adds port, scale ownership
+and disruption checks to the production rules.
 `cuenv task examples` checks the valid inventory and a disposable variant
 with one replica, an empty budget selector and non-root execution disabled.
 The variant must report all three violations with their source locations.

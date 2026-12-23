@@ -3,6 +3,7 @@ export {
   useConfigMap, useSecret, useResourceRef, useHandlerOutput, defineResource, resourcePolicy, resourcesOf,
 } from "./runtime.ts";
 export { HttpService, httpService, type HttpServiceProps } from "./http-service.ts";
+export { matchesSelector } from "./workloads.ts";
 export {
   definePolicy, evaluatePolicies, policies, policyProfiles, requireLabels, isPinnedImage, pinnedImage,
   isSha256Digest, isGitObjectId, type PinnedImage,

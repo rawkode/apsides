@@ -1,5 +1,5 @@
 import {
-  ConfigMap, Controller, HttpService, policies, policyProfiles, useResourceRef,
+  ConfigMap, Controller, HttpService, policyProfiles, useResourceRef,
 } from "@apsides/kubernetes";
 
 const namespace = "default";
@@ -42,7 +42,7 @@ export default (
     clusterBinding="local"
     policyRef="platform/hello"
     enforcement="api-bound"
-    policies={[...policyProfiles.production, policies.serviceSelectors]}
+    policies={policyProfiles.application}
     budgets={{
       maxResources: 8, maxInputs: 8, maxReactions: 8, maxObjectBytes: 262_144,
       maxQueueDepth: 32, maxConcurrentRequests: 2,

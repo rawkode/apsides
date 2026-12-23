@@ -1,5 +1,5 @@
 import {
-  Controller, Deployment, Service, httpService, pinnedImage, policies, policyProfiles, resourcePolicy,
+  Controller, Deployment, Service, httpService, pinnedImage, policyProfiles, resourcePolicy,
 } from "@apsides/kubernetes";
 import { Namespace } from "@apsides/kubernetes/core/v1.ts";
 import { NetworkPolicy } from "@apsides/kubernetes/networking.k8s.io/v1.ts";
@@ -35,7 +35,7 @@ export default (
     clusterBinding="local"
     policyRef="platform/hello"
     enforcement="api-bound"
-    policies={[...policyProfiles.production, policies.serviceSelectors, redundancy]}
+    policies={[...policyProfiles.application, redundancy]}
     budgets={{
       maxResources: 8, maxInputs: 8, maxReactions: 8, maxObjectBytes: 262_144,
       maxQueueDepth: 32, maxConcurrentRequests: 2,

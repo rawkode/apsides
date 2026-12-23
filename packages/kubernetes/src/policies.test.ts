@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import {
-  Controller, Deployment, Service, definePolicy, defineResource, evaluatePolicies, policies, policyProfiles,
+  Controller, Deployment, Service, definePolicy, defineResource, evaluatePolicies, matchesSelector, policies, policyProfiles,
   isGitObjectId, isSha256Digest, requireLabels, resourcePolicy, resourcesOf, type ApsidesIR, type KubernetesPolicy,
 } from "./index.ts";
 import { jsxDEV } from "./jsx-dev-runtime.ts";
 import { renderExport } from "./compiler.ts";
 import { CronJob } from "./api/batch/v1.ts";
+import { HorizontalPodAutoscaler } from "./api/autoscaling/v2.ts";
+import { HorizontalPodAutoscaler as CpuAutoscaler } from "./api/autoscaling/v1.ts";
+import { PodDisruptionBudget } from "./api/policy/v1.ts";
+import { StatefulSet } from "./api/apps/v1.ts";
 import { ClusterRole, ClusterRoleBinding } from "./api/rbac.authorization.k8s.io/v1.ts";
 
 assert(isGitObjectId("a".repeat(40)));
@@ -205,4 +209,61 @@ const secondDeployment = element(Deployment, {
 assert.throws(() => compile([service(), deployment(web), secondDeployment], [policies.servicePorts]), /every selected Pod/);
 // A selector without local backends is reviewed by serviceSelectors.
 compile([service("other"), deployment(pod)], [policies.servicePorts]);
-console.log("Policy checks passed for immutable inventories, scoped components, Pod templates, RBAC and typed CRDs.");
+assert(!matchesSelector(undefined, labels));
+assert(!matchesSelector(null));
+assert(matchesSelector({}));
+assert(!matchesSelector({matchLabels: {constructor: "x"}}, {}));
+const strictSelector = {matchLabels: labels, matchExpressions: [
+  {key: "app", operator: "In", values: ["web", "site"]},
+  {key: "app", operator: "Exists"},
+  {key: "team", operator: "DoesNotExist"},
+  {key: "color", operator: "NotIn", values: ["red"]},
+]};
+assert(matchesSelector(strictSelector, labels));
+assert(!matchesSelector(strictSelector, {...labels, team: ""}));
+assert(!matchesSelector(strictSelector, {...labels, color: "red"}));
+assert(!matchesSelector(strictSelector, {app: "web"}));
+for (const expression of [
+  {operator: "Contains"}, {operator: "In", values: []}, {operator: "NotIn"},
+  {operator: "Exists", values: ["a"]}, {operator: "DoesNotExist", values: ["b"]},
+]) assert.throws(() => matchesSelector({matchExpressions: [{key: "app", ...expression}]}, labels), /selector/);
+
+const pdb = (spec: object = {minAvailable: 1}, name = "site", namespace = "workload") =>
+  element(PodDisruptionBudget, {metadata: {name, namespace}, spec: {selector: strictSelector, ...spec}});
+const available = (...children: unknown[]) => compile(children, policyProfiles.application);
+const stateful = element(StatefulSet, {metadata: {...metadata, name: "db"},
+  spec: {replicas: 3, serviceName: "db", selector: {matchLabels: labels}, template: {metadata: {labels}, spec: pod}}});
+available(pdb(), deployment());
+available(stateful, pdb({maxUnavailable: 1}));
+for (const field of ["minAvailable", "maxUnavailable"]) {
+  for (const value of [1, 2, "1%", "50%", "66%"]) available(pdb({[field]: value}), stateful);
+  for (const value of [0, 3, -1, "1", "0%", "67%", "100%", "101%"]) {
+    assert.throws(() => available(pdb({[field]: value}), stateful), /healthy replica/);
+  }
+}
+assert.throws(() => available(pdb({}), deployment()), /exactly one/);
+assert.throws(() => available(pdb({minAvailable: 1, maxUnavailable: 1}), deployment()), /exactly one/);
+assert.throws(() => available(pdb({minAvailable: 1, selector: {}}), deployment()), /nonempty selector/);
+assert.throws(() => available(pdb({minAvailable: 1}, "site", "other"), deployment()), /no declared workload/);
+assert.throws(() => available(pdb(), stateful, deployment()), /one scalable workload/);
+assert.throws(() => available(pdb(), deployment(), pdb({minAvailable: 1}, "other")), /multiple disruption/);
+assert.throws(() => available(pdb(), deployment(pod, 1)), /healthy replica/);
+// Budgets and Services with external backends remain valid in a partial inventory.
+compile([pdb(), service()], policyProfiles.production);
+
+const hpa = (overrides: object = {}, component: unknown = HorizontalPodAutoscaler, name = "site") =>
+  element(component, {metadata: {...metadata, name}, spec: {minReplicas: 2, maxReplicas: 8,
+    scaleTargetRef: {apiVersion: "apps/v1", kind: "Deployment", name: "site"}, ...overrides}});
+const autoscaled = element(Deployment, {metadata, spec: {
+  selector: {matchLabels: labels}, template: {metadata: {labels}, spec: pod},
+}});
+available(pdb(), hpa(), autoscaled);
+available(autoscaled, hpa({}, CpuAutoscaler), pdb());
+assert.throws(() => available(hpa(), deployment()), /omit spec.replicas/);
+assert.throws(() => available(hpa(), deployment(pod, 0)), /omit spec.replicas/);
+assert.throws(() => available(hpa(), stateful), /scaleTargetRef/);
+assert.throws(() => available(autoscaled, hpa(), hpa({}, CpuAutoscaler, "second")), /only one autoscaler/);
+assert.throws(() => available(hpa({minReplicas: 9}), autoscaled), /ordered replica range/);
+assert.throws(() => available(hpa({minReplicas: 1}), pdb(), autoscaled), /minimum replica count/);
+assert.throws(() => available(hpa(), pdb({maxUnavailable: "51%"}), autoscaled), /minimum replica count/);
+console.log("Policy checks passed for typed inventories, Pod templates, RBAC, service routing, autoscaling and disruption budgets.");
