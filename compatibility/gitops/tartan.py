@@ -19,7 +19,7 @@ RESOURCES = {
     ("apps", "statefulsets"): ["tartan-engine"],
     ("policy", "poddisruptionbudgets"): ["tartan-engine"],
     ("external-secrets.io", "externalsecrets"): [APP],
-    ("gateway.networking.k8s.io", "httproutes"): [APP],
+    ("gateway.networking.k8s.io", "httproutes"): [APP, "tartan-old-address"],
     ("networking.k8s.io", "networkpolicies"): ["tartan-collector", "tartan-engine"],
 }
 
@@ -81,15 +81,18 @@ def readback(server, objects, sync, resources, configs):
 
 def exercise(cache, directory, address, repo, definitions, published):
     """Local Flux owner for the published root. No simulated rollout or PVC status."""
-    configs = {config_name(release.objects) for release in published}
-    if len(configs) != 2:
-        raise ValueError("expected two distinct generated config names")
+    base, head, rotation = published
+    initial, current, rotated = (config_name(release.objects) for release in published)
+    if initial != current or current == rotated:
+        raise ValueError("only the configuration fixture may rotate the ConfigMap")
+    configs = {current, rotated}
     stable = set()
-    for release, sha in zip(published, (sources.TARTAN_BASE, sources.PROJECTS["academy"][1]), strict=True):
+    commit = sources.PROJECTS["academy"][1]
+    for release, sha in ((base, sources.TARTAN_BASE), (head, commit), (rotation, commit)):
         [app] = [o for o in release.objects if native.identity(o) == ("apps/v1", "Deployment", TARGET, APP)]
         academy.check_release(app, academy.IMAGE + ":" + sha, sha)
         stable.update(o["metadata"]["name"] for o in release.objects if o["kind"] == "ConfigMap")
-        if len(release.objects) != 21:
+        if len(release.objects) != academy.TARTAN_OBJECTS:
             raise ValueError("incomplete Tartan release")
     stable -= configs
     if len(stable) != 5:
@@ -113,13 +116,19 @@ def exercise(cache, directory, address, repo, definitions, published):
             applied = reconcile.current(server, revision, APP, APP)
             return readback(server, objects, applied, resources, configs) if applied else None
 
-        prior, generation, seen = None, 0, set()
+        prior, generation, last_config, seen = None, 0, None, set()
         for step, release, result in reconcile.revisions(
-                server, directory / "tartan-controllers", address, repo, source, sync, published, observe):
+                server, directory / "tartan-controllers", address, repo, source, sync, (base, head), observe,
+                rotation=rotation):
             uids, observed, config = result
-            if (prior is not None and uids != prior) or observed != generation + 1 or config in seen:
-                raise ValueError("Tartan replaced a stable object, retained old config or lost a rollout")
-            prior, generation = uids, observed
+            if (prior is not None and uids != prior) or observed != generation + 1:
+                raise ValueError("Tartan replaced a stable object or lost a rollout")
+            if step in ("rotate", "restore"):
+                if config in seen:
+                    raise ValueError("configuration rotation must create a new ConfigMap")
+            elif last_config is not None and config != last_config:
+                raise ValueError("image promotion or rollback replaced the ConfigMap")
+            prior, generation, last_config = uids, observed, config
             seen.add(config)
             print(json.dumps({"tartanReconcile": step, "digest": release.digest,
                               "objects": len(release.objects), "deploymentGeneration": generation}), flush=True)

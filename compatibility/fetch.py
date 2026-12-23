@@ -43,8 +43,9 @@ if __name__ == "__main__":
         pins = EXAMPLES
     if args.gitops:
         from gitops.oci import TOOLS
-        from gitops.sources import SCHEMAS, fetch_diskpool, fetch_projects
+        from gitops.sources import GATEWAY_SCHEMAS, SCHEMAS, fetch_diskpool, fetch_projects
         pins = SCHEMAS | TOOLS | {"flux.yaml": LIVE["flux.yaml"]}
+        pins.update({f"{name}-gateway-api.yaml": pin for name, pin in GATEWAY_SCHEMAS.items()})
         fetch_projects(args.cache)
         print("verified", fetch_diskpool(args.cache).name)
     for file, (source, _) in pins.items():

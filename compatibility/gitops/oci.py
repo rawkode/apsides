@@ -96,7 +96,6 @@ def registry(cache, directory, env):
 
 def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_latest=False, subtrees=()):
     """After all pushes, recover each distinct revision by manifest digest."""
-    source = "https://github.com/" + sources.PROJECTS[project][0]
     image = f"oci://{address}/{repo}"
 
     def run(*args):
@@ -108,7 +107,13 @@ def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_lat
 
     published = {}
     for root, sha, tag in releases:
-        revision = "main@sha1:" + sha
+        if sha is None:
+            # Never attribute a locally modified configuration to an upstream commit.
+            source = "https://example.invalid/apsides/config-fixture"
+            revision = "fixture@sha256:" + hashlib.sha256((root / "resources.yaml").read_bytes()).hexdigest()
+        else:
+            source = "https://github.com/" + sources.PROJECTS[project][0]
+            revision = "main@sha1:" + sha
         target = image + ":" + tag
         result = json.loads(run("push", "artifact", target, "--path", root.resolve(),
                                 "--revision", revision, "--source", source, "--output", "json"))
@@ -162,7 +167,7 @@ def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_lat
     return recovered
 
 
-def verify(cache, root, *, controller_project=None):
+def verify(cache, root, definitions, *, controller_project=None):
     """Preserve the actual tag strategies and source identities on a local registry."""
     if os.uname().machine != "x86_64" or os.uname().sysname != "Linux":
         raise RuntimeError("the pinned Flux CLI and Distribution registry require Linux amd64")
@@ -177,12 +182,12 @@ def verify(cache, root, *, controller_project=None):
                       [(root / "cloud-platform-publication", sha, sha)], subtrees=(".", "config"))
             repo = "rawkode-academy/tartan/gitops"
             builds = [(root / "tartan-base-release-root", sources.TARTAN_BASE, sources.TARTAN_BASE),
-                      (root / "tartan-release-root", sha, sha)]
+                      (root / "tartan-release-root", sha, sha),
+                      (root / "tartan-config-release-root", None, "config-fixture")]
             recovered = roundtrip(academy, directory, env, address, "academy", repo, builds, tag_latest=True)
             if controller_project is not None:
                 from . import tartan
-                definitions = json.loads((root / "schemas.json").read_bytes())["items"]
-                tartan.exercise(cache, directory, address, repo, definitions, recovered)
+                tartan.exercise(cache, directory, address, repo, definitions["academy"], recovered)
             releases = []
             for version in (1, 2):
                 stage = root / f"waddle-next-release-{version}-root"
@@ -201,5 +206,5 @@ def verify(cache, root, *, controller_project=None):
                 shutil.copytree(checkout / subtree, bootstrap / subtree, symlinks=True)
                 [source] = roundtrip(flux, directory, env, address, "waddle", waddle.REPO,
                                      [(bootstrap, sources.PROJECTS["waddle"][1], "latest")], subtrees=(subtree,))
-                waddle.exercise(cache, directory, address, repo, controller_project, recovered, definitions, source)
+                waddle.exercise(cache, directory, address, repo, controller_project, recovered, definitions["waddle"], source)
             return [obj for revision in recovered for obj in revision.objects]

@@ -1,7 +1,7 @@
 # Waddle Next release for Flux
 
-The [server release job](https://github.com/waddle-social/waddle/blob/09208bb21aaba76767b4c5cb7b3f27a190c4060e/server/env.cue)
-publishes a [single ConfigMap](https://github.com/waddle-social/waddle/tree/09208bb21aaba76767b4c5cb7b3f27a190c4060e/infrastructure/waddle.cloud/gitops/waddle-next-server-image).
+The [server release job](https://github.com/waddle-social/waddle/blob/5c58b27c65dec022f21570bc214633f773ac2659/server/env.cue)
+publishes a [single ConfigMap](https://github.com/waddle-social/waddle/tree/5c58b27c65dec022f21570bc214633f773ac2659/infrastructure/waddle.cloud/gitops/waddle-next-server-image).
 Flux watches it for changes and substitutes the server and three extension
 digests into a separate release. The operator owns the resulting workload.
 This program produces the ConfigMap with its original name, namespace, labels

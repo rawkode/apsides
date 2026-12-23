@@ -283,7 +283,7 @@ its jobs complete on the candidate under review.
 ## Verified boundaries
 
 The [GitOps rehearsal](../guides/gitops.md) runs the native reconciler on
-two separate Kubernetes 1.34.3 APIs under generated RBAC. It checks 98
+two separate Kubernetes 1.34.3 APIs under generated RBAC. It checks 99
 Academy objects, five additional objects for the restricted site and 94
 Waddle objects. A separate identity supplies a fixed public path to a
 metadata-only Secret in the Academy lab. The Waddle installer needs permissions it delegates to the
@@ -291,8 +291,8 @@ operator. It can create other ConfigMaps. The separate image release
 publisher is restricted to one named ConfigMap.
 
 The Flux tests use disposable APIs and a loopback registry. They check
-Waddle image promotion and rollback, downstream substitutions, and the
-generated ConfigMap change across two Tartan revisions. They do not run
+Waddle image promotion and rollback, downstream substitutions, two Tartan
+releases and a separate synthetic configuration rotation. They do not run
 workloads or contact the live clusters.
 
 The [operator lab](../../compatibility/operators/README.md) runs cert-manager,

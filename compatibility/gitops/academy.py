@@ -10,7 +10,8 @@ PATH_SECRET = {
     "metadata": {"namespace": "external-secrets", "name": "infisical-token-path"},
     "stringData": {"path": "/var/run/secrets/infisical/token"},
 }
-NAMESPACE = "tartan-rehearsal"
+NAMESPACE = "tartan"
+TARTAN_OBJECTS = 22
 IMAGE = "ghcr.io/rawkode-academy/tartan"
 IMAGE_PATHS = {"/spec/template/spec/" + path + "/image"
                for path in ("initContainers/0", "initContainers/1", "containers/0")}

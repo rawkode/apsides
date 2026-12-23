@@ -28,8 +28,8 @@ locked values into a Kustomize root for Flux and tests both revisions
 through a local OCI registry. Flux's source and Kustomize controllers
 apply the release ConfigMap, promote it and roll it back. Its watch label
 triggers the Waddle Next consumer, which reconciles all 21 objects against
-a fixed source revision. The lab also exercises two real Tartan revisions,
-including the generated configuration change, pruning and rollback.
+a fixed source revision. The lab also exercises two real Tartan revisions
+and a synthetic configuration change with pruning and rollback.
 [Choose a workflow](docs/guides/tool-choices.md) for an existing chart,
 overlay or infrastructure project.
 
