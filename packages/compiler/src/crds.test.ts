@@ -75,7 +75,6 @@ export default <Cluster metadata={{ name: "database", namespace: "default" }} sp
   const sdk = fileURLToPath(new URL("../../kubernetes/src", import.meta.url));
   const compilerOptions: ts.CompilerOptions = {
     allowImportingTsExtensions: true,
-    baseUrl: project,
     jsx: ts.JsxEmit.ReactJSX,
     jsxImportSource: "@apsides/kubernetes",
     module: ts.ModuleKind.ESNext,
