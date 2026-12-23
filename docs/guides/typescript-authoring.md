@@ -215,6 +215,39 @@ custom commands, arguments, health probes, init containers, claims or mounted
 files that the generic fixture image cannot satisfy. Exercise application
 behavior with the original image in a dedicated acceptance scenario.
 
+## Check every example
+
+From the repository root, `cuenv task examples` finds the example and
+acceptance programs, checks their TypeScript, compiles each target and
+verifies the artifacts and semantic results. It reports cases requiring
+a cluster separately. Fleet targets use signed, synthetic observations.
+
+On Linux x86-64, install Python 3.12 with the hash-pinned dependencies in
+`scripts/fleet-requirements.txt`, OpenSSL and the repository toolchain.
+The following command runs the same checks and also exercises Kubernetes.
+
+```sh
+mkdir -p work
+sh scripts/fleet_api_tools.sh "$PWD/work/api-bin"
+export PATH="$PWD/work/api-bin:$PATH"
+cuenv task examplesApi
+```
+
+Each cluster binding gets a private kube-apiserver and etcd. The test
+uses the native reconciler with the generated access rules, reads back
+every object and checks that unchanged intent causes no write. It tests
+the competing database owner both on a clean API and against the existing
+owner. The test changes synthetic ConfigMaps, Secrets and handler outputs,
+checks Deployment revisions and rolls changes back. It also runs the
+generated API cases, including credential denial and field conflicts.
+
+To retain the reports, prepare the inputs with `cuenv task exampleFixtures`
+and run `bun run examples --api --output work/example-run` with a fresh
+output directory. Inspect `examples.json` and `examples-api.json`. The
+private APIs have no worker nodes. These checks cannot demonstrate Pod
+readiness, network isolation, handler execution or operator health. Use
+the [cluster tests](../reference/STATUS.md) for workload evidence.
+
 ## Hooks declare inputs
 
 `useConfigMap` and `useSecret` declare named observations in the controller's

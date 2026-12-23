@@ -177,7 +177,9 @@ def control_plane(users=(), *, webhook_port=None, audit_deployments=False, netwo
                *(["--allow-privileged=true"] if network_bootstrap else []),
                *(deployment_audit(folder) if audit_deployments else []),
                *(webhook_client(folder, webhook_port) if webhook_port else []))
-        deadline = time.monotonic() + 60
+        # A cold etcd and apiserver can take over a minute on a shared
+        # builder. Still require readyz and fail immediately if either exits.
+        deadline = time.monotonic() + 180
         while time.monotonic() < deadline and all(p.poll() is None for p in procs):
             try:
                 if api.request("/readyz") == "ok":
@@ -187,7 +189,7 @@ def control_plane(users=(), *, webhook_port=None, audit_deployments=False, netwo
             time.sleep(.15)
         else:
             log.flush()
-            raise RuntimeError((folder / "startup.log").read_text()[-1600:])
+            raise RuntimeError("private API did not become ready\n" + (folder / "startup.log").read_text()[-1600:])
         yield api
 
 

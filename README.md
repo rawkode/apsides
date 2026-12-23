@@ -79,12 +79,16 @@ From the repository root, prepare the pinned Kubernetes API types and build the 
 cuenv task install
 cuenv task build
 cuenv task examples
-cuenv task gitopsTest     # Requires the pinned Kubernetes API tools and Python dependencies
 target/debug/aps compile --source examples/web-application/program.tsx --output work/apsides-compiled
 target/debug/aps check --ir work/apsides-compiled/ir.json
 target/debug/aps build --source examples/web-application/program.tsx --output work/apsides-native --profile apsides.build.json
 target/debug/aps verify --artifact work/apsides-native
 ```
+
+For an [example run with disposable Kubernetes APIs](docs/guides/typescript-authoring.md#check-every-example),
+use `cuenv task examplesApi`. To test the pinned [Academy and Waddle
+inventories](docs/guides/gitops.md#academy-and-waddle-rehearsal), run
+`cuenv task gitopsTest`. These tasks use the local API tools and Python fixtures.
 
 Use a fresh output directory for each build. Bun runs TypeScript, Oxc and Rolldown. Author code runs twice in fresh QuickJS WebAssembly instances. An SES compartment receives only the hardened build context. The compiler compares independent bundles and evaluation results. Final release reproducibility requires the separate native/image checks. Local compilation emits the validated IR, recomputed effects and capabilities, the `surface.json` deployment surface, generated scenario plan, bundled event handlers, Rust controller source, and an integrity manifest. `aps diff --base <old> --head <new>` compares two surfaces for review; see [surface diff in CI](docs/guides/surface-diff.md). The complete build uses a pinned [build profile](docs/reference/OCI-PACKAGING.md#complete-cli-build) that you write first — `apsides.build.json` is not shipped — plus the prepared Cargo cache, the pinned `rusty_v8` archive, podman or Docker with the pinned builder and runtime images, and cargo-cyclonedx to produce a Linux image, binary, SBOM, and compiler closure. `verify` checks local integrity and recomputes the plan; it does not establish approved provenance or production readiness.
 

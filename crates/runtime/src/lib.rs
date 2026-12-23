@@ -4,11 +4,14 @@
 //! Production execution uses a fixed in-cluster identity and protected
 //! platform activation, and runs the program's declared event handlers from
 //! their embedded, locked bundles through the `engine` crate's sandboxed V8
-//! isolate (see `handlers.rs`); the engine, and its one unsafe call site,
-//! stay outside this crate. Fixture execution remains a separately
+//! isolate (see `handlers.rs`). The V8 bindings stay outside this crate.
+//! Fixture execution remains a separately
 //! acknowledged disposable-cluster mode: it verifies the embedded handler
 //! bundles against the validated IR but never executes them.
 
+#[cfg(test)]
+#[path = "../tests/support/gitops.rs"]
+mod gitops;
 mod handlers;
 mod kube_connector;
 mod production;
@@ -35,7 +38,7 @@ use compiler_core::{
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use kube::{
     Api, Client, Config,
-    api::{ApiResource, DynamicObject, ListParams, Patch, PatchParams, ValidationDirective},
+    api::{ApiResource, DynamicObject, ListParams, Patch},
     config::{KubeConfigOptions, Kubeconfig},
     core::GroupVersionKind,
     runtime::watcher,
@@ -65,6 +68,8 @@ pub enum RuntimeError {
     Plan(String),
     #[error("Kubernetes operation failed: {0}")]
     Kubernetes(String),
+    #[error("ownership preflight did not establish exact Apply ownership for {kind}/{name}")]
+    OwnershipConflict { kind: String, name: String },
     #[error(transparent)]
     Platform(#[from] platform::Error),
 }
@@ -218,7 +223,7 @@ pub(crate) async fn run_locked(
             install_rustls_provider()?;
             let client = KubeRuntimeClient::from_fixture_config_bytes(
                 &kubeconfig_bytes,
-                &config,
+                &config.context,
                 plan.ir.domain.budgets.max_concurrent_requests,
                 &plan.ir.domain.id,
             )
@@ -281,11 +286,6 @@ pub(crate) fn verify_embedded_handlers(
 pub(crate) fn install_rustls_provider() -> Result<(), RuntimeError> {
     platform::install_rustls_ring_provider()
         .map_err(|error| RuntimeError::Configuration(error.to_string()))
-}
-
-pub(crate) fn strict_apply_params(manager: &str, force: bool) -> PatchParams {
-    let params = PatchParams::apply(manager).validation(ValidationDirective::Strict);
-    if force { params.force() } else { params }
 }
 
 pub(crate) fn read_startup(path: &Path) -> Result<StartupConfig, RuntimeError> {
@@ -526,15 +526,15 @@ pub async fn reconcile_once<C: RuntimeClient>(
 }
 
 fn write_blocked(resource: &Resource, error: RuntimeError) -> Result<BlockedTarget, RuntimeError> {
-    let RuntimeError::Kubernetes(message) = error else {
-        return Err(error);
-    };
-    let reason = if message.contains("ownership conflict") {
-        "ownership-conflict"
-    } else if message.to_lowercase().contains("conflict") || message.contains("409") {
-        "field-or-version-conflict"
-    } else {
-        "kubernetes-write-unavailable"
+    let reason = match error {
+        RuntimeError::OwnershipConflict { .. } => "ownership-conflict",
+        RuntimeError::Kubernetes(message)
+            if message.to_lowercase().contains("conflict") || message.contains("409") =>
+        {
+            "field-or-version-conflict"
+        }
+        RuntimeError::Kubernetes(_) => "kubernetes-write-unavailable",
+        _ => return Err(error),
     };
     Ok(BlockedTarget {
         target: resource.id.clone(),
@@ -640,7 +640,7 @@ impl KubeRuntimeClient {
     /// plan, Phase 5c.
     pub(crate) async fn from_fixture_config_bytes(
         kubeconfig_bytes: &[u8],
-        config: &FixtureConfig,
+        context: &str,
         max_concurrent: usize,
         domain_id: &str,
     ) -> Result<Self, RuntimeError> {
@@ -649,9 +649,9 @@ impl KubeRuntimeClient {
         let kubeconfig = Kubeconfig::from_yaml(text).map_err(|error| {
             RuntimeError::Configuration(format!("dedicated kubeconfig: {error}"))
         })?;
-        validate_fixture_kubeconfig(&kubeconfig, &config.context)?;
+        validate_fixture_kubeconfig(&kubeconfig, context)?;
         let options = KubeConfigOptions {
-            context: Some(config.context.clone()),
+            context: Some(context.to_owned()),
             cluster: None,
             user: None,
         };
@@ -660,6 +660,9 @@ impl KubeRuntimeClient {
             .map_err(|error| {
                 RuntimeError::Configuration(format!("dedicated kubeconfig context: {error}"))
             })?;
+        // The dedicated fixture identity can only address the validated
+        // loopback endpoint. kube also consults HTTPS_PROXY during loading.
+        client_config.proxy_url = None;
         client_config.connect_timeout = Some(Duration::from_secs(5));
         client_config.read_timeout = Some(Duration::from_secs(15));
         client_config.write_timeout = Some(Duration::from_secs(15));
@@ -979,23 +982,23 @@ pub(crate) async fn apply_absent_with_list_version(
                 resource.kind, resource.name
             ))
         })?;
-    let mut conditional = desired.clone();
-    let metadata = conditional
-        .get_mut("metadata")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| RuntimeError::Plan("desired metadata is missing".into()))?;
-    metadata.insert(
-        "resourceVersion".into(),
-        Value::String(list_version.to_owned()),
-    );
-    let params = strict_apply_params(manager, resource.force);
+    let request = platform::conditional_apply_request(
+        desired,
+        &resource.name,
+        &resource.namespace,
+        manager,
+        resource.force,
+        platform::ApplyPrecondition::Absent {
+            list_resource_version: list_version,
+        },
+    )?;
     // A strong empty exact-name list supplies a snapshot revision. Reusing
     // that nonzero revision makes an SSA create conflict if another object
     // of this identity appears before either request.
     api.patch(
         &resource.name,
-        &params.clone().dry_run(),
-        &Patch::Apply(&conditional),
+        &request.dry_run_params(),
+        &Patch::Apply(request.payload()),
     )
     .await
     .map_err(|error| {
@@ -1005,7 +1008,11 @@ pub(crate) async fn apply_absent_with_list_version(
         ))
     })?;
     let created = api
-        .patch(&resource.name, &params, &Patch::Apply(&conditional))
+        .patch(
+            &resource.name,
+            request.params(),
+            &Patch::Apply(request.payload()),
+        )
         .await
         .map_err(|error| {
             RuntimeError::Kubernetes(format!(
@@ -1025,19 +1032,22 @@ async fn apply_existing_owned(
     existing: DynamicObject,
 ) -> Result<DynamicObject, RuntimeError> {
     let (uid, version) = validate_existing_owner(&existing, resource, manager)?;
-    let mut conditional = desired.clone();
-    let metadata = conditional
-        .get_mut("metadata")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| RuntimeError::Plan("desired metadata is missing".into()))?;
-    metadata.insert("uid".into(), Value::String(uid));
-    metadata.insert("resourceVersion".into(), Value::String(version));
-    let params = strict_apply_params(manager, resource.force);
+    let request = platform::conditional_apply_request(
+        desired,
+        &resource.name,
+        &resource.namespace,
+        manager,
+        resource.force,
+        platform::ApplyPrecondition::Existing {
+            uid: &uid,
+            resource_version: &version,
+        },
+    )?;
     let projected = api
         .patch(
             &resource.name,
-            &params.clone().dry_run(),
-            &Patch::Apply(&conditional),
+            &request.dry_run_params(),
+            &Patch::Apply(request.payload()),
         )
         .await
         .map_err(|error| {
@@ -1052,7 +1062,11 @@ async fn apply_existing_owned(
     // Retain the same UID/RV across dry-run and dispatch. A racing
     // replacement or update must force a fresh ownership preflight.
     let applied = api
-        .patch(&resource.name, &params, &Patch::Apply(&conditional))
+        .patch(
+            &resource.name,
+            request.params(),
+            &Patch::Apply(request.payload()),
+        )
         .await
         .map_err(|error| {
             RuntimeError::Kubernetes(format!(
@@ -1077,7 +1091,12 @@ fn validate_existing_owner(
             resource.kind, resource.name
         )));
     }
-    validate_exact_apply_owner(existing, resource, manager, "ownership preflight")?;
+    validate_exact_apply_owner(existing, resource, manager, "ownership preflight").map_err(
+        |_| RuntimeError::OwnershipConflict {
+            kind: resource.kind.clone(),
+            name: resource.name.clone(),
+        },
+    )?;
     let uid = existing
         .metadata
         .uid
@@ -1708,6 +1727,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn identity_only_applies_keep_the_same_ownership_marker_as_production() -> TestResult {
+        let desired = json!({"apiVersion":"v1","kind":"ConfigMap",
+            "metadata":{"name":"config","namespace":"workload"}});
+        let mut created = object("", "8", "apsides-example");
+        created
+            .as_object_mut()
+            .ok_or("expected object")?
+            .remove("data");
+        created["metadata"]["annotations"] = json!({"apsides.dev/managed":"true"});
+        created["metadata"]["managedFields"][0]["fieldsV1"] =
+            json!({"f:metadata":{"f:annotations":{"f:apsides.dev/managed":{}}}});
+        let (client, calls) = wire_client(vec![
+            object_list(&[], "7"),
+            created.clone(),
+            created.clone(),
+            object_list(&[created.clone()], "8"),
+            created,
+        ]);
+        let resource = resource(desired.clone());
+        client.apply_ssa(&resource, &desired).await?;
+        client.apply_ssa(&resource, &desired).await?;
+        let calls = calls.lock().map_err(|_| "wire calls lock poisoned")?;
+        assert_eq!(calls.len(), 5);
+        assert_conditional_apply(&calls[1], true, None, "7")?;
+        assert_conditional_apply(&calls[2], false, None, "7")?;
+        assert_conditional_apply(&calls[4], true, Some("uid-1"), "8")?;
+        for index in [1, 2, 4] {
+            assert_eq!(
+                calls[index].body["metadata"]["annotations"]["apsides.dev/managed"],
+                "true"
+            );
+        }
+        assert!(resource.desired["metadata"].get("annotations").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn explicit_force_preserves_strict_uid_and_version_preconditions() -> TestResult {
         let desired = serde_json::json!({"apiVersion":"v1","kind":"ConfigMap",
             "metadata":{"name":"config","namespace":"workload"},"data":{"message":"new"}});
@@ -1773,6 +1829,10 @@ mod tests {
             error
                 .to_string()
                 .contains("did not establish exact Apply ownership")
+        );
+        assert_eq!(
+            write_blocked(&resource(desired), error)?.reason,
+            "ownership-conflict"
         );
         let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
         assert_eq!(calls.len(), 1);

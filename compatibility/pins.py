@@ -6,6 +6,12 @@ TENANTS = "16752eb2929feb1d0e7de6ad4fa0a2e1972825ac"
 PODINFO = "6.17.0"
 KUBE = "1.34.3"
 
+# Same immutable operator release as crates/acceptance/src/cnpg.rs.
+EXAMPLES = {
+    "cnpg.yaml": ("https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.30.0/cnpg-1.30.0.yaml",
+                  "f8bede43fe4ee0d478c2355b204a36876b2ae4faac60f2a9452280b293da3b88"),
+}
+
 # Each chart archive includes all of the dependencies used by helm template.
 OFFLINE = {
     "helm.tar.gz": ("https://get.helm.sh/helm-v3.17.3-linux-amd64.tar.gz",

@@ -104,10 +104,14 @@ def run(aps, *args):
     return json.loads(subprocess.check_output([aps, "fleet", *args]))
 
 
-def demo(aps, output):
+def fixtures(output):
     output.mkdir(parents=True)
     with tempfile.TemporaryDirectory() as folder:
         platform_fixtures(output, Path(folder))
+
+
+def demo(aps, output):
+    fixtures(output)
     inputs = ["--catalog", CATALOG, "--platform", output / "platform.json",
               "--snapshots", output / "snapshots"]
     plan = run(aps, "resolve", *inputs)
@@ -133,5 +137,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--aps", type=Path, default=ROOT / "target/debug/aps")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--fixtures-only", action="store_true",
+                        help="Create fresh signed synthetic snapshots for a separate catalog resolution.")
     args = parser.parse_args()
-    demo(args.aps, args.output)
+    if args.fixtures_only:
+        fixtures(args.output)
+    else:
+        demo(args.aps, args.output)

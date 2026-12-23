@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from gitops import api, sources
+from gitops import api, native, sources
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples/fleet/lab"))
@@ -43,7 +43,7 @@ def review_normalizations(name, changes, requested):
 def candidate(run, checkout, artifact, name, rendered, original_digest):
     """Model the release job editing only approved coordinates in locked TSX."""
     if name == "bootstrap":
-        return []
+        return [], None
     source = checkout / "program.tsx"
     text = source.read_text()
     if name == "academy":
@@ -86,7 +86,8 @@ def candidate(run, checkout, artifact, name, rendered, original_digest):
         expected_json = expected_json.replace(json.dumps(old), json.dumps(new))
     if canonical(updated) != canonical(json.loads(expected_json)):
         raise ValueError(f"{name} candidate changed unrelated fields")
-    return [obj for obj in updated if (obj["kind"], obj["metadata"]["name"]) in expected]
+    changed = [obj for obj in updated if (obj["kind"], obj["metadata"]["name"]) in expected]
+    return changed, native.Plan(json.loads((output / "ir.json").read_text()), revision["irDigest"])
 
 
 def guardrails(aps, root):
@@ -105,8 +106,8 @@ def guardrails(aps, root):
             lint["platform"]["lockDigest"] != digest or "platform/no-automatic-token" not in lint["policies"]):
         raise ValueError("guardrails failed independent review")
     objects = run("render", "--artifact", output, "--format", "json")["items"]
-    return api.Release("guardrails", objects, json.loads((output / "ir.json").read_text()),
-                       json.loads((output / "rbac.json").read_text())["items"], [])
+    plan = native.Plan(json.loads((output / "ir.json").read_text()), compiled["irDigest"])
+    return api.Release("guardrails", objects, plan, json.loads((output / "rbac.json").read_text())["items"], [])
 
 
 def check(aps, root, name, bundle, discovery):
@@ -167,7 +168,7 @@ def check(aps, root, name, bundle, discovery):
         raise ValueError("policy findings must locate the expected exceptions in TSX")
     if name == "bootstrap" and not any(f["path"] == "spec.template.spec.hostNetwork" for f in lint["findings"]):
         raise ValueError("the Cilium network plugin requires explicit host access review")
-    updated = candidate(run, checkout, artifact, name, rendered, verified["irDigest"])
+    updated, revision = candidate(run, checkout, artifact, name, rendered, verified["irDigest"])
     repo = "academy" if name == "bootstrap" else name
     print(json.dumps({"project": name, "commit": sources.PROJECTS[repo][1], "inputs": len(bundle),
                       "objects": len(rendered), "updatedObjects": len(updated),
@@ -178,10 +179,11 @@ def check(aps, root, name, bundle, discovery):
     if not roles or any(role["metadata"]["annotations"]["apsides.dev/ir-digest"] != verified["irDigest"]
                         for role in roles):
         raise ValueError("controller roles must be bound to the verified inventory")
-    return api.Release(name, rendered, ir, roles, updated)
+    return api.Release(name, rendered, native.Plan(ir, verified["irDigest"]), roles, updated, revision)
 
 
 def rehearse(projects, definitions):
+    binary = native.build()
     # Separate inventories own different GatewayClasses named "cilium".
     # Preserve the real cluster boundary and fail on duplicate ownership
     # *within* a cluster. Only the CNI bootstrap needs host privileges.
@@ -192,7 +194,7 @@ def rehearse(projects, definitions):
         # CEL compilation for operator CRDs can take several seconds. Wait
         # for the original response instead of resending a timed-out write.
         with control_plane(users=names, network_bootstrap="bootstrap" in names, request_timeout=30) as server:
-            print(json.dumps({"cluster": cluster, **api.verify(server, selected, definitions)}), flush=True)
+            print(json.dumps({"cluster": cluster, **api.verify(server, selected, definitions, binary)}), flush=True)
 
 
 def main():
