@@ -31,8 +31,12 @@ def path(obj, mapping):
 
 
 def discovery(api, objects):
+    return discover_versions(api, {obj["apiVersion"] for obj in objects})
+
+
+def discover_versions(api, versions):
     result = {}
-    for version in sorted({obj["apiVersion"] for obj in objects}):
+    for version in sorted(versions):
         for resource in api.request(group_path(version))["resources"]:
             if "/" not in resource["name"] and "patch" in resource["verbs"]:
                 result[(version, resource["kind"])] = resource
