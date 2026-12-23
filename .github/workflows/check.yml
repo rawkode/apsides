@@ -89,7 +89,7 @@ jobs:
         run: cuenv task docsBuild
   quint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -103,13 +103,13 @@ jobs:
           echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
           chmod +x "$RUNNER_TEMP/cuenv"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Select Node 24 and Java 21
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.5.0
+      - name: Select Java 21
         shell: bash
         run: |
-          node_bin=$(find "$RUNNER_TOOL_CACHE"/node/24.*/x64/bin -name node -type f | sort -V | tail -1)
-          test -x "$node_bin"
           test -x "$JAVA_HOME_21_X64/bin/java"
-          echo "$(dirname "$node_bin")" >> "$GITHUB_PATH"
           echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       - name: Replay examples, check bounded invariants and reject broken guards

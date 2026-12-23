@@ -1,6 +1,7 @@
 {
   "name": "apsides-verification",
   "private": true,
+  "packageManager": "bun@1.5.0",
   "devDependencies": {
     "@informalsystems/quint": "0.35.0"
   }

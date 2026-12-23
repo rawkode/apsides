@@ -51,7 +51,7 @@ tasks: {
 	}
 	quint: {
 		command: "sh"
-		args: ["-c", "npm ci --prefix verification --ignore-scripts --no-audit --no-fund && node verification/check.mjs"]
+		args: ["-c", "bun install --cwd verification --frozen-lockfile --ignore-scripts && bun verification/check.mjs"]
 	}
 	authoringEditorCheck: {
 		dependsOn: [build, install]
