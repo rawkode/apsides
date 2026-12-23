@@ -63,12 +63,16 @@ compile has no network. See
 `linux-binary/apsides-controller`, `sbom/sbom.json` and `build-inputs.json`,
 and keeps the build context beside the output as `<output>.native-context`.
 
-By default the compile reuses a cargo target directory cached under
-`$APSIDES_BUILD_CACHE`, else `$XDG_CACHE_HOME/apsides/build`, else
-`~/.cache/apsides/build`, so a rebuild recompiles only what changed.
-`--cache disabled` compiles in a fresh target directory that is removed
-afterwards; only such builds count as reproducibility evidence. The cache is
-not pruned automatically.
+By default, native builds share compiled dependencies under
+`$APSIDES_BUILD_CACHE`, `$XDG_CACHE_HOME/apsides/build` or
+`~/.cache/apsides/build`, in that order. Each build recompiles the controller
+with the current plan. Editing a TSX program can reuse the Rust runtime.
+Changes to the runtime sources, dependency lock, builder, platform, V8
+archive or source date epoch select a different cache entry.
+
+Use a trusted cache directory. Apsides leaves cached entries in place until
+you remove them. For reproducibility checks, pass `--cache disabled` to
+compile in a fresh target directory that Apsides removes after the build.
 
 ## Run the reactor tests on a cluster
 
