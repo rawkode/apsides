@@ -79,7 +79,7 @@ Diagnostics can include private source text.
 | Profile | Checks |
 | --- | --- |
 | `security` | Pod hardening across workloads, init and ephemeral containers, broad RBAC rules and bindings, ClusterRole rules granting unrestricted ConfigMap writes or Secret access |
-| `reliability` | Positive CPU and memory requests, memory limits, readiness probes for serving containers |
+| `reliability` | CPU and memory requests, memory limits, request and limit comparisons, readiness probes for serving containers |
 | `gitops` | Image digests and immutable references for supported Flux and Argo CD sources |
 | `production` | All three groups, also the default for `aps lint` |
 
@@ -88,6 +88,19 @@ deployment permission or production qualification. The rules see declared
 objects before admission, defaulting and mutation. A HelmRelease can select a
 pinned chart while the chart still renders an unpinned image. Check the
 rendered release as well.
+
+The resource check applies to regular and init containers. CPU limits are
+optional. Any specified limit must be at least as high as the request.
+For example, `512Mi` and `0.5Gi` are equal, while `512M` is too small for a
+`512Mi` request. A CPU request of `0.025` equals `25m`. Use whole millicores
+for CPU. For memory, `400m` means less than one byte and fails the check.
+Use `400Mi` for 400 mebibytes.
+
+`HttpService` checks the same rules when constructing its Pod. The checks
+accept [Kubernetes quantities](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/#resource-units-in-kubernetes)
+up to 128 characters, use integer nanounits for comparisons and reject
+amounts above the signed 64-bit maximum in base units. They cannot predict
+the defaults or quotas on a particular cluster.
 
 ## Enforce a platform team's rules
 

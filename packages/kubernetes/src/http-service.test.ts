@@ -60,6 +60,10 @@ for (const [change, message] of [
   [{image: `site@sha256:${"0".repeat(64)}`}, /digest/],
   [{readinessPath: "missing-slash"}, /probe paths/],
   [{tmpSize: "0Mi"}, /tmpSize/],
+  [{tmpSize: "400m"}, /tmpSize/],
+  [{resources: {...props.resources, limits: {memory: "32M"}}}, /limits.memory.*at least/],
+  [{resources: {...props.resources, limits: {memory: "32Mi", cpu: ".024"}}}, /limits.cpu.*at least/],
+  [{resources: {...props.resources, requests: {cpu: "500u", memory: "16Mi"}}}, /requests.cpu.*millicores/],
   [{labels: {"app.kubernetes.io/name": "someone-else"}}, /selector/],
 ] as const) {
   assert.throws(() => compile({...props, ...change} as HttpServiceProps), message);

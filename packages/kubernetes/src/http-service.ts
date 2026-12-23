@@ -1,5 +1,5 @@
 import type { Container } from "./api/core/v1.ts";
-import { isPinnedImage, isPositiveQuantity, type PinnedImage } from "./policies.ts";
+import { checkResources, isPinnedImage, validMemoryQuantity, type PinnedImage } from "./policies.ts";
 import {
   Deployment, Service, makeElement,
   type ApsidesElement, type DeploymentProps, type ServiceProps,
@@ -59,14 +59,11 @@ export function httpService(props: HttpServiceProps) {
   if (!readinessPath.startsWith("/") || (livenessPath !== undefined && !livenessPath.startsWith("/"))) {
     throw new Error("HttpService probe paths must start with /");
   }
-  for (const [field, value] of [
-    ["resources.requests.cpu", resources.requests.cpu],
-    ["resources.requests.memory", resources.requests.memory],
-    ["resources.limits.memory", resources.limits.memory],
-    ...(resources.limits.cpu === undefined ? [] : [["resources.limits.cpu", resources.limits.cpu]]),
-    ...(tmpSize === undefined ? [] : [["tmpSize", tmpSize]]),
-  ]) {
-    if (!isPositiveQuantity(value)) throw new Error(`HttpService.${field} requires a positive Kubernetes quantity`);
+  checkResources(resources, (path, message) => {
+    throw new Error(`HttpService.resources.${path} must satisfy the resource policy. ${message}`);
+  });
+  if (tmpSize !== undefined && !validMemoryQuantity(tmpSize)) {
+    throw new Error("HttpService.tmpSize must be a Kubernetes quantity of at least one byte");
   }
   const matchLabels = { "app.kubernetes.io/name": name };
   if (props.labels?.["app.kubernetes.io/name"] !== undefined && props.labels["app.kubernetes.io/name"] !== name) {

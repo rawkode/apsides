@@ -143,8 +143,26 @@ assert.equal(unsafe.length, 8);
 const budget = (cpu: string) => evaluatePolicies(compile(deployment({...pod, containers: [{
   ...good, resources: {...good.resources, requests: {...good.resources.requests, cpu}},
 }]})), [policies.resources]);
-for (const value of ["1", ".5", "100m", "5E-3"]) assert.equal(budget(value).length, 0);
-for (const value of ["0", "0m", "-1", "1bad", "2e2m", "0e2", "1e999", "1KiB"]) assert.equal(budget(value).length, 1);
+for (const value of ["1", ".5", "100m", "5E-3", "1000u", "1000000n"]) assert.equal(budget(value).length, 0);
+for (const value of ["0", "0m", "-1", "1bad", "2e2m", "0e2", "1e999", "1KiB", "0.5m", "1.0001",
+  "1e-9999999", "9223372036854775808"]) assert.equal(budget(value).length, 1, value);
+
+function sizing(memory: string, limit: string, cpu = "25m", cpuLimit?: string) {
+  const resources = {requests: {memory, cpu}, limits: {memory: limit, ...(cpuLimit === undefined ? {} : {cpu: cpuLimit})}};
+  const ir = compile(deployment({...pod, containers: [{...good, resources}]}));
+  return evaluatePolicies(ir, [policies.resources]).map(f => f.path.split(".resources.")[1]);
+}
+assert.deepEqual(sizing("512Mi", ".5Gi", "25m", "0.025"), []);
+assert.deepEqual(sizing("1.5G", "15e8", "1000m", "1"), []);
+assert.deepEqual(sizing("1G", "1Gi"), []);
+assert.deepEqual(sizing("1Gi", "1G", "1", "999m"), ["limits.cpu", "limits.memory"]);
+assert.deepEqual(sizing("8Pi", "9007199254740992"), []);
+assert.deepEqual(sizing("9007199254740993", "8Pi"), ["limits.memory"]);
+assert.deepEqual(sizing("400m", "512Mi"), ["requests.memory"]);
+assert.deepEqual(sizing("400Mi", "512Mi", "1", "0"), ["limits.cpu"]);
+assert.deepEqual(sizing("400Mi", "512Mi", "3m", "3.1m"), ["limits.cpu"]);
+assert.deepEqual(sizing("1", "1e999999999"), ["limits.memory"]);
+assert.deepEqual(sizing("1", "1".repeat(10_000)), ["limits.memory"]);
 
 function sources(apiVersion: string, kind: string, plural: string, spec: object) {
   const Source = defineResource<{spec: object}>({apiVersion, kind, apiResource: {...descriptor, plural}});
