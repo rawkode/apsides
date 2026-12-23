@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { typecheck } from "../packages/compiler/src/typecheck.ts";
+import { compileSignals, fixtures, signals } from "./example-inputs.ts";
 import "./example-types.ts";
 
 const root = resolve(import.meta.dir, "..");
@@ -132,7 +133,8 @@ function check(program: string, artifact: string, digest: string) {
       passed++;
     } else {
       assert.equal(row.status, "unsupported", row.detail);
-      assert.notEqual(row.case.layer, "semantic");
+      if (row.case.layer === "workload") workloads.add(program);
+      else assert.equal(row.case.layer, "api");
       assert.match(row.detail, /requires a Kubernetes cluster/);
       clusterRequired++;
     }
@@ -150,7 +152,7 @@ const programs = ["examples", "crates/acceptance/programs"].flatMap(base =>
   readdirSync(base, {recursive: true, encoding: "utf8"}).filter(name => name.endsWith("/program.tsx")).map(name => join(base, name))
 ).sort();
 const fleet = "examples/fleet/program.tsx";
-const signals = "examples/fleet/signals/program.tsx";
+const workloads = new Set<string>();
 
 function checkTargetTypes(plan: { targets: Record<string, {input: unknown}> }) {
   const inputs = Object.values(plan.targets).map(item => item.input);
@@ -181,21 +183,13 @@ try {
   for (const target of Object.keys(targets)) {
     check(fleet, join(directory, target, "artifact"), targets[target].irDigest);
   }
-  const catalog = json("examples/fleet/catalog.json");
-  catalog.sources.application.lockDigest = sha("examples/fleet/signals/apsides.lock.json");
-  const catalogPath = join(directory, "signals.json");
-  writeFileSync(catalogPath, JSON.stringify(catalog));
-  // Resolving the next catalog requires fresh evidence even if the seven
-  // preceding builds took longer than the observation window.
-  const capture = join(directory, "signal-environment");
-  execFileSync("python3", ["examples/fleet/demo.py", "--fixtures-only", "--output", capture]);
-  const plan = cli("fleet", "resolve", "--catalog", catalogPath, "--platform", join(capture, "platform.json"),
-    "--snapshots", join(capture, "snapshots"));
-  const planPath = join(directory, "signal-plan.json");
-  writeFileSync(planPath, JSON.stringify(plan));
-  const signal = join(directory, "signals");
-  const review = cli("fleet", "compile", "--plan", planPath, "--target", "qa", "--source", signals, "--output", signal);
-  check(signals, join(signal, "artifact"), review.irDigest);
+  const signal = compileSignals(aps, directory);
+  check(signals, signal.artifact, signal.irDigest);
+  // Fail when a new program needs a workload test but lacks a runner.
+  assert.deepEqual([...workloads].sort(), [
+    ...Object.values(fixtures).map(item => item.source),
+    "examples/reactive/program.tsx",
+  ].sort());
   assert.deepEqual([...verified].sort(), programs);
   const report = { programs: programs.length, artifacts: reports.length, passed: reports.reduce((n, r) => n + r.passed, 0),
     clusterRequired: reports.reduce((n, r) => n + r.clusterRequired, 0) };

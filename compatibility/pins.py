@@ -10,6 +10,13 @@ KUBE = "1.34.3"
 EXAMPLES = {
     "cnpg.yaml": ("https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.30.0/cnpg-1.30.0.yaml",
                   "f8bede43fe4ee0d478c2355b204a36876b2ae4faac60f2a9452280b293da3b88"),
+    **{f"{name}.yaml": (
+        "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/"
+        f"config/crd/bases/postgresql.cnpg.io_{name}.yaml", digest)
+        for name, digest in (
+            ("clusters", "ae47f4a00f6e998faef57e480f9a3960cd48ea16a79270861fc7442601507472"),
+            ("backups", "694bafce2eda4603629657c2141a89189c15250c74215002a6987538d3d78ff5"),
+        )},
 }
 
 # Each chart archive includes all of the dependencies used by helm template.

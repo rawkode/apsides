@@ -243,10 +243,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   reactor:
-    # Builds the web-application fixture release with `aps build` and runs
-    # every generated reactor case on a disposable kind cluster.
+    # Generic fixtures preserve the Pod's command and probes. The reactive
+    # storefront uses its own nginx image in the acceptance job below.
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [web-application, events, fleet-signals, cnpg, cnpg-cleanup]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -321,16 +325,23 @@ jobs:
           do
             docker pull --quiet "$image"
           done
+      - name: Prepare the CLI and locked TypeScript SDK
+        run: |
+          cuenv task install
+          cuenv task build
+      - name: Verify the Cluster and Backup definitions
+        if: startsWith(matrix.example, 'cnpg')
+        run: cuenv task exampleFixtures
       - name: Run reactor cases on a kind cluster
-        run: cuenv task reactorClusterTest
+        run: bun scripts/reactor.ts "${{ matrix.example }}"
       # Results, JUnit, controller logs and object diagnostics only; the
       # cluster's kubeconfig lives in a private temporary directory.
       - name: Upload reactor results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: reactor-results
-          path: work/reactor/results
+          name: reactor-results-${{ matrix.example }}
+          path: work/reactor/*/results
           if-no-files-found: ignore
           retention-days: 7
   acceptance-prepare:

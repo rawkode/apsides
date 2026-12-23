@@ -95,8 +95,7 @@ impl FixtureRelease {
         let fixtures = read("fixtures.json")?;
         let overlay = read("fixture-overlay.json")?;
         let coverage = read("fixture-coverage.json")?;
-        require_fixture_workloads(&plan, &fixtures)?;
-        let checked = validate_coverage(&plan, &fixtures, &overlay, &coverage)?;
+        let checked = check_contract(&plan, &fixtures, &overlay, &coverage)?;
         Ok(Self {
             root: root.to_path_buf(),
             release_digest: format!("sha256:{:x}", Sha256::digest(&bytes)),
@@ -156,6 +155,36 @@ impl FixtureRelease {
             "inputs": inputs,
         })
     }
+}
+
+fn check_contract(
+    plan: &CompiledPlan,
+    fixtures: &Value,
+    overlay: &Value,
+    coverage: &Value,
+) -> Result<Vec<CoverageCase>> {
+    if !plan.ir.test_only {
+        return input("expected the synthetic fixture projection");
+    }
+    require_fixture_workloads(plan, fixtures)?;
+    validate_coverage(plan, fixtures, overlay, coverage)
+}
+
+/// Check the generated inputs to the generic kind runner before building a
+/// native controller. The runner still verifies the complete release itself.
+///
+/// # Errors
+/// Rejects an incompatible workload, coverage mismatch or missing CRD.
+pub fn preflight(
+    plan: &CompiledPlan,
+    fixtures: &Value,
+    overlay: &Value,
+    coverage: &Value,
+    crds: &[PathBuf],
+) -> Result<usize> {
+    let cases = check_contract(plan, fixtures, overlay, coverage)?;
+    crate::crds::snapshot(crds, plan)?;
+    Ok(cases.len())
 }
 
 /// A fixture document, parsed from the same bytes whose digest is checked
@@ -430,7 +459,31 @@ mod tests {
                 .count(),
             plan.ir.reactions.len()
         );
-        require_fixture_workloads(&plan, &fixtures)?;
+        assert_eq!(
+            preflight(&plan, &fixtures, &overlay, &coverage, &[])?,
+            cases.len()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_keeps_production_and_command_dependent_workloads_out() -> Result<()> {
+        let mut plan = testing::plan()?;
+        let (fixtures, overlay, coverage) = testing::fixture_documents(&plan)?;
+        plan.ir.test_only = false;
+        assert!(preflight(&plan, &fixtures, &overlay, &coverage, &[]).is_err());
+        plan.ir.test_only = true;
+        let workload = plan
+            .ir
+            .resources
+            .iter_mut()
+            .find(|r| r.kind == "Deployment")
+            .ok_or_else(|| crate::Error::Input("missing test Deployment".into()))?;
+        workload.desired["spec"]["template"]["spec"]["containers"][0]["command"] = json!(["nginx"]);
+        assert!(
+            matches!(preflight(&plan, &fixtures, &overlay, &coverage, &[]),
+            Err(crate::Error::Input(message)) if message.contains("FixtureRequired"))
+        );
         Ok(())
     }
 

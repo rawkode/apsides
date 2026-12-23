@@ -271,7 +271,10 @@ and run `bun run examples --api --output work/example-run` with a fresh
 output directory. Inspect `examples.json` and `examples-api.json`. The
 private APIs have no worker nodes. These checks cannot demonstrate Pod
 readiness, network isolation, handler execution or operator health. Use
-the [cluster tests](../reference/STATUS.md) for workload evidence.
+`cuenv task reactorExamplesCheck` to validate the five generic fixtures and
+the [cluster tests](build-and-deploy.md#run-the-reactor-tests-on-a-cluster)
+for workload evidence. The reactive storefront uses its own application
+acceptance test.
 
 ## Hooks declare inputs
 

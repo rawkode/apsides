@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { fetchTypes } from "../packages/compiler/src/crds.ts";
+import { fetchTypes, generateCrdTypes } from "../packages/compiler/src/crds.ts";
 
 /** Share the pinned CRDs across the three scenarios. Re-running offline is OK. */
 const base = "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.30.0/config/crd/bases";
@@ -10,6 +10,10 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 
 async function generate(kind: string, module: string, directories: string[]) {
   let generated: string | undefined;
+  const raw = await readFile(join(root, "../../work/examples-api", kind.toLowerCase() + "s.yaml"), "utf8")
+    .catch(error => {
+      if (error.code !== "ENOENT") throw error;
+    });
   for (const directory of directories) {
     const project = join(root, directory);
     const lock = JSON.parse(await readFile(join(project, "apsides.lock.json"), "utf8"));
@@ -27,6 +31,10 @@ async function generate(kind: string, module: string, directories: string[]) {
         generated = text;
         continue;
       }
+    }
+    if (!generated && raw !== undefined) {
+      generated = await generateCrdTypes(raw, kind, "v1");
+      if (digest(generated) !== expected) throw new Error(`cached ${kind} differs from ${directory}/apsides.lock.json`);
     }
     if (generated && !exists) {
       await mkdir(dirname(target), { recursive: true });

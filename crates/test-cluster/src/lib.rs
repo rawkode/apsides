@@ -34,7 +34,7 @@ mod suite;
 mod testing;
 
 pub use cluster::Disposition;
-pub use contract::FixtureRelease;
+pub use contract::{FixtureRelease, preflight};
 pub use report::{
     ArtifactIdentity, Assertion, CanaryScan, CaseRow, CaseStatus, Check, CheckStatus,
     ClusterReport, Evidence, Failure, Isolation, NetworkProbe, Reach, Report, RunStatus, Runner,

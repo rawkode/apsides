@@ -172,7 +172,7 @@ fn static_objects(plan: &CompiledPlan) -> Result<Vec<&Value>> {
 }
 
 /// Keep the receipt, source files and controller credentials out of the
-/// directory that the GitOps owner packages. Publish only a complete tree.
+/// directory that the reconciler packages. Publish only a complete tree.
 fn render_root(directory: &Path, items: &[&Value], plan: &CompiledPlan) -> Result<()> {
     if items.is_empty() {
         return Err("refusing to publish an empty Kustomize root".into());
