@@ -67,6 +67,40 @@ function checkSiteIsolation(rules: string) {
   assert.ok(findings.some((f: {resource: string}) => f.resource.includes("unprotected")));
 }
 
+function checkSarif(artifact: string, digest: string) {
+  const clean = cli("lint", "--artifact", artifact, "--source-root", "examples/guardrails", "--format", "sarif");
+  assert.equal(clean.version, "2.1.0");
+  assert.equal(clean.runs[0].properties.apsides.irDigest, digest);
+  assert.deepEqual(clean.runs[0].results, []);
+
+  const file = "release #2.yaml";
+  const source = `apiVersion: v1
+kind: Pod
+metadata: { name: api, namespace: staging }
+spec:
+  containers:
+  - name: api
+    image: example.invalid/api:latest
+`;
+  writeFileSync(join(work, file), source);
+  const denied = spawnSync(aps, ["lint", "--file", file, "--profile", "gitops", "--format", "sarif"],
+    {cwd: work, encoding: "utf8"});
+  assert.equal(denied.status, 1);
+  assert.ok(denied.stdout.trim(), denied.stderr);
+  const [run] = JSON.parse(denied.stdout).runs;
+  assert.equal(run.properties.apsides.manifest.digest, sha(join(work, file)));
+  assert.equal(run.properties.apsides.status, "denied");
+  assert.equal(run.results.length, 1);
+  const [finding] = run.results;
+  assert.equal(finding.ruleId, "supply-chain/images");
+  assert.equal(run.tool.driver.rules[finding.ruleIndex].id, finding.ruleId);
+  assert.equal(finding.properties.path, "spec.containers[0].image");
+  const location = finding.locations[0].physicalLocation;
+  assert.equal(location.artifactLocation.uri, "release%20%232.yaml");
+  assert.deepEqual(location.region, {startLine: 7, startColumn: 12});
+  assert.ok(!denied.stdout.includes("example.invalid"));
+}
+
 function expectPolicyDenial(program: string) {
   const project = join(work, "policy-denial");
   mkdirSync(project);
@@ -244,6 +278,7 @@ function check(program: string, artifact: string, digest: string) {
     assert.equal(fromFile.manifest.digest, sha(yaml));
     assert.deepEqual(fromFile.manifest.normalizations, []);
     checkSiteIsolation(rules);
+    checkSarif(artifact, digest);
     const invalid = spawnSync(aps, ["lint", "--file", "-", "--profile", "gitops"],
       {input: "apiVersion: v1\nkind: ConfigMap\nkind: Service\n", encoding: "utf8"});
     assert.equal(invalid.status, 1);

@@ -102,6 +102,36 @@ up to 128 characters, use integer nanounits for comparisons and reject
 amounts above the signed 64-bit maximum in base units. They cannot predict
 the defaults or quotas on a particular cluster.
 
+## Show policy findings in code review
+
+Run from the repository root. Pick the command that matches your input.
+
+```sh
+aps lint --source examples/guardrails/program.tsx --format sarif > site.sarif
+aps lint --artifact work/site --source-root examples/guardrails --format sarif > plan.sarif
+aps lint --file deploy/release.yaml --format sarif > release.sarif
+```
+
+The default output is JSON. With `--format sarif`, the same decision
+produces a [SARIF 2.1.0 report for code scanning](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support).
+Each error identifies a rule, resource, field and source location. An
+approved plan produces an empty results array. The run's
+`properties.apsides` records the IR digest, profile, status, finding limit
+and any manifest or platform rule receipts.
+
+Keep the lint step's exit code. A denial writes the report and exits 1.
+Configure a separate upload step to run even after a denial. Block
+publication on any failed lint step, including one without a valid report.
+GitHub's SARIF upload action can compute fingerprints from checked-out files.
+Review custom rule messages before sharing reports.
+
+For TSX the source location points into the project containing the entry
+file. An artifact contains project-relative names. Use `--source-root` to
+place them under the correct directory in this checkout. Apsides never
+opens those files when linting an artifact. Use paths under the repository
+root without `..`. Save rendered YAML or JSON to a file to get clickable
+locations. Standard input uses the virtual URI `apsides:stdin`.
+
 ## Enforce a platform team's rules
 
 Keep the policy entry point in a separate, protected checkout. Export a

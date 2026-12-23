@@ -5,6 +5,8 @@ use compiler_core::CompiledPlan;
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod sarif;
+
 /// # Errors
 /// Returns an error if the IR is unreadable or does not validate.
 pub fn command(arguments: &cli::Check) -> Result<()> {
@@ -44,6 +46,9 @@ pub fn command(arguments: &cli::Check) -> Result<()> {
 /// # Errors
 /// Rejects failed integrity checks, fixtures and any policy finding.
 pub fn lint(arguments: &cli::Lint) -> Result<()> {
+    if arguments.source_root.is_some() && arguments.format != cli::LintFormat::Sarif {
+        return Err("--source-root requires --format sarif".into());
+    }
     let (policy, denied) = if let Some(file) = &arguments.file {
         super::manifests::lint(file, arguments)?
     } else {
@@ -54,7 +59,10 @@ pub fn lint(arguments: &cli::Lint) -> Result<()> {
         )?;
         evaluate(&plan, &arguments.policy)?
     };
-    report::emit(&policy)?;
+    match arguments.format {
+        cli::LintFormat::Json => report::emit(&policy)?,
+        cli::LintFormat::Sarif => report::emit(&sarif::convert(policy, arguments)?)?,
+    }
     if denied {
         return Err("Kubernetes policy findings require review".into());
     }

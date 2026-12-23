@@ -22,7 +22,7 @@ upstream GitOps examples and remaining release gates.
 [Bring an existing release into TSX](docs/guides/gitops.md) with `aps import`.
 Review it with `aps check` and `aps diff --desired`, then use `aps render` for
 a GitOps owner. The isolated Kubernetes rehearsal covers Rawkode Academy's
-bootstrap, both Academy roots and 16 Waddle roots at pinned commits.
+bootstrap, three Academy roots and 16 Waddle roots at pinned commits.
 The [Waddle release example](examples/waddle-next/README.md) turns five
 locked values into a Kustomize root for Flux and tests both revisions
 through a local OCI registry. Flux's source and Kustomize controllers
@@ -35,7 +35,9 @@ overlay or infrastructure project.
 
 [Write Kubernetes policy in TypeScript](docs/guides/policies.md) for individual
 components, generated CRDs or relationships across a release. Start with
-`aps lint --file candidate.yaml` on an existing render. The
+`aps lint --file candidate.yaml` on an existing render. Add
+[`--format sarif`](docs/guides/policies.md#show-policy-findings-in-code-review)
+to show source locations in a code review. The
 [guardrails example](examples/guardrails/README.md) combines application
 rules with a separate platform check. A protected release job can
 [require the approved plan and policy](docs/guides/gitops.md#publish-the-plan-you-reviewed)
