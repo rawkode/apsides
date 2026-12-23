@@ -8,6 +8,7 @@ pub fn fetch(arguments: &cli::CrdsFetch) -> Result<()> {
     let mut command = bun::script("crds.ts")?;
     bun::network(&mut command);
     command
+        .stdout(std::process::Stdio::inherit())
         .arg(&arguments.url)
         .arg(&arguments.kind)
         .arg(std::path::absolute(&arguments.output)?);

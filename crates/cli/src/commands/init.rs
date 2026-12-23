@@ -7,7 +7,6 @@ use std::{
     env, fs,
     io::Write as _,
     path::{Path, PathBuf},
-    process::Stdio,
 };
 
 const VALUES_FILE: &str = "release.values.json";
@@ -156,7 +155,7 @@ fn copy_kubernetes_modules(destination: &Path) -> Result<()> {
 
 fn generate_source_lock(stage: &Path) -> Result<()> {
     let mut command = crate::bun::script("source-lock.ts")?;
-    command.arg(stage.join("program.tsx")).stdout(Stdio::null());
+    command.arg(stage.join("program.tsx"));
     if stage.join(VALUES_FILE).try_exists()? {
         command.arg(stage.join(VALUES_FILE));
     }
