@@ -126,21 +126,25 @@ fn exercise(handler: &Handler, bundle: &str, fixture: &Fixture, max_bytes: usize
 
     let mut malformed = fixture.input.clone();
     malformed.insert("source".into(), "private-marker".into());
-    for (input, output, expected) in [
-        (&malformed, grant, "unrecognized choice"),
-        (&fixture.input, None, "was not declared"),
+    // The TypeScript tests check the precise validation message. V8
+    // deliberately keeps guest exception text inside the isolate.
+    for (input, output, case) in [
+        (&malformed, grant, "malformed observation"),
+        (&fixture.input, None, "undeclared output"),
     ] {
         let (report, writes) = invoke(handler, bundle, input, output)?;
         let error = report
             .result
             .err()
-            .ok_or("unexpectedly accepted input or authority")?
-            .to_string();
+            .ok_or("unexpectedly accepted input or authority")?;
         assert!(
-            error.contains(expected),
-            "unexpected failure for {id}: {error}"
+            matches!(
+                error,
+                engine::InvokeError::Engine(engine::EngineError::Call)
+            ),
+            "unexpected failure for {id} ({case}): {error}"
         );
-        assert!(!error.contains("private-marker"));
+        assert!(!error.to_string().contains("private-marker"));
         assert!(
             report.logs.is_empty() && writes.is_empty(),
             "{id} leaked a failed input"
