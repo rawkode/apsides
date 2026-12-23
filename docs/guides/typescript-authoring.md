@@ -330,8 +330,8 @@ original image in a dedicated acceptance scenario.
 
 From the repository root, `cuenv task examples` finds the example and
 acceptance programs, initializes both starters, checks their TypeScript,
-compiles each target and
-verifies the artifacts and semantic results. It reports cases requiring
+compiles each target and verifies the artifacts and semantic results.
+It reports cases requiring
 a cluster separately. Fleet targets use signed, synthetic observations.
 
 On Linux x86-64, install Python 3.12 with the hash-pinned dependencies in
@@ -362,6 +362,28 @@ readiness, network isolation, handler execution or operator health. Use
 the [cluster tests](build-and-deploy.md#run-the-reactor-tests-on-a-cluster)
 for workload evidence. The reactive storefront uses its own application
 acceptance test.
+
+### Choose the end-to-end check
+
+Use `cuenv task` with the task names below. Run the
+[acceptance setup](../reference/ACCEPTANCE.md#running-it) before the
+`acceptance*` tests. The disposable APIs and Flux labs use synthetic
+identities and inputs. The kind jobs require worker nodes and pinned images.
+
+| Example | Task | What to check |
+| --- | --- | --- |
+| Guardrails, both starters, workloads | `sitesKind` | Endpoint membership, port-forwarded HTTP, stable identities on replay, native ConfigMap rollouts, drift repair, batch completion and rollback |
+| Web application, events and fleet signals | `reactorClusterTest` | Fixture rollouts, missing inputs and ownership conflicts. Use `fleetApiTest` for the handler and observer path |
+| CloudNativePG initial, upgrade and cleanup | `acceptanceUpgradeTest` and `acceptanceCleanupTest` | Persistence through the API upgrade, HTTP results after ConfigMap and Secret changes, and cleanup of removed resources |
+| Reactive storefront | `acceptanceReactiveTest` | Handler decisions, both serving replicas and stable revisions for equivalent inputs |
+| Fleet | `fleetTest`, `fleetApiTest`, `fleetTrafficTest` | Signed observations, admission, recovery and HTTP routing on local staging backends |
+| Waddle Next and Academy | `gitopsTest` | Pinned upstream inventories, promotion checks, OCI publication on loopback, Flux reconciliation and rollback |
+| Cluster-wide objects, competing database owner and handler output | `acceptanceTest` | Signed deployments, refusal of competing ownership, pruning and handler outputs |
+
+The [GitOps rehearsal](gitops.md#academy-and-waddle-rehearsal) describes
+which objects are reconciled and which upstream workloads remain inactive.
+For the partner controllers, see the [Flux](../../compatibility/flux_local/README.md)
+and [Argo CD](../../compatibility/argo_local/README.md) requirements.
 
 ## Test the sites on kind
 
