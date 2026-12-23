@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { cachePolicy, executionEnvironment, MAX_OUTPUT_BYTES, runBun } from "./bun-child.ts";
 import { lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
+import type { ApsidesIR, PolicyFinding } from "../../kubernetes/src/index.ts";
 import type { CheckRequest } from "./typecheck.ts";
 import { isolation } from "./evaluate.ts";
 import { fileURLToPath } from "node:url";
@@ -66,19 +67,19 @@ export const compilerClosureDigest = (closure: CompilerClosure): string => {
   return `sha256:${sha256(canonicalString(closure))}`;
 };
 
-/** Compile a digest-locked source closure and evaluate it twice in a locked-down SES Compartment inside QuickJS-Wasm. */
-export const compileApsides = async (sourceFile: string, output: string): Promise<void> => {
+type Entry = "program" | "rules";
+
+const snapshotSource = async (sourceFile: string, mode: Entry) => {
   const source = await realpath(sourceFile);
   const sourceRoot = dirname(source);
-  const destination = resolve(output);
-  if (await exists(destination)) throw new Error("source output already exists; choose a fresh directory");
   const lockPath = join(sourceRoot, "apsides.lock.json");
   const info = await lstat(lockPath);
   if (!info.isFile() || info.size > MAX_MODULE_BYTES) throw new Error("source lock must be a regular file within 1 MiB");
   const lockBytes = await readFile(lockPath, "utf8");
   const lock = parseCanonicalLock(lockBytes);
   const entryLogical = normalizeLogical(relative(sourceRoot, source), "source entry");
-  if (!entryLogical.endsWith(".tsx")) throw new Error("source entry must be a .tsx program");
+  if (mode === "rules" && !entryLogical.endsWith(".ts")) throw new Error("policy entry must be a .ts module");
+  if (mode === "program" && !entryLogical.endsWith(".tsx")) throw new Error("source entry must be a .tsx program");
   if (lock.entry !== entryLogical) throw new Error(`source lock entry ${lock.entry} does not match ${entryLogical}`);
 
   // Both builds consume this immutable in-memory snapshot, captured before parsing or evaluation.
@@ -104,6 +105,20 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const sesPath = join(sesRoot, "dist", "ses.umd.min.js");
   const sesBytes = await readFile(sesPath);
   const bun = await realpath(process.execPath);
+  const verifyInputs = async () => {
+    for (const snapshot of author.values()) await assertSnapshotUnchanged(snapshot, "source input changed during build");
+    if (sha256(await readFile(lockPath)) !== sha256(lockBytes)) throw new Error("source lock changed during build");
+    for (const snapshot of sdk.values()) await assertSnapshotUnchanged(snapshot, "Apsides SDK changed during build");
+    if (sha256(await readFile(sesPath)) !== sha256(sesBytes)) throw new Error("SES evaluator changed during build");
+  };
+  return { author, sdk, entryLogical, lockBytes, sesBytes, bun, verifyInputs };
+};
+
+/** Compile a digest-locked source closure and evaluate it twice in a locked-down SES Compartment inside QuickJS-Wasm. */
+export const compileApsides = async (sourceFile: string, output: string): Promise<void> => {
+  const destination = resolve(output);
+  if (await exists(destination)) throw new Error("source output already exists; choose a fresh directory");
+  const { author, sdk, entryLogical, lockBytes, sesBytes, bun, verifyInputs } = await snapshotSource(sourceFile, "program");
   const bunBytes = await readFile(bun);
   const bunVersion = Bun.version;
   // Capture the complete compiler/tool receipt before any author typecheck,
@@ -111,29 +126,17 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const compilerFiles = await compilerIdentity();
   const installedTools = await installedToolIdentity();
 
-  await typecheckSnapshot(author, sdk, entryLogical, bun);
-  const first = await bundleSnapshot(author, sdk, entryLogical);
-  const second = await bundleSnapshot(author, sdk, entryLogical);
-  const firstMap = normalizeSourceMap(first.map);
-  const secondMap = normalizeSourceMap(second.map);
-  if (first.bundle !== second.bundle || first.evaluationBundle !== second.evaluationBundle || canonicalString(firstMap) !== canonicalString(secondMap)) throw new Error("independent Oxc/Rolldown builds were not byte-identical");
-  if (Buffer.byteLength(first.bundle) > MAX_OUTPUT_BYTES) throw new Error("closed author bundle exceeds 8 MiB budget");
-
+  const { first, firstMap } = await buildSnapshot(author, sdk, entryLogical, bun, "program");
   const provenanceInputs = [...author.values()].map(({ logical: path, sha256 }) => ({ path, sha256 })).sort((a,b) => order(a.path,b.path));
   const buildContext = { sourceDigest: author.get(entryLogical)!.sha256, provenance: { inputs: provenanceInputs } };
   const evaluateSource = evaluator(sesBytes.toString("utf8"), first.evaluationBundle, buildContext);
-  const evaluationArgs = [fileURLToPath(new URL("evaluate.ts", import.meta.url))];
-  const runOne = await runBun(bun, evaluationArgs, evaluateSource);
-  const runTwo = await runBun(bun, evaluationArgs, evaluateSource);
-  if (runOne.stderr !== runTwo.stderr || runOne.stdout !== runTwo.stdout) throw new Error("isolated source evaluations were not byte-identical");
-  const evaluated = parseEvaluation(runOne.stdout);
-  const ir = evaluated.productionIR;
+  const ir = await evaluateTwice<ProductionIr>(bun, evaluateSource);
   ir.provenance = { compiler: "apsides/0.1", inputs: provenanceInputs };
   validateSourceLocations(ir, author);
   await typecheckHandlers(author, sdk, ir, bun);
   const handlerBundles = await bundleHandlers(author, ir);
   ir.handlers = handlerBundles.handlers;
-  const reachable = new Set([...first.loaded, ...handlerBundles.loaded, ...handlerImportClosure(author, ir.handlers.map(handler => handler.module))]);
+  const reachable = new Set([...first.loaded, ...handlerBundles.loaded, ...importClosure(author, ir.handlers.map(handler => handler.module))]);
   for (const item of author.values()) if (!reachable.has(item.virtual)) throw new Error(`source lock contains unreachable module: ${item.logical}`);
   const fixture = buildFixtureOutputs(ir);
   validateSourceLocations(fixture.fixtureIr, author);
@@ -186,10 +189,7 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
     handlers: [...handlerBundles.files.entries()].map(([id, code]) => ({ id, path: `handlers/${id}.js`, sha256: sha256(code) })).sort((a,b) => order(a.id,b.id)),
   };
 
-  for (const snapshot of author.values()) if (sha256(await readFile(snapshot.physical)) !== snapshot.sha256) throw new Error(`source input changed during build: ${snapshot.logical}`);
-  if (sha256(await readFile(lockPath)) !== sha256(lockBytes)) throw new Error("source lock changed during build");
-  for (const snapshot of sdk.values()) await assertSnapshotUnchanged(snapshot, "Apsides SDK changed during build");
-  if (sha256(await readFile(sesPath)) !== sha256(sesBytes)) throw new Error("SES evaluator changed during build");
+  await verifyInputs();
   if (sha256(await readFile(bun)) !== sha256(bunBytes)) throw new Error("Bun executable changed during build");
   if (canonicalString(await compilerIdentity()) !== canonicalString(compilerFiles) || canonicalString(await installedToolIdentity()) !== canonicalString(installedTools)) throw new Error("source compiler or installed tool closure changed during build");
 
@@ -213,12 +213,52 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   ]);
 };
 
-const bundleSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, entry: string): Promise<{bundle: string; evaluationBundle: string; map: unknown; loaded: Set<string>}> => {
+const buildSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, entryLogical: string, bun: string, mode: Entry) => {
+  await typecheckSnapshot(author, sdk, entryLogical, bun, mode);
+  const first = await bundleSnapshot(author, sdk, entryLogical, mode);
+  const second = await bundleSnapshot(author, sdk, entryLogical, mode);
+  const firstMap = normalizeSourceMap(first.map);
+  const secondMap = normalizeSourceMap(second.map);
+  if (first.bundle !== second.bundle || first.evaluationBundle !== second.evaluationBundle || canonicalString(firstMap) !== canonicalString(secondMap)) throw new Error("independent Oxc/Rolldown builds were not byte-identical");
+  if (Buffer.byteLength(first.bundle) > MAX_OUTPUT_BYTES) throw new Error("closed author bundle exceeds 8 MiB budget");
+
+  return { first, firstMap };
+};
+
+const evaluateTwice = async <T>(bun: string, evaluateSource: string): Promise<T> => {
+  const evaluationArgs = [fileURLToPath(new URL("evaluate.ts", import.meta.url))];
+  const runOne = await runBun(bun, evaluationArgs, evaluateSource);
+  const runTwo = await runBun(bun, evaluationArgs, evaluateSource);
+  if (runOne.stderr !== runTwo.stderr || runOne.stdout !== runTwo.stdout) throw new Error("isolated source evaluations were not byte-identical");
+  return parseEvaluation(runOne.stdout) as T;
+};
+
+/** Check platform-owned TypeScript in its own locked closure and fresh isolates.
+ * Only the verified IR crosses the boundary from the application. */
+export const evaluateRuleFile = async (path: string, ir: ApsidesIR) => {
+  const { author, sdk, entryLogical, lockBytes, sesBytes, bun, verifyInputs } = await snapshotSource(path, "rules");
+  const { first } = await buildSnapshot(author, sdk, entryLogical, bun, "rules");
+  const closure = importClosure(author, [entryLogical]);
+  for (const item of author.values()) {
+    if (!first.loaded.has(item.virtual) && !closure.has(item.virtual)) throw new Error(`unreachable policy module: ${item.logical}`);
+  }
+  const source = evaluator(sesBytes.toString("utf8"), first.evaluationBundle, ir);
+  const result = await evaluateTwice<{policies: string[]; findings: PolicyFinding[]}>(bun, source);
+  if (!Array.isArray(result?.policies) || !result.policies.length || !Array.isArray(result.findings)) {
+    throw new Error("invalid policy evaluation");
+  }
+  await verifyInputs();
+  return { policies: result.policies, findings: result.findings,
+    lockDigest: "sha256:" + sha256(lockBytes), bundleDigest: "sha256:" + sha256(first.evaluationBundle) };
+};
+
+const bundleSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, entry: string, mode: Entry): Promise<{bundle: string; evaluationBundle: string; map: unknown; loaded: Set<string>}> => {
   const loaded = new Set<string>();
   const publicImports = sdkPublicImports(sdk);
   const all = new Map<string, Snapshot>([...author.values(), ...sdk.values()].map(value => [value.virtual, value]));
   const authorEntry = author.get(entry)!;
-  const wrapper = `import authored from ${JSON.stringify(authorEntry.virtual)};\nimport { renderExport } from ${JSON.stringify(SDK_COMPILER_IMPORT)};\nexport default (buildContext) => renderExport(authored, buildContext);\n`;
+  const method = mode === "rules" ? "lintExport" : "renderExport";
+  const wrapper = `import authored from ${JSON.stringify(authorEntry.virtual)};\nimport { ${method} } from ${JSON.stringify(SDK_COMPILER_IMPORT)};\nexport default (buildContext) => ${method}(authored, buildContext);\n`;
   const build = await rolldown({
     input: GENERATED_ENTRY,
     treeshake: false,
@@ -304,12 +344,17 @@ const check = async (bun: string, request: CheckRequest): Promise<void> => {
 const texts = (snapshots: Map<string, Snapshot>): [string, string][] =>
   [...snapshots.values()].map(snapshot => [snapshot.logical, snapshot.text]);
 
-const typecheckSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, entry: string, bun: string): Promise<void> => {
+const typecheckSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, entry: string, bun: string, mode: Entry): Promise<void> => {
+  const contract = `import rules from ${JSON.stringify("./source/" + entry)};
+import type { KubernetesPolicy } from "@apsides/kubernetes";
+const checked: readonly KubernetesPolicy[] = rules;`;
   await check(bun, {
     sources: texts(author),
     sdk: texts(sdk),
     imports: [...sdkPublicImports(sdk)],
-    groups: [{ roots: [`/source/${entry}`] }],
+    groups: mode === "program" ? [{ roots: [`/source/${entry}`] }] : [{
+      roots: ["/platform.ts"], generated: [["/platform.ts", contract]], context: "platform policies",
+    }],
   });
 };
 
@@ -399,7 +444,7 @@ const UNAVAILABLE_HANDLER_GLOBALS = new Set(["SharedArrayBuffer"]);
  * method and type-member keys are names, not references, and are allowed.
  */
 const rejectUnavailableGlobals = (author: Map<string, Snapshot>, modules: string[]): void => {
-  const closure = handlerImportClosure(author, modules);
+  const closure = importClosure(author, modules);
   for (const snapshot of [...author.values()].sort((a, b) => order(a.logical, b.logical))) {
     if (!closure.has(snapshot.virtual)) continue;
     const name = findUnavailableGlobal(parseAst(snapshot.text, { lang: sourceLang(snapshot.logical), sourceType: "module" }));
@@ -432,13 +477,13 @@ const findUnavailableGlobal = (node: unknown): string | undefined => {
 const sourceLang = (logical: string): "tsx" | "ts" | "js" => logical.endsWith(".tsx") ? "tsx" : logical.endsWith(".ts") ? "ts" : "js";
 
 /**
- * Every locked module a handler module reaches through static imports and
+ * Every locked module an entry reaches through static imports and
  * re-exports, type-only ones included. Oxc erases `import type` before
  * Rolldown sees it, so a module that only supplies types to a handler is
  * never loaded by a bundle; the handler type check still reads it, so it
  * counts as reachable for the source-lock closure check.
  */
-const handlerImportClosure = (author: Map<string, Snapshot>, roots: string[]): Set<string> => {
+const importClosure = (author: Map<string, Snapshot>, roots: string[]): Set<string> => {
   const seen = new Set<string>();
   const pending = [...roots];
   while (pending.length > 0) {
@@ -460,7 +505,7 @@ const handlerImportClosure = (author: Map<string, Snapshot>, roots: string[]): S
 };
 
 const evaluator = (ses: string, bundle: string, buildContext: unknown): string => {
-  const guest = `${bundle}\n;({ productionIR: ApsidesProgram.default(buildContext) })`;
+  const guest = `${bundle}\n;({ result: ApsidesProgram.default(buildContext) })`;
   // QuickJS exposes accessor descriptors here. SES expects the data properties
   // specified for Iterator.prototype and will freeze them during lockdown.
   return `globalThis.console = Object.freeze({});
@@ -480,17 +525,17 @@ for (const name of ["Error", "EvalError", "RangeError", "ReferenceError", "Synta
 }
 ${ses}
 lockdown({errorTaming:"safe",errorTrapping:"none",evalTaming:"safe-eval",localeTaming:"safe",overrideTaming:"severe",regExpTaming:"safe",reporting:"none",stackFiltering:"concise",unhandledRejectionTrapping:"none"});
-const compartment = new Compartment({buildContext:harden(${JSON.stringify(buildContext)})});
+const compartment = new Compartment({buildContext:harden(JSON.parse(${JSON.stringify(JSON.stringify(buildContext))}))});
 JSON.stringify(compartment.evaluate(${JSON.stringify(guest)}));
 `;
 };
 
-const parseEvaluation = (stdout: string): { productionIR: ProductionIr } => {
+const parseEvaluation = (stdout: string): unknown => {
   const line = stdout.trim();
   if (!line || line.includes("\n")) throw new Error("source evaluation must emit exactly one JSON payload");
   const value = JSON.parse(line) as Record<string, unknown>;
-  if (!value || typeof value !== "object" || Array.isArray(value) || !("productionIR" in value)) throw new Error("source evaluation emitted an invalid payload");
-  return { productionIR: value.productionIR as ProductionIr };
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Object.hasOwn(value, "result")) throw new Error("source evaluation emitted an invalid payload");
+  return value.result;
 };
 
 /**
@@ -693,6 +738,13 @@ const directoryDigest = async (root: string, logicalRoot: string, excluded: Set<
 const writeJson = async (path: string, value: unknown): Promise<void> => { await writeFile(path, `${JSON.stringify(JSON.parse(canonicalString(value)), null, 2)}\n`); };
 const exists = async (path: string): Promise<boolean> => { try { await lstat(path); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; } };
 
+export const printDiagnostics = (error: Error) => {
+  const detail = error.message.slice(0, 4096)
+    .replace(/^bun failed \(\d+\): (?:isolated evaluation failed: Error: )?/, "")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, "?");
+  for (const line of detail.split("\n").slice(0, 40)) console.error("apsides | " + line);
+};
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [source, output, ...extra] = process.argv.slice(2);
   const diagnostics = extra.length === 1 && extra[0] === "--diagnostics";
@@ -705,12 +757,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } catch (error) {
       // Author code and tool diagnostics may contain private source or values.
       // Keep the opt-in output short and quote controls and workflow commands.
-      if (diagnostics && error instanceof Error) {
-        const detail = error.message.slice(0, 4096)
-          .replace(/^bun failed \(\d+\): (?:isolated evaluation failed: Error: )?/, "")
-          .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, "?");
-        for (const line of detail.split("\n").slice(0, 40)) console.error("apsides | " + line);
-      }
+      if (diagnostics && error instanceof Error) printDiagnostics(error);
       console.error("apsides: source compilation failed");
       process.exitCode = 1;
     }

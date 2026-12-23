@@ -49,7 +49,7 @@ const canonicalPretty = (value: unknown): string => { return `${JSON.stringify(J
 /** Record an explicit source closure; dependency discovery never silently expands it. */
 export const writeSourceLock = async (entryFile: string, moduleFiles: readonly string[] = []): Promise<string> => {
   const entry = await realpath(entryFile);
-  if (!entry.endsWith(".tsx")) throw new Error(`source entry must be a .tsx program: ${entryFile}`);
+  if (!/\.tsx?$/.test(entry)) throw new Error(`expected a .tsx program or .ts policy entry: ${entryFile}`);
   const root = dirname(entry);
   const files = [entry, ...moduleFiles.map(file => resolve(file))];
   const unique = [...new Set(files)];

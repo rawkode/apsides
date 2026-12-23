@@ -52,10 +52,27 @@ function check(program: string, artifact: string, digest: string) {
   assert.equal(inputs.evaluation.observedEqual, true);
   const plan = json(ir);
   if (program === "examples/guardrails/program.tsx") {
-    const lint = cli("lint", "--artifact", artifact, "--profile", "production");
+    const rules = "examples/guardrails/platform/rules.ts";
+    const lint = cli("lint", "--artifact", artifact, "--profile", "production", "--rules", rules);
     assert.equal(lint.status, "passed");
     assert.equal(lint.irDigest, digest);
     assert.deepEqual(lint.findings, []);
+    assert.ok(lint.policies.includes("platform/no-automatic-token"));
+    assert.equal(lint.platform.lockDigest, sha("examples/guardrails/platform/apsides.lock.json"));
+    const platform = join(work, "platform");
+    mkdirSync(platform);
+    const stricter = join(platform, "rules.ts");
+    writeFileSync(stricter, 'import { requireLabels } from "@apsides/kubernetes";\n' +
+      'export default [requireLabels("platform.example/team")];\n');
+    execFileSync(aps, ["lock", "--source", stricter]);
+    const denied = spawnSync(aps, ["lint", "--artifact", artifact, "--rules", stricter], {encoding: "utf8"});
+    assert.equal(denied.status, 1);
+    const report = JSON.parse(denied.stdout);
+    assert.equal(report.status, "denied");
+    assert.equal(report.irDigest, lint.irDigest);
+    assert.equal(report.platform.lockDigest, sha(join(platform, "apsides.lock.json")));
+    assert.equal(report.findings.length, 5);
+    assert.ok(report.findings.every((item: {policy: string}) => item.policy === "metadata/required-labels"));
     const rendered = cli("render", "--artifact", artifact, "--format", "json");
     assert.equal(rendered.items[0].kind, "Namespace");
     assert.equal(rendered.items.length, 5);

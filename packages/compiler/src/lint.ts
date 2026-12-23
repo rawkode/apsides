@@ -1,20 +1,44 @@
-/** Trusted platform checks receive validated data only. No project imports. */
+/** Platform checks receive verified data only. No application imports. */
 import { evaluatePolicies, policyProfiles } from "../../kubernetes/src/policies.ts";
 import type { ApsidesIR } from "../../kubernetes/src/model.ts";
 import { writeOutput } from "./bun-child.ts";
 
+interface Request {
+  ir: ApsidesIR;
+  irDigest: string;
+  profile: keyof typeof policyProfiles;
+  rules?: string;
+  diagnostics?: boolean;
+}
+
+let diagnostics = false;
 try {
-  const { ir, irDigest, profile }: {ir: ApsidesIR; irDigest: string; profile: keyof typeof policyProfiles} =
-    JSON.parse(await Bun.stdin.text());
+  const request: Request = JSON.parse(await Bun.stdin.text());
+  const { ir, irDigest, profile, rules } = request;
+  diagnostics = request.diagnostics === true;
   if (!Object.hasOwn(policyProfiles, profile) || ir.testOnly) throw new Error("invalid lint request");
-  const rules = policyProfiles[profile];
-  const findings = evaluatePolicies(ir, rules);
+  const builtin = policyProfiles[profile];
+  const findings = evaluatePolicies(ir, builtin);
+  const policies = builtin.map(rule => rule.id);
+  let platform;
+  if (rules != null) {
+    const { evaluateRuleFile } = await import("./compiler.ts");
+    const extra = await evaluateRuleFile(rules, ir);
+    policies.push(...extra.policies);
+    if (new Set(policies).size !== policies.length) throw new Error("duplicate policy id across rule sets");
+    findings.push(...extra.findings);
+    platform = { lockDigest: extra.lockDigest, bundleDigest: extra.bundleDigest };
+  }
   await writeOutput(JSON.stringify({
     schemaVersion: "apsides.dev/lint/v1", irDigest, profile, resources: ir.resources.length,
-    policies: rules.map(rule => rule.id), status: findings.length ? "denied" : "passed",
-    findings, limitReached: findings.length === 128, productionReady: false,
+    policies, platform, status: findings.length ? "denied" : "passed",
+    findings: findings.slice(0, 128), limitReached: findings.length >= 128, productionReady: false,
   }, null, 2) + "\n");
   if (findings.length) process.exitCode = 3;
-} catch {
+} catch (error) {
+  if (diagnostics && error instanceof Error) {
+    const { printDiagnostics } = await import("./compiler.ts");
+    printDiagnostics(error);
+  }
   process.exitCode = 1;
 }

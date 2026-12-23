@@ -29,16 +29,22 @@ pub fn lint(arguments: &cli::Lint) -> Result<()> {
                 .source
                 .as_deref()
                 .unwrap_or(Path::new("program.tsx")),
-            false,
+            arguments.diagnostics,
         )?,
     };
     if plan.ir.test_only {
         return Err("lint requires production desired objects".into());
     }
+    let rules = arguments
+        .rules
+        .as_ref()
+        .map(std::path::absolute)
+        .transpose()?;
     let status = bun::with_json(
         &mut bun::script("lint.ts")?,
         &json!({
             "profile": arguments.profile, "ir": plan.ir, "irDigest": plan.ir_digest,
+            "rules": rules, "diagnostics": arguments.diagnostics,
         }),
     )?;
     match status.code() {

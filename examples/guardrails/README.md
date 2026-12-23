@@ -15,7 +15,8 @@ cuenv task build
 mkdir -p work
 target/debug/aps compile --source examples/guardrails/program.tsx --output work/guardrails
 target/debug/aps verify --artifact work/guardrails
-target/debug/aps lint --artifact work/guardrails --profile production
+target/debug/aps lint --artifact work/guardrails --profile production \
+  --rules examples/guardrails/platform/rules.ts
 target/debug/aps render --artifact work/guardrails > work/guardrails.yaml
 ```
 
