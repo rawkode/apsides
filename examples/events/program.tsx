@@ -31,10 +31,20 @@ const Storefront = () => {
             metadata: { labels },
             spec: {
               automountServiceAccountToken: false,
+              securityContext: {
+                runAsNonRoot: true, runAsUser: 101, runAsGroup: 101,
+                seccompProfile: { type: "RuntimeDefault" },
+              },
+              volumes: [{ name: "tmp", emptyDir: { sizeLimit: "32Mi" } }],
               containers: [{
                 name: "storefront",
                 image: "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83",
                 ports: [{ containerPort: 8080 }],
+                readinessProbe: { httpGet: { path: "/", port: 8080 }, periodSeconds: 5, timeoutSeconds: 3 },
+                securityContext: {
+                  allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] },
+                },
+                volumeMounts: [{ name: "tmp", mountPath: "/tmp" }],
                 resources: {
                   requests: { cpu: "10m", memory: "16Mi" },
                   limits: { memory: "64Mi" },

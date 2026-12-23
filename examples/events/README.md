@@ -4,6 +4,11 @@
 handler that reaches one external HTTPS host, the ConfigMap it writes, and a
 Deployment that rolls out when that ConfigMap changes.
 
+The two unprivileged nginx Pods use read-only root filesystems and bounded
+scratch space. Kubernetes only marks a replica ready after an HTTP GET to
+`/` succeeds on port 8080. This checks serving readiness. Verify the flag
+values separately in the handler's output.
+
 - **Input.** `useConfigMap` observes `feature-settings` in `default`. An
   operator creates and edits it; this domain never manages it. Its
   `environment` key names the flag set to fetch.

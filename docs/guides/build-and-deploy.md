@@ -217,6 +217,13 @@ use `bun scripts/reactor.ts web-application`, substituting `events`,
 under a fresh `work/reactor/<example>-*/results` directory. The test requires
 the controller under test to match the fixture IR that passed validation.
 
+The long-running workload fixture answers HTTP GET requests to `/` on port
+8080. A single-container Deployment can retain that readiness probe with a
+numeric port or a named TCP port that resolves to 8080. The fixture serves
+a fixed response. It can test Pod availability during rollout without
+downloading the application. Rebuild the fixture archive when updating its
+scripts.
+
 The [reactive storefront](../../examples/reactive/README.md) exercises its
 actual nginx command, handler output and HTTP readiness probe in the
 [application acceptance suite](../reference/ACCEPTANCE.md).

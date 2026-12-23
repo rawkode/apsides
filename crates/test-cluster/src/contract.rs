@@ -209,8 +209,7 @@ fn verified_document(root: &Path, name: &str, expected: &str) -> Result<Value> {
     Ok(compiler_core::parse_strict(text)?)
 }
 
-/// Every container of every Deployment must run the local fixture image and
-/// never pull.
+/// Is the referenced key present before the first Pod starts?
 fn seeded_key(
     plan: &CompiledPlan,
     fixtures: &Value,
@@ -244,6 +243,38 @@ fn seeded_key(
     })
 }
 
+/// The local image serves one fixed HTTP endpoint. A port in a shared Pod
+/// network namespace cannot establish which of several containers is ready.
+fn fixture_readiness(container: &Value, count: usize) -> bool {
+    let Some(probe) = container.get("readinessProbe") else {
+        return true;
+    };
+    let get = &probe["httpGet"];
+    if count != 1
+        || ["exec", "grpc", "tcpSocket"]
+            .iter()
+            .any(|key| probe.get(*key).is_some())
+        || get.get("host").is_some()
+        || get.get("httpHeaders").is_some()
+        || get.get("scheme").is_some_and(|scheme| scheme != "HTTP")
+        || get.get("path").is_some_and(|path| path != "/")
+    {
+        return false;
+    }
+    get["port"] == 8080
+        || get["port"].as_str().is_some_and(|name| {
+            container["ports"].as_array().is_some_and(|ports| {
+                ports.iter().any(|port| {
+                    port["name"] == name
+                        && port["containerPort"] == 8080
+                        && port
+                            .get("protocol")
+                            .is_none_or(|protocol| protocol == "TCP")
+                })
+            })
+        })
+}
+
 fn require_fixture_workloads(plan: &CompiledPlan, fixtures: &Value) -> Result<()> {
     for resource in
         plan.ir.resources.iter().filter(|item| {
@@ -269,16 +300,12 @@ fn require_fixture_workloads(plan: &CompiledPlan, fixtures: &Value) -> Result<()
                 resource.id
             ));
         }
-        for container in spec["containers"].as_array().into_iter().flatten() {
-            if [
-                "command",
-                "args",
-                "startupProbe",
-                "readinessProbe",
-                "livenessProbe",
-            ]
-            .iter()
-            .any(|field| container.get(*field).is_some())
+        let containers = spec["containers"].as_array().map_or(&[][..], Vec::as_slice);
+        for container in containers {
+            if !fixture_readiness(container, containers.len())
+                || ["command", "args", "startupProbe", "livenessProbe"]
+                    .iter()
+                    .any(|field| container.get(*field).is_some())
             {
                 return input(format!(
                     "FixtureRequired: {} needs a workload-specific command or health probe",
@@ -532,6 +559,29 @@ mod tests {
         std::fs::write(&path, br#"{"inputs":[1]}"#)?;
         assert!(verified_document(directory.path(), "fixtures.json", &digest).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn fixture_readiness_is_limited_to_the_local_http_responder() {
+        let mut container = json!({"ports":[{"name":"http","containerPort":8080}],
+            "readinessProbe":{"httpGet":{"path":"/","port":"http"},"periodSeconds":5}});
+        assert!(fixture_readiness(&container, 1));
+        assert!(!fixture_readiness(&container, 2));
+        container["ports"][0]["protocol"] = json!("UDP");
+        assert!(!fixture_readiness(&container, 1));
+        container["readinessProbe"] = json!({"httpGet":{"port":8080,"scheme":"HTTP"}});
+        assert!(fixture_readiness(&container, 1));
+        for extra in [
+            json!({"port":8081}),
+            json!({"port":"other"}),
+            json!({"port":8080,"scheme":"HTTPS"}),
+            json!({"port":8080,"path":"/flags"}),
+            json!({"port":8080,"host":"external.example"}),
+            json!({"port":8080,"httpHeaders":[{"name":"x-test","value":"1"}]}),
+        ] {
+            container["readinessProbe"]["httpGet"] = extra;
+            assert!(!fixture_readiness(&container, 1));
+        }
     }
 
     #[test]
