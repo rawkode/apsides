@@ -358,7 +358,7 @@ pub struct Preview {
 pub struct PolicyOptions {
     /// Built-in rules. Lint and preview default to production. Render checks
     /// policies when --profile or --rules is supplied.
-    #[arg(long, value_parser = ["security", "reliability", "gitops", "production"])]
+    #[arg(long, value_parser = ["security", "reliability", "gitops", "production", "application"])]
     pub profile: Option<String>,
     /// Add platform policies from a separately locked TypeScript file.
     #[arg(long)]

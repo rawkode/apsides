@@ -15,8 +15,8 @@ export interface HttpServiceProps {
   readonly containerPort: number;
   /** The Service listens on port 80 by default. */
   readonly servicePort?: number;
-  /** Defaults to two replicas. Set explicitly to zero to pause serving. */
-  readonly replicas?: number;
+  /** Defaults to two. Zero pauses serving. "external" omits the field for an autoscaler. */
+  readonly replicas?: number | "external";
   /** Choose an unprivileged UID supported by the image. The GID defaults to this UID. */
   readonly runAsUser: number;
   readonly runAsGroup?: number;
@@ -55,7 +55,7 @@ export function httpService(props: HttpServiceProps) {
   integer("servicePort", servicePort, 1, 65535);
   integer("runAsUser", runAsUser, 1, 2_147_483_647);
   integer("runAsGroup", runAsGroup, 1, 2_147_483_647);
-  integer("replicas", replicas, 0, 2_147_483_647);
+  if (replicas !== "external") integer("replicas", replicas, 0, 2_147_483_647);
   if (!readinessPath.startsWith("/") || (livenessPath !== undefined && !livenessPath.startsWith("/"))) {
     throw new Error("HttpService probe paths must start with /");
   }
@@ -88,7 +88,7 @@ export function httpService(props: HttpServiceProps) {
     metadata,
     ...(props.rolloutOn === undefined ? {} : { rolloutOn: props.rolloutOn }),
     spec: {
-      replicas, selector,
+      ...(replicas === "external" ? {} : {replicas}), selector,
       strategy: { type: "RollingUpdate", rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
       template: {
         metadata: { labels },

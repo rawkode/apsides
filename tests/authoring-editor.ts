@@ -12,7 +12,8 @@ const crd = "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v1.
 const cnpg = 'import { Cluster, type ClusterSpec } from "./.aps/crds/cnpg.ts";\n';
 const apps = 'import { Deployment } from "@apsides/kubernetes/apps/v1.ts";\n';
 const net = 'import { NetworkPolicy } from "@apsides/kubernetes/networking.k8s.io/v1.ts";\n';
-const policy = 'import { resourcePolicy, resourcesOf, policies } from "@apsides/kubernetes";\n';
+const policy = 'import { resourcePolicy, resourcesOf, policies, policyProfiles, matchesSelector } from "@apsides/kubernetes";\n';
+const scaling = 'import { HorizontalPodAutoscaler } from "@apsides/kubernetes/autoscaling/v2.ts";\n';
 const http = 'import { HttpService, httpService, type HttpServiceProps } from "@apsides/kubernetes";\n';
 const release = 'import values from "./editor.values.json";\n';
 const metadata = 'metadata={{ name: "test", namespace: "default" }}';
@@ -57,6 +58,8 @@ function verify(project: string) {
     assert.deepEqual(diagnostics(release + http + 'import { pinnedImage } from "@apsides/kubernetes";\n' +
       'const image: HttpServiceProps["image"] = pinnedImage(values.image);'), []);
     assert(diagnostics(release + 'const replicas: number = values.image;').includes(2322));
+    assert.deepEqual(diagnostics(http + 'const replicas: HttpServiceProps["replicas"] = "external";'), []);
+    assert(diagnostics(http + 'const replicas: HttpServiceProps["replicas"] = "3";').includes(2322));
     assert(diagnostics(release + "values.unknown;").includes(2339));
     assert.deepEqual(diagnostics(cnpg + `const spec: ClusterSpec = { instances: 1, storage: { size: "1Gi" } };
       export default <Cluster ${metadata} spec={spec} />;`), []);
@@ -72,7 +75,12 @@ function verify(project: string) {
       ["release", release + "values./*cursor*/", ["image", "replicas"]],
       ["http-requests", http + "const x = <HttpService resources={{requests: {/*cursor*/}}} />;", ["cpu", "memory"]],
       ["http-deployment", http + "declare const config: HttpServiceProps; httpService(config).deployment.spec./*cursor*/", ["replicas", "template", "strategy"]],
-      ["policy", policy + "policies./*cursor*/", ["podSecurity", "leastPrivilege", "pinnedImages", "serviceSelectors"]],
+      ["policy", policy + "policies./*cursor*/", ["podSecurity", "leastPrivilege", "pinnedImages", "serviceSelectors",
+        "replicaOwnership", "disruptionBudgets"]],
+      ["profile", policy + "policyProfiles./*cursor*/", ["application", "production"]],
+      ["selector", policy + "matchesSelector({ /*cursor*/ }, {});", ["matchLabels", "matchExpressions"]],
+      ["horizontal-scaling", scaling + `const x = <HorizontalPodAutoscaler ${metadata} spec={{ /*cursor*/ }} />;`,
+        ["minReplicas", "maxReplicas", "scaleTargetRef", "metrics"]],
       ["typed-deployment-policy", policy + apps +
         'resourcePolicy("platform/redundancy", Deployment, ({desired}) => { desired.spec?./*cursor*/ });',
         ["replicas", "strategy", "template"]],

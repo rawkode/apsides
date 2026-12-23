@@ -19,8 +19,8 @@ aps=target/debug/aps
 work=$(mktemp -d)
 entry=examples/workloads/program.tsx
 "$aps" compile --source "$entry" --output "$work/plan"
-"$aps" lint --artifact "$work/plan" --profile production
-"$aps" render --artifact "$work/plan" --profile production --directory "$work/site"
+"$aps" lint --artifact "$work/plan" --profile application
+"$aps" render --artifact "$work/plan" --profile application --directory "$work/site"
 kubectl kustomize "$work/site"
 ```
 

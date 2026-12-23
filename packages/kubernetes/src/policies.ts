@@ -1,5 +1,8 @@
 /** Synchronous checks over the complete, immutable, desired resource set. */
 import type { ApsidesIR, SourceLocation } from "./model.ts";
+import {
+  checkDisruptionBudget, checkReplicaOwnership, containers, fields, list, podOf, type Fields, type Pod,
+} from "./workloads.ts";
 
 export type PolicyResource = ApsidesIR["resources"][number];
 
@@ -84,47 +87,6 @@ export function requireLabels(...keys: string[]): KubernetesPolicy {
       }
     }
   });
-}
-
-type Fields = Record<string, unknown>;
-const fields = (value: unknown): Fields =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Fields : {};
-const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
-
-interface Pod {
-  spec: Fields;
-  metadata: Fields;
-  path: string;
-}
-
-/** Match exact built-in GVKs. A CRD can independently be named Deployment. */
-function podOf({apiVersion, kind, desired}: PolicyResource): Pod | undefined {
-  const spec = fields(desired.spec);
-  let template: Fields;
-  let path: string;
-  switch (`${apiVersion}/${kind}`) {
-    case "v1/Pod": return {spec, metadata: fields(desired.metadata), path: "spec"};
-    case "v1/PodTemplate": template = fields(desired.template); path = "template.spec"; break;
-    case "batch/v1/CronJob":
-      template = fields(fields(fields(spec.jobTemplate).spec).template);
-      path = "spec.jobTemplate.spec.template.spec";
-      break;
-    case "v1/ReplicationController":
-    case "apps/v1/Deployment":
-    case "apps/v1/DaemonSet":
-    case "apps/v1/StatefulSet":
-    case "apps/v1/ReplicaSet":
-    case "batch/v1/Job":
-      template = fields(spec.template); path = "spec.template.spec"; break;
-    default: return undefined;
-  }
-  return {spec: fields(template.spec), metadata: fields(template.metadata), path};
-}
-
-function containers(pod: Pod, visit: (container: Fields, path: string, group: string) => void) {
-  for (const group of ["containers", "initContainers", "ephemeralContainers"]) {
-    list(pod.spec[group]).forEach((item, index) => visit(fields(item), `${pod.path}.${group}[${index}]`, group));
-  }
 }
 
 const volumeSources = new Set(["configMap", "csi", "downwardAPI", "emptyDir", "ephemeral", "persistentVolumeClaim", "projected", "secret"]);
@@ -455,11 +417,20 @@ const immutableSources = definePolicy("gitops/sources", ({resource, desired, den
   }
 });
 
+const disruptionBudgets = definePolicy("availability/disruption-budgets", checkDisruptionBudget);
+const replicaOwnership = definePolicy("availability/replica-ownership", checkReplicaOwnership);
+
 /** Individual rules are composable. Profiles also run independently via aps lint. */
-export const policies = Object.freeze({podSecurity, pinnedImages, resources, readiness, serviceSelectors, servicePorts, leastPrivilege, immutableSources});
+export const policies = Object.freeze({
+  podSecurity, pinnedImages, resources, readiness, serviceSelectors, servicePorts, leastPrivilege, immutableSources,
+  disruptionBudgets, replicaOwnership,
+});
+const production = Object.freeze([podSecurity, leastPrivilege, resources, readiness, pinnedImages, immutableSources]);
 export const policyProfiles = Object.freeze({
   security: Object.freeze([podSecurity, leastPrivilege]),
   reliability: Object.freeze([resources, readiness]),
   gitops: Object.freeze([pinnedImages, immutableSources]),
-  production: Object.freeze([podSecurity, leastPrivilege, resources, readiness, pinnedImages, immutableSources]),
+  production,
+  /** For complete applications with their own backends, budgets and autoscaling targets. */
+  application: Object.freeze([...production, serviceSelectors, servicePorts, disruptionBudgets, replicaOwnership]),
 });

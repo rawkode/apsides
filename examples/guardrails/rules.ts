@@ -1,4 +1,4 @@
-import { Deployment, policies, policyProfiles, requireLabels, resourcePolicy, resourcesOf } from "@apsides/kubernetes";
+import { Deployment, policyProfiles, requireLabels, resourcePolicy, resourcesOf } from "@apsides/kubernetes";
 import { PodDisruptionBudget } from "@apsides/kubernetes/policy/v1.ts";
 
 // Inferred from Deployment. The same API accepts generated CRD components.
@@ -24,8 +24,7 @@ const protectedSite = resourcePolicy("platform/disruption-budget", Deployment, (
 });
 
 export const rules = [
-  ...policyProfiles.production,
-  policies.serviceSelectors,
+  ...policyProfiles.application,
   requireLabels("app.kubernetes.io/name", "app.kubernetes.io/managed-by"),
   redundancy,
   protectedSite,

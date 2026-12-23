@@ -82,6 +82,7 @@ Diagnostics can include private source text.
 | `reliability` | CPU and memory requests, memory limits, request and limit comparisons, readiness probes for serving containers |
 | `gitops` | Image digests and immutable references for supported Flux and Argo CD sources |
 | `production` | All three groups, also the default for `aps lint` |
+| `application` | Production checks plus backend selectors and ports, replica ownership and disruption budgets in a complete application |
 
 The profile name describes the selected checks. Passing a profile grants no
 deployment permission or production qualification. The rules see declared
@@ -101,6 +102,35 @@ accept [Kubernetes quantities](https://kubernetes.io/docs/concepts/configuration
 up to 128 characters, use integer nanounits for comparisons and reject
 amounts above the signed 64-bit maximum in base units. They cannot predict
 the defaults or quotas on a particular cluster.
+
+## Check availability across a release
+
+Use `--profile application` on a release containing its own backends and
+scaling targets. This profile also works in `aps preview` and `aps render`.
+Use `policyProfiles.application` to catch the same failures in TSX.
+
+- `policies.serviceSelectors` and `policies.servicePorts` check declared
+  backends, including names, port protocols and headless Service ports.
+- `policies.replicaOwnership` requires each v1 or v2 HorizontalPodAutoscaler
+  to select one local Deployment, ReplicaSet, StatefulSet or ReplicationController.
+  It rejects competing HPAs, an inverted range and an explicit
+  `spec.replicas` on the target. Use `replicas: "external"` with
+  [httpService](typescript-authoring.md#use-the-same-http-defaults-in-a-component)
+  to leave the field out.
+- `policies.disruptionBudgets` checks each declared `policy/v1` budget.
+  Its nonempty selector must match one replicated workload. Two budgets
+  cannot select the same Pod template. At the declared count or HPA
+  minimum, the budget must preserve a healthy replica and allow at least
+  one voluntary eviction. Kubernetes rounds percentages **up**. With
+  three replicas, `minAvailable: "67%"` prevents any healthy eviction
+  and `maxUnavailable: "67%"` permits evicting all three.
+
+These rules assume a complete inventory. A team that splits Services,
+autoscalers or application resources across releases can select individual
+rules in its own [platform policy](#enforce-a-platform-teams-rules).
+Existing live objects, other scale writers and actual readiness require
+cluster checks. A release without a budget still needs a separate rule
+if the team requires one.
 
 ## Show policy findings in code review
 
@@ -231,6 +261,11 @@ also requires identical, nonempty `matchLabels`, no selector expressions and
 `minAvailable: 1`. An empty selector on a `policy/v1` budget selects *every*
 Pod in its namespace. Adjust the convention for workloads with different
 replica counts and availability requirements.
+
+Use `matchesSelector(selector, labels)` to test a Kubernetes
+`LabelSelector`. An absent selector matches nothing and `{}` matches
+everything. Set the appropriate default for each API. Requirements are
+combined with AND, and `NotIn` also matches an absent key.
 
 The [site's independent platform rules](https://github.com/rawkode/apsides/blob/main/examples/guardrails/platform/rules.ts)
 also check [NetworkPolicy isolation](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
