@@ -54,7 +54,7 @@ export default (
   <Controller
     id="workload-kinds" namespace={namespace} controlNamespace="apsides-system"
     clusterBinding="local-fixture" policyRef="platform/workloads" enforcement="api-bound"
-    policies={[...policyProfiles.production, policies.serviceSelectors, scheduledCheck]}
+    policies={[...policyProfiles.production, policies.serviceSelectors, policies.servicePorts, scheduledCheck]}
     budgets={{ maxResources: 12, maxInputs: 4, maxReactions: 4, maxObjectBytes: 65_536,
       maxQueueDepth: 16, maxConcurrentRequests: 2 }}
   >

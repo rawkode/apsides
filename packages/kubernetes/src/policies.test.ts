@@ -164,4 +164,27 @@ assert.deepEqual(sources(argo, "Application", "applications", {sources: [
   {repoURL: "oci://registry.invalid/app", targetRevision: "sha256:" + "9".repeat(64)},
   {chart: "values", targetRevision: "1.x"}, {targetRevision: "e".repeat(40)},
 ]}), ["spec.sources[0].targetRevision", "spec.sources[3].targetRevision"]);
+const checkService = (port: object, backend: unknown, headless = false) => compile([
+  element(Service, {metadata, spec: {selector: labels, ports: [port], ...(headless ? {clusterIP: "None"} : {})}}),
+  deployment(backend),
+], [policies.serviceSelectors, policies.servicePorts]);
+const declared = {...good, ports: [{name: "http", containerPort: 8080}]};
+const web = {...pod, containers: [declared]};
+checkService({port: 80, targetPort: "http"}, web);
+checkService({port: 80, targetPort: 8080, protocol: "TCP"}, web);
+checkService({port: 8080}, web, true);
+checkService({port: 8080, targetPort: "http"}, web, true);
+assert.throws(() => checkService({port: 80, targetPort: "http"}, web, true), /network\/service-ports.*ports\[0\].port.*headless/);
+assert.throws(() => checkService({port: 80, targetPort: "https"}, web), /ports\[0\].targetPort/);
+assert.throws(() => checkService({port: 8080, protocol: "UDP"}, web), /ports\[0\].port/);
+assert.throws(() => checkService({port: 80, targetPort: 8080}, pod), /every selected Pod/);
+const proxy = {...declared, name: "proxy"};
+checkService({port: 80, targetPort: "http"}, {...pod, initContainers: [{...proxy, restartPolicy: "Always"}]});
+assert.throws(() => checkService({port: 80, targetPort: "http"}, {...pod, initContainers: [proxy]}), /every selected Pod/);
+const secondDeployment = element(Deployment, {
+  metadata: {...metadata, name: "next"}, spec: {selector: {matchLabels: labels}, template: {metadata: {labels}, spec: pod}},
+});
+assert.throws(() => compile([service(), deployment(web), secondDeployment], [policies.servicePorts]), /every selected Pod/);
+// A selector without local backends is reviewed by serviceSelectors.
+compile([service("other"), deployment(pod)], [policies.servicePorts]);
 console.log("Policy checks passed for immutable inventories, scoped components, Pod templates, RBAC and typed CRDs.");

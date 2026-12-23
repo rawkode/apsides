@@ -270,17 +270,62 @@ const readiness = definePolicy("reliability/readiness", ({resource, deny}) => {
   });
 });
 
-/** Use for a complete inventory. Services backed by external workloads may intentionally have no local match. */
-const serviceSelectors = definePolicy("network/service-selectors", ({resource, desired, resources, deny}) => {
+function selectedPods({resource, resources, desired}: PolicyContext) {
   if (resource.apiVersion !== "v1" || resource.kind !== "Service") return;
-  const selector = Object.entries(fields(fields(desired.spec).selector));
-  if (selector.length && !resources.some(other => {
-    if (resource.namespace !== other.namespace) return false;
+  const spec = fields(desired.spec);
+  const selector = Object.entries(fields(spec.selector));
+  if (spec.type === "ExternalName" || !selector.length) return;
+  const pods: Pod[] = [];
+  for (const other of resources) {
+    if (resource.namespace !== other.namespace || other.kind === "PodTemplate") continue;
     const pod = podOf(other);
-    if (!pod || other.kind === "PodTemplate") return false;
+    if (!pod) continue;
     const labels = fields(pod.metadata.labels);
-    return selector.every(([key, value]) => Object.hasOwn(labels, key) && labels[key] === value);
-  })) deny("spec.selector", "no Pod or workload template in this namespace matches the Service selector");
+    if (selector.every(([key, value]) => Object.hasOwn(labels, key) && labels[key] === value)) pods.push(pod);
+  }
+  return pods;
+}
+
+/** Use for a complete inventory. A Service may have external backends. */
+const serviceSelectors = definePolicy("network/service-selectors", context => {
+  if (selectedPods(context)?.length === 0) {
+    context.deny("spec.selector", "no Pod or workload template in this namespace matches the Service selector");
+  }
+});
+
+/** Require explicit ports on all selected backends, even for numeric targets.
+ * Kubernetes resolves named ports on regular containers and native sidecars. */
+const servicePorts = definePolicy("network/service-ports", context => {
+  const pods = selectedPods(context);
+  if (!pods?.length) return;
+  const spec = fields(context.desired.spec);
+  const headless = spec.clusterIP === "None";
+  const backends = pods.map(pod => {
+    const ports: Fields[] = [];
+    containers(pod, (container, _, group) => {
+      if (group === "containers" || (group === "initContainers" && container.restartPolicy === "Always")) {
+        ports.push(...list(container.ports).map(fields));
+      }
+    });
+    return ports;
+  });
+  list(spec.ports).forEach((item, index) => {
+    const service = fields(item);
+    const target = service.targetPort ?? service.port;
+    for (const ports of backends) {
+      const port = ports.find(p => (p.protocol ?? "TCP") === (service.protocol ?? "TCP") &&
+        (typeof target === "string" ? p.name : p.containerPort) === target);
+      if (!port) {
+        const field = service.targetPort === undefined ? "port" : "targetPort";
+        context.deny(`spec.ports[${index}].${field}`, "declare the target port and protocol on every selected Pod template");
+        return;
+      }
+      if (headless && port.containerPort !== service.port) {
+        context.deny(`spec.ports[${index}].port`, "headless Services send clients to Pod addresses without port translation");
+        return;
+      }
+    }
+  });
 });
 
 const leastPrivilege = definePolicy("security/rbac", ({resource, desired, deny}) => {
@@ -366,7 +411,7 @@ const immutableSources = definePolicy("gitops/sources", ({resource, desired, den
 });
 
 /** Individual rules are composable. Profiles also run independently via aps lint. */
-export const policies = Object.freeze({podSecurity, pinnedImages, resources, readiness, serviceSelectors, leastPrivilege, immutableSources});
+export const policies = Object.freeze({podSecurity, pinnedImages, resources, readiness, serviceSelectors, servicePorts, leastPrivilege, immutableSources});
 export const policyProfiles = Object.freeze({
   security: Object.freeze([podSecurity, leastPrivilege]),
   reliability: Object.freeze([resources, readiness]),

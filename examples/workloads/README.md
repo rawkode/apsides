@@ -35,7 +35,10 @@ policy allows HTTP from the same namespace and denies Pod egress on
 clusters that enforce NetworkPolicy. The headless Service gives the
 StatefulSet a network identity. Its port is 8080 because DNS resolves
 directly to Pod addresses. The node-local Service translates port 80 to
-8080. This example needs no persistent storage.
+8080. To test `policies.servicePorts`, change the second argument of
+`site("stable-site", 8080)` to 80. Preview flags the exact Service port.
+The rule also checks the target and protocol on each selected Pod template.
+This example needs no persistent storage.
 The Job name includes an image digest suffix because Kubernetes treats
 its Pod template as immutable. Increment the name's version when changing
 other template fields and review pruning of the old Job.
