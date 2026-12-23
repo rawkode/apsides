@@ -61,10 +61,12 @@ function check(program: string, artifact: string, digest: string) {
   assert.equal(inputs.typecheck.status, "passed");
   assert.equal(inputs.evaluation.observedEqual, true);
   const plan = json(ir);
-  if (program === nativeStarter) {
+  if ([nativeStarter, "examples/events/program.tsx", "examples/web-application/program.tsx"].includes(program)) {
     const lint = cli("lint", "--artifact", artifact, "--profile", "production");
     assert.equal(lint.status, "passed");
     assert.equal(lint.irDigest, digest);
+  }
+  if (program === nativeStarter) {
     assert.equal(plan.resources.length, 3);
     assert.equal(plan.inputs.length, 1);
     assert.equal(plan.inputs[0].mode, "managed");

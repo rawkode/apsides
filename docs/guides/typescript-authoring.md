@@ -317,11 +317,13 @@ public values before writing its response and keeps the server configuration
 constant. Never serve credentials or sensitive configuration this way.
 
 For generic cluster tests the compiler seeds matching observed ConfigMap and
-Secret keys. It leaves handler-owned data to the handler. The test driver
-reports `FixtureRequired` before creating a cluster for unavailable keys,
-custom commands, arguments, health probes, init containers, claims or mounted
-files that the generic fixture image cannot satisfy. Exercise application
-behavior with the original image in a dedicated acceptance scenario.
+Secret keys. It leaves handler-owned data to the handler. The generic
+fixture accepts an HTTP readiness probe for `/` on port 8080 in a
+single-container Pod. The test driver reports `FixtureRequired` before
+creating a cluster for unavailable keys, custom commands, arguments, other
+health probes, init containers, claims or mounted files that the generic
+fixture image cannot satisfy. Exercise application behavior with the
+original image in a dedicated acceptance scenario.
 
 ## Check every example
 

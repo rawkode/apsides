@@ -38,10 +38,20 @@ export const Api = ({ name, namespace, image }: ApiProps) => {
             metadata: { labels },
             spec: {
               automountServiceAccountToken: false,
+              securityContext: {
+                runAsNonRoot: true, runAsUser: 101, runAsGroup: 101,
+                seccompProfile: { type: "RuntimeDefault" },
+              },
+              volumes: [{ name: "tmp", emptyDir: { sizeLimit: "32Mi" } }],
               containers: [{
                 name,
                 image,
                 ports: [{ containerPort: 8080 }],
+                readinessProbe: { httpGet: { path: "/", port: 8080 }, periodSeconds: 5, timeoutSeconds: 3 },
+                securityContext: {
+                  allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] },
+                },
+                volumeMounts: [{ name: "tmp", mountPath: "/tmp" }],
                 resources: {
                   requests: { cpu: "10m", memory: "16Mi" },
                   limits: { memory: "64Mi" },
