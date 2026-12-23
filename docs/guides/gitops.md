@@ -261,6 +261,14 @@ same tag, checks their source and commit annotations and retrieves each by
 digest. Both directories must match their inputs byte for byte. No external
 registry receives either artifact.
 
+On a third private Kubernetes API, a publisher can apply only the recovered
+release ConfigMap. A separate identity can read that object and the pinned
+`infra-waddle-next` Kustomization. The lab checks that the reader cannot
+write and the publisher cannot read or write an unrelated ConfigMap.
+It runs `flux build kustomization --strict-substitute` during the initial
+release, promotion and rollback. Each build must match all 21 expected
+objects, including Flux's two tracking labels on each one.
+
 Synthetic substitutions exercise Waddle's placeholder digest rejection.
 The lab edits the Tartan and Waddle JSON values, refreshes the locks and
 recompiles. The comparison requires identical TSX, unchanged permissions

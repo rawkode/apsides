@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import tarfile
@@ -114,6 +115,7 @@ def verify(cache, roots):
                         annotations["org.opencontainers.image.source"] != source):
                     raise ValueError("Flux tag, digest or revision mismatch")
                 releases[digest] = root
+            recovered = []
             for digest, root in releases.items():
                 destination = directory / digest
                 destination.mkdir()
@@ -122,4 +124,8 @@ def verify(cache, roots):
                         any(p.is_symlink() or p.read_bytes() != (root / p.name).read_bytes()
                             for p in destination.iterdir())):
                     raise ValueError("Flux changed the Kustomize root")
+                stream = sources.render_root(shutil.which("kubectl"), destination, directory)
+                [config] = sources.documents(stream)
+                recovered.append(config)
                 print(json.dumps({"fluxRoundTrip": root.name, "digest": digest}), flush=True)
+            return recovered

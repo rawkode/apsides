@@ -63,4 +63,8 @@ a build was authorized. Keep those decisions with the publishing pipeline.
 Run `cuenv task gitopsTest` for the [complete rehearsal](../../docs/guides/gitops.md).
 It compares both revisions to the pinned templates, publishes both to the
 same tag on a temporary loopback registry and retrieves both by digest.
-It also tests the substituted operator input on a private Kubernetes API.
+Using the recovered ConfigMaps and a read-only identity on a private
+Kubernetes API, the Flux CLI builds the 21 downstream objects. The lab
+checks those objects during release, promotion and rollback. It separately
+applies the substituted operator input to another private API. Running the
+operator and verifying traffic remain rollout checks.

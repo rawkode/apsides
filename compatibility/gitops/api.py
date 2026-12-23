@@ -73,6 +73,21 @@ def establish(api, definitions, *, installed=False):
                 time.sleep(.1)
 
 
+def wait_access(api, user, namespace, rule):
+    """Wait for RBAC propagation without retrying writes as another identity."""
+    attrs = {"namespace": namespace or "", "group": rule["apiGroups"][0],
+             "resource": rule["resources"][0], "name": rule.get("resourceNames", [""])[0],
+             "verb": "list" if "list" in rule["verbs"] else rule["verbs"][0]}
+    probe = {"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
+             "spec": {"resourceAttributes": attrs}}
+    deadline = time.monotonic() + 30
+    while not api.request("/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", "POST",
+                          probe, user=user)["status"]["allowed"]:
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{user} RBAC did not become ready for {attrs}")
+        time.sleep(.1)
+
+
 def bind_controller(api, project, *, bootstrap):
     """Install the compiler output verbatim and bind only this lab principal."""
     rbac = "rbac.authorization.k8s.io"
@@ -95,20 +110,7 @@ def bind_controller(api, project, *, bootstrap):
                    "roleRef": {"kind": kind, "name": name, "apiGroup": rbac},
                    "subjects": [{"kind": "User", "name": project.name, "apiGroup": rbac}]}
         apply(api, f"{base}/{kind.lower()}bindings/{name}", binding)
-        # Wait for each binding to reach the authorization cache. Do not
-        # retry failed writes under a different identity.
-        rule = role["rules"][0]
-        attrs = {"namespace": namespace or "", "group": rule["apiGroups"][0],
-                 "resource": rule["resources"][0], "name": rule.get("resourceNames", [""])[0],
-                 "verb": "list" if "list" in rule["verbs"] else rule["verbs"][0]}
-        probe = {"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
-                 "spec": {"resourceAttributes": attrs}}
-        deadline = time.monotonic() + 30
-        while not api.request("/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", "POST",
-                              probe, user=project.name)["status"]["allowed"]:
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f"{project.name} RBAC did not become ready for {attrs}")
-            time.sleep(.1)
+        wait_access(api, project.name, namespace, role["rules"][0])
     if not bootstrap:
         outsider = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "unowned"}}
         apply(api, "/api/v1/namespaces/unowned", outsider, project.name, denied=True)
