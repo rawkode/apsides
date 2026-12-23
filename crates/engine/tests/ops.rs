@@ -1,13 +1,7 @@
-//! Phase 5b tests for `op_apsides_fetch`, `op_apsides_output_write`, and
-//! `op_apsides_log` (see the Apsides v0.3 plan, "Phase 5 -> 5b", and
-//! review round 5's B1-B8), driven entirely through the public
-//! `apsides.*` JS surface via `invoke_handler_with_watchdog`, the crate's
-//! one production entry point -- not `invoke_handler_blocking`, matching
-//! how a real caller would observe these ops (review round 6, X1: a bug
-//! that only manifested through the production entry point's own
-//! runtime/isolate build order was invisible to this suite while it used
-//! `invoke_handler_blocking`, which runs inside an already-built
-//! `rt.block_on`).
+//! Exercise fetch, output and logging via the public `apsides.*` wrappers
+//! and `invoke_handler_with_watchdog`. The production entry point matters
+//! here because the order of runtime and isolate initialization affects
+//! the handler's access to host operations.
 //!
 //! Every `#[test]` here returns `Result<(), String>` and propagates
 //! failures with `?`/explicit `Err(...)` returns, matching this crate's
@@ -1173,8 +1167,7 @@ fn fetch_invalid_request_never_opens_a_connection() -> Result<(), String> {
 
 /// A handler hijacking `Uint8Array.prototype[Symbol.toStringTag]`,
 /// `Array.prototype[Symbol.iterator]`, and `Array.prototype`'s numeric
-/// index setters (all things `BOOTSTRAP_GUARD_SCRIPT`'s `apsides.*`
-/// wrappers were found, in review, to have residual exposure to) must
+/// index setters used by the `apsides.*` wrappers in `bootstrap.js` must
 /// still get an ordinary, correct outcome: the op functions stay
 /// reachable and behave normally (not leaked, not broken), and body bytes
 /// passed through `apsides.writeOutput` are unchanged.

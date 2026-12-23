@@ -124,11 +124,8 @@ fn parse_log_level(level: &str) -> LogLevel {
         "debug" => LogLevel::Debug,
         "warn" => LogLevel::Warn,
         "error" => LogLevel::Error,
-        // The `apsides.log` JS wrapper validates `level` against exactly
-        // these four strings before ever calling this op (see
-        // `BOOTSTRAP_GUARD_SCRIPT`); an unrecognized value here can only
-        // mean a future wrapper bug, and this op must never panic over
-        // that -- default to `Info` rather than reject the line outright.
+        // The wrapper in bootstrap.js validates these four levels. Keep a
+        // safe default if the two sides of this interface ever diverge.
         _other => LogLevel::Info,
     }
 }
