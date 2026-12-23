@@ -1,67 +1,52 @@
 import {
-  ConfigMap,
-  Controller,
-  Deployment,
-  useConfigMap,
-  type DomainBudgets,
+  ConfigMap, Controller, HttpService, policies, policyProfiles, useResourceRef,
 } from "@apsides/kubernetes";
 
-const budgets: DomainBudgets = {
-  maxResources: 8,
-  maxInputs: 8,
-  maxReactions: 8,
-  maxObjectBytes: 262_144,
-  maxQueueDepth: 32,
-  maxConcurrentRequests: 2,
-};
+const namespace = "default";
+const name = "hello";
 
-const App = () => {
-  const settings = useConfigMap({ name: "app-settings" });
-  const labels = { app: "hello" };
-
+function App() {
+  const config = useResourceRef("ConfigMap");
+  const configName = `${name}-config`;
   return (
     <>
       <ConfigMap
-        metadata={{ name: "hello-config", namespace: "default" }}
+        ref={config}
+        metadata={{ name: configName, namespace }}
         data={{ LOG_LEVEL: "info" }}
       />
-      <Deployment
-        metadata={{ name: "hello", namespace: "default" }}
-        rolloutOn={[settings.data]}
-        spec={{
-          replicas: 1,
-          selector: { matchLabels: labels },
-          template: {
-            metadata: { labels },
-            spec: {
-              automountServiceAccountToken: false,
-              containers: [{
-                name: "hello",
-                image: "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83",
-                ports: [{ containerPort: 8080 }],
-                resources: {
-                  requests: { cpu: "10m", memory: "16Mi" },
-                  limits: { memory: "64Mi" },
-                },
-                envFrom: [{ configMapRef: { name: "app-settings" } }],
-              }],
-            },
-          },
+      <HttpService
+        name={name}
+        namespace={namespace}
+        image="docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83"
+        containerPort={8080}
+        runAsUser={101}
+        readinessPath="/"
+        tmpSize="32Mi"
+        resources={{
+          requests: { cpu: "25m", memory: "32Mi" },
+          limits: { memory: "128Mi" },
         }}
+        env={[{ name: "LOG_LEVEL", valueFrom: { configMapKeyRef: { name: configName, key: "LOG_LEVEL" } } }]}
+        rolloutOn={[config.data]}
       />
     </>
   );
-};
+}
 
 export default (
   <Controller
-    id="hello"
-    namespace="default"
+    id={name}
+    namespace={namespace}
     controlNamespace="apsides-system"
     clusterBinding="local"
     policyRef="platform/hello"
     enforcement="api-bound"
-    budgets={budgets}
+    policies={[...policyProfiles.production, policies.serviceSelectors]}
+    budgets={{
+      maxResources: 8, maxInputs: 8, maxReactions: 8, maxObjectBytes: 262_144,
+      maxQueueDepth: 32, maxConcurrentRequests: 2,
+    }}
   >
     <App />
   </Controller>

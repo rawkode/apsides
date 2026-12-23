@@ -2,7 +2,7 @@
 // The project lives outside the workspace and has no installed dependencies.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import ts from "typescript";
@@ -12,6 +12,7 @@ const cnpg = 'import { Cluster, type ClusterSpec } from "./.aps/crds/cnpg.ts";\n
 const apps = 'import { Deployment } from "@apsides/kubernetes/apps/v1.ts";\n';
 const net = 'import { NetworkPolicy } from "@apsides/kubernetes/networking.k8s.io/v1.ts";\n';
 const policy = 'import { resourcePolicy, policies } from "@apsides/kubernetes";\n';
+const http = 'import { HttpService, httpService, type HttpServiceProps } from "@apsides/kubernetes";\n';
 const metadata = 'metadata={{ name: "test", namespace: "default" }}';
 
 function verify(project: string) {
@@ -57,6 +58,9 @@ function verify(project: string) {
       ["pod", apps + `const x = <Deployment ${metadata} spec={{template: {spec: { /*cursor*/ }}}} />;`, ["containers", "securityContext", "serviceAccountName"]],
       ["network", net + `const x = <NetworkPolicy ${metadata} spec={{ /*cursor*/ }} />;`, ["podSelector", "egress", "ingress", "policyTypes"]],
       ["lifecycle", apps + "const x = <Deployment /*cursor*/ />;", ["metadata", "spec", "deletionPolicy", "rolloutOn"]],
+      ["http", http + "const x = <HttpService /*cursor*/ />;", ["containerPort", "readinessPath", "resources", "rolloutOn"]],
+      ["http-requests", http + "const x = <HttpService resources={{requests: {/*cursor*/}}} />;", ["cpu", "memory"]],
+      ["http-deployment", http + "declare const config: HttpServiceProps; httpService(config).deployment.spec./*cursor*/", ["replicas", "template", "strategy"]],
       ["policy", policy + "policies./*cursor*/", ["podSecurity", "leastPrivilege", "pinnedImages", "serviceSelectors"]],
       ["typed-deployment-policy", policy + apps +
         'resourcePolicy("platform/redundancy", Deployment, ({desired}) => { desired.spec?./*cursor*/ });',
@@ -81,6 +85,7 @@ function verify(project: string) {
     assert(diagnostics('import { Namespace } from "@apsides/kubernetes/core/v1.ts";\n' +
       `const x = <Namespace ${metadata} />;`).includes(2322));
     assert(diagnostics("Bun.env.HOME").length > 0);
+    assert(diagnostics(http + 'const x = <HttpService image="repo:latest" />;').includes(2322));
     assert(diagnostics(policy + cnpg +
       'resourcePolicy("platform/crd", Cluster, ({desired}) => { desired.spec?.unknownField; });').includes(2339));
     assert(diagnostics(policy + apps +
@@ -101,6 +106,25 @@ if (flag === "--project") {
     const aps = resolve(argument);
     const project = join(root, "project");
     execFileSync(aps, ["init", "--directory", project], { timeout: 120_000 });
+    // A first-time user should have a complete, policy-compliant workload
+    // before fetching any extra schemas or creating external inputs.
+    const artifact = join(root, "artifact");
+    execFileSync(aps, ["compile", "--source", "program.tsx", "--output", artifact], { cwd: project });
+    const plan = JSON.parse(readFileSync(join(artifact, "ir.json"), "utf8"));
+    assert.equal(plan.resources.length, 3);
+    const config = plan.resources.find((item: { kind: string }) => item.kind === "ConfigMap");
+    const app = plan.resources.find((item: { kind: string }) => item.kind === "Deployment");
+    const ref = app.desired.spec.template.spec.containers[0].env[0].valueFrom.configMapKeyRef;
+    assert.equal(ref.name, config.name);
+    assert.equal(config.desired.data[ref.key], "info");
+    assert.equal(plan.inputs.length, 1);
+    assert.equal(plan.inputs[0].managedResourceId, config.id);
+    assert.equal(plan.reactions.length, 1);
+    assert.deepEqual(plan.reactions[0].inputs, [plan.inputs[0].id]);
+    assert.equal(plan.reactions[0].target, app.id);
+    const lint = JSON.parse(execFileSync(aps, ["lint", "--artifact", artifact, "--profile", "production"],
+      { cwd: project, encoding: "utf8" }));
+    assert.equal(lint.status, "passed");
     execFileSync(aps, ["crds", "fetch", "--url", crd, "--kind", "Cluster", "--version", "v1",
       "--output", ".aps/crds/cnpg.ts"], { cwd: project, timeout: 120_000 });
     console.log(JSON.stringify(verify(project)));

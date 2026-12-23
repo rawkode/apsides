@@ -16,6 +16,10 @@ pub(super) const PROJECT_FILES: &[(&str, &str)] = &[
 
 pub(super) const SDK_FILES: &[(&str, &str)] = &[
     (
+        "http-service.ts",
+        include_str!("../../../../../packages/kubernetes/src/http-service.ts"),
+    ),
+    (
         "index.ts",
         include_str!("../../../../../packages/kubernetes/src/index.ts"),
     ),

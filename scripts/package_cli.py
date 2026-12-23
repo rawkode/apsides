@@ -65,6 +65,7 @@ STATIC_SOURCES = (
     "packages/kubernetes/tsconfig.json",
     "packages/kubernetes/src/compiler.ts",
     "packages/kubernetes/src/handler.ts",
+    "packages/kubernetes/src/http-service.ts",
     "packages/kubernetes/src/index.ts",
     "packages/kubernetes/src/jsx-dev-runtime.ts",
     "packages/kubernetes/src/jsx-runtime.ts",

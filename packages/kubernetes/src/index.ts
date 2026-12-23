@@ -2,6 +2,7 @@ export {
   Controller, ConfigMap, Deployment, PersistentVolumeClaim, Service, Fragment, On,
   useConfigMap, useSecret, useResourceRef, useHandlerOutput, defineResource, resourcePolicy,
 } from "./runtime.ts";
+export { HttpService, httpService, type HttpServiceProps } from "./http-service.ts";
 export {
   definePolicy, evaluatePolicies, policies, policyProfiles, requireLabels,
   type KubernetesPolicy, type PolicyContext, type PolicyFinding, type PolicyResource,

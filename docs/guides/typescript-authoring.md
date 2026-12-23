@@ -6,6 +6,83 @@ description: Compose Kubernetes resources and declare observations with build-ti
 Author controllers as TSX component trees. Components run during compilation;
 the cluster runs a native controller compiled from their declarations.
 
+## Start with a working service
+
+With the [CLI installed](../reference/CLI-DISTRIBUTION.md), create a project
+outside the repository. Open the directory in your editor. The local SDK
+provides completion without installing dependencies in the application.
+
+```sh
+aps init --directory hello
+cd hello
+aps check --source program.tsx --diagnostics
+aps compile --source program.tsx --output ../hello-plan
+aps lint --artifact ../hello-plan --profile production
+```
+
+The starter owns its ConfigMap, watches the same key it passes to the
+container, and rolls out the Deployment when the data changes. It declares
+a ClusterIP Service on port 80. The policy checks require an image digest,
+resource requests, a readiness probe and restricted Pod settings. The
+Service selector must match a workload in this release.
+
+After editing `program.tsx`, review your diff and run
+`aps lock --source program.tsx --refresh` before checking again. On a
+fresh clone of the project, `aps prepare --directory .` restores the
+ignored editor modules from the lock.
+
+## Use the same HTTP defaults in a component
+
+```tsx
+import { HttpService, type HttpServiceProps } from "@apsides/kubernetes";
+
+const site = {
+  name: "site",
+  namespace: "production",
+  image: "docker.io/nginxinc/nginx-unprivileged@sha256:9b87ad3dd9f431c733f19dfb278c7eb3dba9dca381942c79818bb42f1a566a83",
+  containerPort: 8080,
+  runAsUser: 101,
+  readinessPath: "/",
+  tmpSize: "32Mi",
+  resources: {
+    requests: { cpu: "25m", memory: "32Mi" },
+    limits: { memory: "128Mi" },
+  },
+} satisfies HttpServiceProps;
+
+export const Site = () => <HttpService {...site} />;
+```
+
+Place `<Site />` inside the controller. The component emits exactly a
+Deployment and a Service. Both point to the `<HttpService>` call in review
+output. The selector uses only `app.kubernetes.io/name`. Changing a version
+label leaves the selector stable. Use a distinct name per application in
+each namespace.
+
+The defaults request two replicas, a rolling update with zero unavailable
+replicas and a preference for spreading across nodes. The container drops
+all capabilities and uses a read-only root filesystem. Choose a non-root
+UID supported by the image. Set `tmpSize` for a writable `/tmp`, and set
+`livenessPath` only if a restart can repair the condition it probes.
+
+For an extra container, scheduling rules or a disruption budget, use the
+same values with the lower-level components. Use this form once in place of
+`<HttpService>` so that each object has one declaration.
+
+```tsx
+import { Deployment, Service, httpService } from "@apsides/kubernetes";
+import { PodDisruptionBudget } from "@apsides/kubernetes/policy/v1.ts";
+
+export function SiteWithBudget() {
+  const { deployment, service, metadata, selector } = httpService(site);
+  return <>
+    <Deployment {...deployment} />
+    <Service {...service} />
+    <PodDisruptionBudget metadata={metadata} spec={{ minAvailable: 1, selector }} />
+  </>;
+}
+```
+
 ## Components and observations
 
 ```tsx

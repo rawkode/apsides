@@ -221,15 +221,18 @@ const podSecurity = definePolicy("security/pods", ({resource, deny}) => {
 
 const digest = /^sha256:[a-f0-9]{64}$/;
 const isPinned = (value: unknown) => typeof value === "string" && digest.test(value) && !value.endsWith("0".repeat(64));
+export function isPinnedImage(value: unknown): boolean {
+  const parts = typeof value === "string" ? value.split("@") : [];
+  return parts.length === 2 && !!parts[0] && isPinned(parts[1]);
+}
 const pinnedImages = definePolicy("supply-chain/images", ({resource, deny}) => {
   const pod = podOf(resource);
   if (pod) containers(pod, (c, path) => {
-    const parts = typeof c.image === "string" ? c.image.split("@") : [];
-    if (parts.length !== 2 || !parts[0] || !isPinned(parts[1])) deny(path + ".image", "pin a non-placeholder sha256 image digest");
+    if (!isPinnedImage(c.image)) deny(path + ".image", "pin a non-placeholder sha256 image digest");
   });
 });
 
-const positive = (value: unknown) => {
+export const isPositiveQuantity = (value: unknown) => {
   if (typeof value !== "string" && typeof value !== "number") return false;
   const match = /^\+?(\d+(?:\.\d*)?|\.\d+)(?:([eE][+-]?\d+)|[numkMGTPE]|[KMGTPE]i)?$/.exec(String(value));
   if (!match) return false;
@@ -242,7 +245,7 @@ const resources = definePolicy("reliability/resources", ({resource, deny}) => {
     if (group === "ephemeralContainers") return; // Kubernetes forbids resource settings here.
     const budget = fields(c.resources);
     for (const [section, key] of [["requests", "cpu"], ["requests", "memory"], ["limits", "memory"]] as const) {
-      if (!positive(fields(budget[section])[key])) deny(`${path}.resources.${section}.${key}`, "set a positive quantity");
+      if (!isPositiveQuantity(fields(budget[section])[key])) deny(`${path}.resources.${section}.${key}`, "set a positive quantity");
     }
   });
 });
