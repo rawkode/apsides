@@ -258,8 +258,7 @@ tasks: {
 		args: ["-c", "bun install --frozen-lockfile --ignore-scripts && bun run generate"]
 		env: {CI: "1"}
 	}
-	// aps compile locks the generated controller offline against the workspace
-	// Cargo.lock, so every crate for every platform must be fetched, not only
-	// those this host builds.
+	// The CLI build embeds the controller lock. Fetch all platforms here so
+	// native builds and tests can run frozen metadata and vendoring offline.
 	build: {command: "sh", args: ["-c", "cargo fetch --locked && cargo build --locked -p cli"]}
 }

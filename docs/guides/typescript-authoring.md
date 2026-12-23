@@ -9,8 +9,9 @@ controller for runtime observations, reactions and handlers.
 
 ## Publish a static service
 
-With the [CLI installed](../reference/CLI-DISTRIBUTION.md), start in a
-directory where the following output paths are unused.
+With the [CLI installed](../reference/CLI-DISTRIBUTION.md) and Bun 1.5.0
+on `PATH`, start in a directory where the following output paths are unused.
+These steps work offline without Rust, a Cargo cache or a cluster.
 
 ```sh
 aps init --gitops --directory site
