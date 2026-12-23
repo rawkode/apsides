@@ -13,8 +13,8 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use common::{
-    LockdownOutcome, SPIKE_HTTPS_HOST, apply_deny_all_or_fail_closed, assert_file_open_denied,
-    count_process_threads, handler_invocation, wrap_as_handler,
+    LockdownOutcome, apply_deny_all_or_fail_closed, assert_file_open_denied, count_process_threads,
+    handler_invocation, wrap_as_handler,
 };
 
 fn main() -> Result<(), String> {
@@ -65,20 +65,10 @@ fn main() -> Result<(), String> {
                 .map_err(|err| format!("tokio worker task panicked: {err}"))??;
         }
 
-        // Only opt in on a runner with outbound network access.
-        if std::env::var_os("APSIDES_SPIKE_NETWORK_TEST").is_some() {
-            common::https_get_via_hickory(SPIKE_HTTPS_HOST).await?;
-        } else {
-            eprintln!(
-                "[landlock-order] APSIDES_SPIKE_NETWORK_TEST not set; skipping the \
-                 DNS+TCP(+TLS) leg. Set APSIDES_SPIKE_NETWORK_TEST=1 to run it."
-            );
-        }
-
         Ok::<(), String>(())
     })?;
 
-    Ok(())
+    common::fetch_under_lockdown()
 }
 
 /// Exercise allocation pressure through the same watchdog as a deployed handler.

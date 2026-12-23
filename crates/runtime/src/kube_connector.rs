@@ -206,150 +206,26 @@ mod tests {
     //! is ever created after lockdown that some other test could
     //! inadvertently share).
 
-    use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+    use std::net::Ipv4Addr;
 
-    use engine::test_support::{HttpsFixtureServer, RESOLVABLE_FIXTURE_HOST};
-    use hickory_proto::op::{Message, Metadata};
-    use hickory_proto::rr::{RData, Record, RecordType, rdata::A};
-    use hickory_proto::serialize::binary::BinEncodable;
-    use hickory_resolver::config::{ConnectionConfig, NameServerConfig};
+    use engine::test_support::{HttpsFixtureServer, RESOLVABLE_FIXTURE_HOST, fixture_nameserver};
     use http::Request;
     use kube::Config;
     use kube::client::Body;
 
     type TestResult<T = ()> = std::result::Result<T, String>;
 
-    /// [`NameServerConfig::udp_and_tcp`] always dials port 53 (correct for
-    /// a real nameserver, which is exactly why `production`'s own
-    /// `read_production_startup_files` uses it) -- this test's DNS stub
-    /// binds an arbitrary ephemeral port instead, so its config must name
-    /// that exact port explicitly.
-    fn ns_config(addr: SocketAddr) -> NameServerConfig {
-        // Both `NameServerConfig` and `ConnectionConfig` are
-        // `#[non_exhaustive]`, so they cannot be struct-literal
-        // constructed here even though their fields are `pub`; built via
-        // their own default constructors instead, then the one field each
-        // that must differ from the default (a real nameserver's port,
-        // always 53) is overwritten directly.
-        let mut connection = ConnectionConfig::udp();
-        connection.port = addr.port();
-        let mut ns = NameServerConfig::udp(addr.ip());
-        ns.connections = vec![connection];
-        ns
-    }
-
-    /// A minimal DNS server, single-purpose for this one test: answers
-    /// every `A` query (whatever name it asks for -- this stub is only
-    /// ever pointed to by this test's own resolver, which only ever asks
-    /// for one name, so there is no need to check it) with `answer_ip`,
-    /// and NOERROR/zero-answers for any other query type (so a stray
-    /// `AAAA` query -- this module's own resolver is pinned
-    /// `Ipv4thenIpv6`, so none is expected, but a well-formed empty answer
-    /// is more correct than silently dropping the packet either way).
-    ///
-    /// Runs on its own blocking `std::thread` (started here, before this
-    /// test applies Landlock lockdown) for the rest of the test process's
-    /// life; there is no shutdown handle since the test binary process
-    /// exiting is what stops it.
-    fn spawn_dns_stub(answer_ip: Ipv4Addr) -> TestResult<SocketAddr> {
-        let socket = UdpSocket::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
-        let addr = socket.local_addr().map_err(|error| error.to_string())?;
-        std::thread::spawn(move || {
-            let mut buf = [0_u8; 512];
-            while let Ok((len, from)) = socket.recv_from(&mut buf) {
-                let Ok(request) = Message::from_vec(&buf[..len]) else {
-                    continue;
-                };
-                let mut response = Message::response(request.metadata.id, request.metadata.op_code);
-                response.metadata = Metadata::response_from_request(&request.metadata);
-                response.metadata.recursion_available = true;
-                response.add_queries(request.queries.iter().cloned());
-                if let Some(query) = request.queries.first()
-                    && query.query_type() == RecordType::A
-                {
-                    response.add_answer(Record::from_rdata(
-                        query.name().clone(),
-                        60,
-                        RData::A(A(answer_ip)),
-                    ));
-                }
-                let Ok(bytes) = response.to_bytes() else {
-                    continue;
-                };
-                let _ignored = socket.send_to(&bytes, from);
-            }
-        });
-        Ok(addr)
-    }
-
-    /// Like [`spawn_dns_stub`], but only answers an `A` query for exactly
-    /// `expected_fqdn` (a trailing-dot FQDN, matching `Name`'s own wire
-    /// form) -- every other query, including a syntactically-valid `A`
-    /// query for any other name, gets an empty `NOERROR` answer (no
-    /// records), i.e. what a real authoritative nameserver returns for a
-    /// name it does not serve. Used to prove search-list expansion is
-    /// genuinely exercised: a short (non-FQDN) name can only ever resolve
-    /// through this stub by way of one of the resolver's own
-    /// search-suffixed forms actually matching `expected_fqdn`, not merely
-    /// because the stub accepts anything.
-    fn spawn_dns_stub_for_exact_name(
-        expected_fqdn: &str,
-        answer_ip: Ipv4Addr,
-    ) -> TestResult<SocketAddr> {
-        let socket = UdpSocket::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
-        let addr = socket.local_addr().map_err(|error| error.to_string())?;
-        let expected = hickory_proto::rr::Name::from_ascii(expected_fqdn)
-            .map_err(|error| error.to_string())?;
-        std::thread::spawn(move || {
-            let mut buf = [0_u8; 512];
-            while let Ok((len, from)) = socket.recv_from(&mut buf) {
-                let Ok(request) = Message::from_vec(&buf[..len]) else {
-                    continue;
-                };
-                let mut response = Message::response(request.metadata.id, request.metadata.op_code);
-                response.metadata = Metadata::response_from_request(&request.metadata);
-                response.metadata.recursion_available = true;
-                response.add_queries(request.queries.iter().cloned());
-                if let Some(query) = request.queries.first()
-                    && query.query_type() == RecordType::A
-                    && query.name() == &expected
-                {
-                    response.add_answer(Record::from_rdata(
-                        query.name().clone(),
-                        60,
-                        RData::A(A(answer_ip)),
-                    ));
-                }
-                let Ok(bytes) = response.to_bytes() else {
-                    continue;
-                };
-                let _ignored = socket.send_to(&bytes, from);
-            }
-        });
-        Ok(addr)
-    }
-
-    /// See the Apsides v0.3 plan, Phase 5c review: the proxy's hostname
-    /// (`apsides-proxy-<generation>.<namespace>.svc`) is short, not
-    /// itself a resolvable FQDN -- it only resolves through
-    /// `resolv.conf`'s `search`-list expansion, the same way glibc's
-    /// `getaddrinfo` resolved it before Phase 5c. This proves
-    /// `build_resolver`'s `ndots`/search-list wiring genuinely drives that
-    /// expansion: the stub answers *only* for the fully search-suffixed
-    /// name, never the bare short name, so a successful lookup can only
-    /// mean the resolver actually appended the search domain.
     #[test]
     fn build_resolver_applies_the_search_list_to_a_short_name() -> TestResult {
         let short_name = "apsides-proxy-test.workload.svc";
         let expected_fqdn = "apsides-proxy-test.workload.svc.cluster.local.";
-        let dns_addr = spawn_dns_stub_for_exact_name(expected_fqdn, Ipv4Addr::LOCALHOST)?;
         let resolver_config = hickory_resolver::config::ResolverConfig::from_parts(
             None,
             vec![
                 hickory_proto::rr::Name::from_ascii("cluster.local")
                     .map_err(|error| error.to_string())?,
             ],
-            vec![ns_config(dns_addr)],
+            vec![fixture_nameserver(expected_fqdn)?],
         );
 
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -374,13 +250,7 @@ mod tests {
 
     #[test]
     fn kube_client_performs_a_request_through_the_hickory_connector_after_lockdown() -> TestResult {
-        // Both fixture servers start their own background thread now,
-        // before this test's own thread applies Landlock below -- neither
-        // needs filesystem access again afterward (the DNS stub above does
-        // no I/O but UDP sockets; `HttpsFixtureServer` already generated
-        // its self-signed certificate and bound its listener by the time
-        // `start` returns).
-        let dns_addr = spawn_dns_stub(Ipv4Addr::LOCALHOST)?;
+        let dns = fixture_nameserver(RESOLVABLE_FIXTURE_HOST)?;
         let https = HttpsFixtureServer::start(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
             .map_err(|error| format!("failed to start the HTTPS fixture server: {error}"))?;
 
@@ -399,11 +269,8 @@ mod tests {
         kube_config.connect_timeout = Some(std::time::Duration::from_secs(5));
         kube_config.read_timeout = Some(std::time::Duration::from_secs(5));
 
-        let resolver_config = hickory_resolver::config::ResolverConfig::from_parts(
-            None,
-            vec![],
-            vec![ns_config(dns_addr)],
-        );
+        let resolver_config =
+            hickory_resolver::config::ResolverConfig::from_parts(None, vec![], vec![dns]);
 
         // A `new_current_thread` runtime, not `new_multi_thread`: every
         // task this drives (the client request, the hickory resolver's own

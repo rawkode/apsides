@@ -16,8 +16,8 @@ use std::net::IpAddr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
-use common::https_fixture::{FIXTURE_HOST, HttpsFixtureServer};
 use common::{handler_invocation, wrap_as_handler};
+use engine::test_support::{FIXTURE_HOST, HttpsFixtureServer};
 use engine::{
     EgressPolicy, FIXTURE_ACKNOWLEDGEMENT, FixtureEgressOverride, HandlerInvocation,
     InvocationReport, LogWriter, OutputDeclaration, OutputSink, OutputSinkError,
@@ -265,10 +265,32 @@ fn fetch_allowed_against_local_https_fixture_server() -> Result<(), String> {
     server.join()
 }
 
-/// review round 5 decision: a redirect response is returned to the
-/// handler like any other response (never auto-followed); a handler that
-/// wants to follow it calls `apsides.fetch` again, which is allowlist
-/// checked like any other call.
+#[test]
+fn fetch_rejects_an_untrusted_fixture_certificate() -> Result<(), String> {
+    let server = HttpsFixtureServer::start(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")?;
+    let mut policy = fixture_egress(&server);
+    // Same hostname, different self-signed certificate. Keep DNS and all
+    // other egress checks identical to the successful request above.
+    let other = rcgen::generate_simple_self_signed(vec![FIXTURE_HOST.to_owned()])
+        .map_err(|err| err.to_string())?;
+    policy
+        .fixture_trust_anchor
+        .as_mut()
+        .ok_or("missing test anchor")?
+        .trust_anchor_der = other.cert.der().to_vec();
+    let report = run(
+        &catches_code(&format!(
+            r#"await apsides.fetch("{}", {{}});"#,
+            fixture_url(&server)
+        )),
+        |invocation| invocation.egress = policy,
+    );
+    assert_code(&report, "TLS_HANDSHAKE_FAILED")?;
+    assert!(matches!(server.join(), Err(message) if message.contains("TLS handshake failed")));
+    Ok(())
+}
+
+/// Redirects require another independently authorized `apsides.fetch` call.
 #[test]
 fn fetch_redirect_is_returned_to_the_handler_as_a_normal_response() -> Result<(), String> {
     let server = HttpsFixtureServer::start(
