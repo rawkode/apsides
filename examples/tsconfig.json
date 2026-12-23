@@ -3,7 +3,7 @@
   "compilerOptions": { "types": [], "resolveJsonModule": true },
   "include": [
     "guardrails/**/*.tsx", "guardrails/**/*.ts", "cnpg/**/*.tsx",
-    "web-application/**/*.tsx", "events/**/*.tsx", "events/handlers/**/*.ts",
+    "web-application/**/*.tsx", "waddle-next/**/*.tsx", "events/**/*.tsx", "events/handlers/**/*.ts",
     "fleet/**/*.tsx", "fleet/**/*.d.ts", "fleet/signals/refresh.ts",
     "../crates/acceptance/programs/**/*.tsx", "../crates/acceptance/programs/**/*.ts"
   ]

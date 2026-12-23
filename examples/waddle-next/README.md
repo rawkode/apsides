@@ -1,0 +1,66 @@
+# Waddle Next release for Flux
+
+The [server release job](https://github.com/waddle-social/waddle/blob/09208bb21aaba76767b4c5cb7b3f27a190c4060e/server/env.cue)
+publishes a [single ConfigMap](https://github.com/waddle-social/waddle/tree/09208bb21aaba76767b4c5cb7b3f27a190c4060e/infrastructure/waddle.cloud/gitops/waddle-next-server-image).
+Flux watches it for changes and substitutes the server and three extension
+digests into a separate release. The operator owns the resulting workload.
+This program produces the ConfigMap with its original name, namespace, labels
+and substitution keys. It leaves the Waddle production root suspended.
+
+## Try it offline
+
+Use the repository's built CLI and Bun workspace. The checked-in coordinates
+are **synthetic test inputs**. Never publish them to a shared registry.
+
+```sh
+set -eu
+aps="$PWD/target/debug/aps"
+work=$(mktemp -d)
+"$aps" compile --source examples/waddle-next/program.tsx --output "$work/artifact"
+"$aps" lint --artifact "$work/artifact" --profile gitops
+"$aps" render --artifact "$work/artifact" --directory "$work/stage"
+kubectl kustomize "$work/stage"
+```
+
+The directory contains only `kustomization.yaml` and `resources.yaml`. Keep the
+JSON receipt outside it. It binds both file hashes to the verified plan.
+
+## Connect the release job
+
+Keep the job's image resolution, revision, operator rollout, observer release
+and provenance checks. Replace the step that edits the ConfigMap template.
+In a clean Apsides checkout, supply the five values already resolved by
+`publishWaddleNextServerImage`. Use a fresh working directory.
+
+```sh
+set -eu
+aps="$PWD/target/debug/aps"
+work=$(mktemp -d)
+project="$work/project"
+mkdir "$project"
+cp examples/waddle-next/program.tsx examples/waddle-next/apsides.lock.json "$project/"
+jq -n \
+  --arg FULL_SHA "${FULL_SHA:?}" \
+  --arg DIGEST "${digest:?}" \
+  --arg AI_CHATBOT_DIGEST "${ai_chatbot_digest:?}" \
+  --arg GITHUB_DIGEST "${github_digest:?}" \
+  --arg JEV_JUDGMENTS_DIGEST "${jev_judgments_digest:?}" \
+  '$ARGS.named' > "$project/release.values.json"
+"$aps" lock --source "$project/program.tsx" --refresh
+"$aps" compile --source "$project/program.tsx" --output "$work/artifact"
+"$aps" lint --artifact "$work/artifact" --profile gitops
+stage="$work/stage"
+"$aps" render --artifact "$work/artifact" --directory "$stage" > "$work/receipt.json"
+kubectl kustomize "$stage" > "$work/review.yaml"
+```
+
+Retain the existing job's final object checks. Its Flux push can use `$stage`
+with the original repository URL and `main@sha1:${FULL_SHA}` revision. The
+program checks the complete commit ID and rejects missing, malformed or
+all-zero digests. These checks cannot prove that the images exist or that
+a build was authorized. Keep those decisions with the publishing pipeline.
+
+Run `cuenv task gitopsTest` for the [complete rehearsal](../../docs/guides/gitops.md).
+It compares both revisions to the pinned templates, publishes both to the
+same tag on a temporary loopback registry and retrieves both by digest.
+It also tests the substituted operator input on a private Kubernetes API.

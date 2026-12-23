@@ -1,0 +1,125 @@
+"""Flux push/pull test. No external registry, kubeconfig or user credentials."""
+from contextlib import contextmanager
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import tarfile
+import tempfile
+import time
+
+from . import sources
+
+TOOLS = {
+    "flux-linux-amd64.tgz": (
+        "https://github.com/fluxcd/flux2/releases/download/v2.8.5/flux_2.8.5_linux_amd64.tar.gz",
+        "63c178ba938a5443265b2ce02691c005acf4ef6188d4dbb9b9d87333558948c4"),
+    "registry-linux-amd64.tgz": (
+        "https://github.com/distribution/distribution/releases/download/v3.0.0/registry_3.0.0_linux_amd64.tar.gz",
+        "61c9a2c0d5981a78482025b6b69728521fbc78506d68b223d4a2eb825de5ca3d"),
+}
+
+
+def tool(cache, directory, name):
+    path = directory / name
+    archive = name + "-linux-amd64.tgz"
+    with tarfile.open(sources.verify_file(cache / archive, TOOLS[archive][1])) as package:
+        entry = package.getmember(name)
+        if not entry.isfile():
+            raise ValueError(f"expected a regular file for {name}")
+        path.write_bytes(package.extractfile(entry).read())
+    path.chmod(0o700)
+    return path
+
+
+def get(address, path):
+    client = http.client.HTTPConnection(address, timeout=5)
+    try:
+        client.request("GET", path, headers={"Accept": "application/vnd.oci.image.manifest.v1+json"})
+        response = client.getresponse()
+        if response.status != 200:
+            raise ValueError(f"registry returned HTTP {response.status}")
+        return response.read()
+    finally:
+        client.close()
+
+
+@contextmanager
+def registry(cache, directory, env):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        address = f"127.0.0.1:{sock.getsockname()[1]}"
+    config = directory / "registry.json"
+    config.write_text(json.dumps({
+        "version": 0.1, "http": {"addr": address}, "log": {"level": "error", "accesslog": {"disabled": True}},
+        "storage": {"filesystem": {"rootdirectory": str(directory / "data")}},
+    }))
+    log = directory / "registry.log"
+    command = [tool(cache, directory, "registry"), "serve", config]
+    with log.open("wb") as stream, subprocess.Popen(
+            command, cwd=directory, env=env, stdout=stream, stderr=subprocess.STDOUT) as process:
+        try:
+            deadline = time.monotonic() + 60
+            while process.poll() is None and time.monotonic() < deadline:
+                try:
+                    get(address, "/v2/")
+                except OSError:
+                    time.sleep(0.1)
+                    continue
+                yield address
+                return
+            raise RuntimeError("local OCI registry did not start\n" + log.read_text()[-2000:])
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def verify(cache, roots):
+    """Push successive versions to the same tag, then retrieve both by digest."""
+    if os.uname().machine != "x86_64" or os.uname().sysname != "Linux":
+        raise RuntimeError("the pinned Flux CLI and Distribution registry require Linux amd64")
+    with tempfile.TemporaryDirectory(prefix="aps-oci-") as folder:
+        directory = Path(folder)
+        env = {"HOME": folder, "DOCKER_CONFIG": folder, "KUBECONFIG": os.devnull, "OTEL_TRACES_EXPORTER": "none"}
+        flux = tool(cache, directory, "flux")
+
+        def run(*args):
+            return subprocess.check_output([flux, *args, "--insecure-registry"], cwd=directory,
+                                           env=env, timeout=120, text=True)
+
+        with registry(cache, directory, env) as address:
+            repo = "waddle/gitops-waddle-next-server-image"
+            image = f"oci://{address}/{repo}"
+            source = "https://github.com/waddle-social/waddle"
+            releases = {}
+            for root in roots:
+                [config] = sources.documents((root / "resources.yaml").read_text())
+                revision = "main@sha1:" + config["data"]["WADDLE_NEXT_SERVER_GIT_SHA"]
+                result = json.loads(run("push", "artifact", image + ":latest", "--path", root.resolve(),
+                                        "--revision", revision, "--source", source, "--output", "json"))
+                digest = result["digest"]
+                if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest) or digest in releases:
+                    raise ValueError("expected distinct, digest-addressed Waddle releases")
+                manifest = get(address, f"/v2/{repo}/manifests/latest")
+                annotations = json.loads(manifest)["annotations"]
+                if (digest != "sha256:" + hashlib.sha256(manifest).hexdigest() or
+                        annotations["org.opencontainers.image.revision"] != revision or
+                        annotations["org.opencontainers.image.source"] != source):
+                    raise ValueError("Flux tag, digest or revision mismatch")
+                releases[digest] = root
+            for digest, root in releases.items():
+                destination = directory / digest
+                destination.mkdir()
+                run("pull", "artifact", image + "@" + digest, "--output", destination)
+                if ({p.name for p in destination.iterdir()} != {"resources.yaml", "kustomization.yaml"} or
+                        any(p.is_symlink() or p.read_bytes() != (root / p.name).read_bytes()
+                            for p in destination.iterdir())):
+                    raise ValueError("Flux changed the Kustomize root")
+                print(json.dumps({"fluxRoundTrip": root.name, "digest": digest}), flush=True)

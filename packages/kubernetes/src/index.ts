@@ -5,7 +5,7 @@ export {
 export { HttpService, httpService, type HttpServiceProps } from "./http-service.ts";
 export {
   definePolicy, evaluatePolicies, policies, policyProfiles, requireLabels, isPinnedImage, pinnedImage,
-  type PinnedImage,
+  isSha256Digest, isGitObjectId, type PinnedImage,
   type KubernetesPolicy, type PolicyContext, type PolicyFinding, type PolicyResource,
 } from "./policies.ts";
 export type {

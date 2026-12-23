@@ -204,6 +204,9 @@ pub struct Render {
     /// Emit a YAML document stream or a Kubernetes JSON List.
     #[arg(long, value_enum, default_value_t = RenderFormat::Yaml)]
     pub format: RenderFormat,
+    /// Publish a Kustomize root in a new directory and print its file digests.
+    #[arg(long, conflicts_with = "format")]
+    pub directory: Option<PathBuf>,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]

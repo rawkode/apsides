@@ -34,15 +34,16 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--live", action="store_true", help="Include controller manifests")
     mode.add_argument("--examples", action="store_true", help="Only the CRDs used by the example API lab")
-    mode.add_argument("--gitops", action="store_true", help="Academy and Waddle source trees and API schemas only")
+    mode.add_argument("--gitops", action="store_true", help="Academy and Waddle sources, schemas and local OCI tools")
     args = parser.parse_args()
     args.cache.mkdir(parents=True, exist_ok=True)
     pins = OFFLINE | (LIVE if args.live else {})
     if args.examples:
         pins = EXAMPLES
     if args.gitops:
+        from gitops.oci import TOOLS
         from gitops.sources import SCHEMAS, fetch_diskpool, fetch_projects
-        pins = SCHEMAS | {"flux.yaml": LIVE["flux.yaml"]}
+        pins = SCHEMAS | TOOLS | {"flux.yaml": LIVE["flux.yaml"]}
         fetch_projects(args.cache)
         print("verified", fetch_diskpool(args.cache).name)
     for file, (source, _) in pins.items():
