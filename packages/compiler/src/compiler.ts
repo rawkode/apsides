@@ -132,8 +132,9 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const { first, firstMap } = await buildSnapshot(author, sdk, entryLogical, bun, "program");
   const provenanceInputs = [...author.values()].map(({ logical: path, sha256 }) => ({ path, sha256 })).sort((a,b) => order(a.path,b.path));
   const buildContext = { sourceDigest: author.get(entryLogical)!.sha256, provenance: { inputs: provenanceInputs } };
-  const evaluateSource = evaluator(sesBytes.toString("utf8"), first.evaluationBundle, buildContext);
-  const ir = await evaluateTwice<ProductionIr>(bun, evaluateSource);
+  const evaluation = evaluator(sesBytes.toString("utf8"), first.evaluationBundle, buildContext);
+  const evaluateSource = evaluation.source;
+  const ir = await evaluateTwice<ProductionIr>(bun, evaluation);
   ir.provenance = { compiler: "apsides/0.1", inputs: provenanceInputs };
   validateSourceLocations(ir, author);
   await typecheckHandlers(author, sdk, ir, bun);
@@ -174,7 +175,8 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
     compilerClosure,
     compilerClosureDigest: compilerClosureDigest(compilerClosure),
     evaluation: {
-      runtime: isolation.engine, entryIdentity: "evaluate.mjs", runs: 2, observedEqual: true,
+      runtime: isolation.engine, entryIdentity: "evaluate.mjs", setupCodeUnits: evaluation.setupCodeUnits,
+      runs: 2, observedEqual: true,
       permissions: { read: "denied", write: "denied", net: "denied", env: "denied", run: "denied", ffi: "denied", sys: "denied", import: "denied" },
       environment: executionEnvironment, isolation,
       sandbox: {
@@ -228,10 +230,10 @@ const buildSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Sna
   return { first, firstMap };
 };
 
-const evaluateTwice = async <T>(bun: string, evaluateSource: string): Promise<T> => {
-  const evaluationArgs = [fileURLToPath(new URL("evaluate.ts", import.meta.url))];
-  const runOne = await runBun(bun, evaluationArgs, evaluateSource);
-  const runTwo = await runBun(bun, evaluationArgs, evaluateSource);
+const evaluateTwice = async <T>(bun: string, {source, setupCodeUnits}: ReturnType<typeof evaluator>): Promise<T> => {
+  const evaluationArgs = [fileURLToPath(new URL("evaluate.ts", import.meta.url)), String(setupCodeUnits)];
+  const runOne = await runBun(bun, evaluationArgs, source);
+  const runTwo = await runBun(bun, evaluationArgs, source);
   if (runOne.stderr !== runTwo.stderr || runOne.stdout !== runTwo.stdout) throw new Error("isolated source evaluations were not byte-identical");
   return parseEvaluation(runOne.stdout) as T;
 };
@@ -514,11 +516,11 @@ const importClosure = (author: Map<string, Snapshot>, roots: string[]): Set<stri
   return seen;
 };
 
-const evaluator = (ses: string, bundle: string, buildContext: unknown): string => {
+const evaluator = (ses: string, bundle: string, buildContext: unknown) => {
   const guest = `${bundle}\n;({ result: ApsidesProgram.default(buildContext) })`;
   // QuickJS exposes accessor descriptors here. SES expects the data properties
   // specified for Iterator.prototype and will freeze them during lockdown.
-  return `globalThis.console = Object.freeze({});
+  const setup = `globalThis.console = Object.freeze({});
 for (const key of ["constructor", Symbol.toStringTag]) {
   Object.defineProperty(Iterator.prototype, key, { value: Iterator.prototype[key], configurable: true, writable: true });
 }
@@ -535,9 +537,13 @@ for (const name of ["Error", "EvalError", "RangeError", "ReferenceError", "Synta
 }
 ${ses}
 lockdown({errorTaming:"safe",errorTrapping:"none",evalTaming:"safe-eval",localeTaming:"safe",overrideTaming:"severe",regExpTaming:"safe",reporting:"none",stackFiltering:"concise",unhandledRejectionTrapping:"none"});
-const compartment = new Compartment({buildContext:harden(JSON.parse(${JSON.stringify(JSON.stringify(buildContext))}))});
+`;
+  // Only the fixed prelude and pinned SES bytes use the setup deadline.
+  // Never infer this boundary by searching for a delimiter in author text.
+  const program = `const compartment = new Compartment({buildContext:harden(JSON.parse(${JSON.stringify(JSON.stringify(buildContext))}))});
 JSON.stringify(compartment.evaluate(${JSON.stringify(guest)}));
 `;
+  return {source: setup + program, setupCodeUnits: setup.length};
 };
 
 const parseEvaluation = (stdout: string): unknown => {

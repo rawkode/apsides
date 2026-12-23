@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { compileApsides } from "./compiler.ts";
+import { evaluate, isolation } from "./evaluate.ts";
 import { buildFixtureOutputs } from "./fixtures.ts";
 
 const root = await mkdtemp(join(tmpdir(), "apsides-source-tests-"));
@@ -46,6 +47,14 @@ const fixture = async (source: string, lockDigest = digest(source), dependencies
 };
 
 try {
+  const setup = 'const label = "🚀";\n';
+  const source = setup + 'JSON.stringify({label})';
+  assert.equal(await evaluate(source, setup.length), '{"label":"🚀"}');
+  for (const boundary of [NaN, -1, 0, 0.5, source.length, source.length + 1]) {
+    await assert.rejects(evaluate(source, boundary), /invalid isolated evaluator setup boundary/);
+  }
+  await assert.rejects(evaluate(setup + 'while (true) {}', setup.length),
+    (error: unknown) => (error as {message?: string})?.message === "interrupted");
   const first = await fixture(valid); const second = await fixture(valid);
   await compileApsides(first.sourcePath, first.output);
   await compileApsides(second.sourcePath, second.output);
@@ -63,6 +72,11 @@ try {
   assert.equal(inputs.evaluation.isolation.hostCallbacks, false);
   assert.equal(inputs.evaluation.isolation.moduleLoader, false);
   assert.equal(inputs.evaluation.isolation.memoryLimitBytes, 128 * 1024 * 1024);
+  assert.equal(inputs.evaluation.isolation.setupDeadlineMs, 15_000);
+  assert.equal(inputs.evaluation.isolation.deadlineMs, 10_000);
+  assert.deepEqual(inputs.evaluation.isolation, isolation);
+  const evaluationSource = await readFile(join(first.output, inputs.evaluation.entryIdentity), "utf8");
+  assert(evaluationSource.slice(inputs.evaluation.setupCodeUnits).startsWith("const compartment = new Compartment"));
   assert.equal(inputs.toolchain.bun.version, Bun.version);
   assert.equal(inputs.typecheck.engine, "typescript");
   assert.deepEqual(inputs.evaluation.sandbox.endowments, ["buildContext"]);
@@ -75,7 +89,7 @@ try {
   assert.equal(inputs.compilerClosure.nativeCompiler, null, "native packaging must finalize the compiler closure");
   assert.match(inputs.compilerClosureDigest, /^sha256:[0-9a-f]{64}$/);
   assert.equal(inputs.bundleSha256, digest(await readFile(join(first.output,"program.mjs"),"utf8")));
-  assert.equal(inputs.evaluationSourceSha256, digest(await readFile(join(first.output,"evaluate.mjs"),"utf8")));
+  assert.equal(inputs.evaluationSourceSha256, digest(evaluationSource));
   assert.notEqual(inputs.evaluationBundleSha256, digest(await readFile(join(first.output,"program.mjs"),"utf8")), "evaluation identity must not alias the emitted ESM bundle");
   assert.equal(inputs.evaluation.entryIdentity, "evaluate.mjs");
   assert.deepEqual(inputs.evaluation.environment, { TZ: "UTC", LANG: "C", LC_ALL: "C" });
