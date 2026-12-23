@@ -38,9 +38,10 @@ if __name__ == "__main__":
     args.cache.mkdir(parents=True, exist_ok=True)
     pins = OFFLINE | (LIVE if args.live else {})
     if args.gitops:
-        from gitops.sources import SCHEMAS, fetch_projects
+        from gitops.sources import SCHEMAS, fetch_diskpool, fetch_projects
         pins = SCHEMAS | {"flux.yaml": LIVE["flux.yaml"]}
         fetch_projects(args.cache)
+        print("verified", fetch_diskpool(args.cache).name)
     for file, (source, _) in pins.items():
         fetch(args.cache, file, source, pins)
         print("verified", file)

@@ -192,7 +192,7 @@ def verify(api, projects, crds):
     evidence = {}
     if "waddle" in users:
         verify_waddle(api, objects, resources)
-        evidence.update(placeholderDigest="rejected", diskPoolContract="node and disks")
+        evidence.update(placeholderDigest="rejected", diskPoolSchema="mayastor-operator-diskpool:v2.10.0")
     targets = set()
     for project in projects:
         for resource in project.ir["resources"]:
@@ -223,5 +223,5 @@ def verify(api, projects, crds):
     return {"server": api.request("/version")["gitVersion"], "strictApplyAndReadback": len(targets),
             "apiUpdateAndRollback": [p.name for p in projects if p.updated],
             "controllerIdentities": users, "unownedNamespacesDenied": len(projects),
-            "operatorSchemas": sum(d["metadata"]["name"] != "diskpools.openebs.io" for d in crds),
+            "operatorSchemas": len(crds),
             **evidence}

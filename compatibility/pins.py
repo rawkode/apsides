@@ -40,6 +40,7 @@ LIVE = {
                    "d1bf4e4854c4f701cd8dc676d0a110a43b6c64cefee15fdf5c305ecdf8bcce5b"),
 }
 IMAGES = {
+    "docker.io/openebs/mayastor-operator-diskpool:v2.10.0": "e39d11762a20b08db61e8e73ab4935b90fe4c5a662fd88070ee057d4bf4f8ebd",
     "docker.io/library/bash:5.2.37": "3bee76a96d86d5d2d5efc7c1c570e5a7c95db22348a26944e0e546fa174e3324",
     "gcr.io/google-samples/gb-frontend:v5": "a908df8486ff66f2c4daa0d3d8a2fa09846a1fc8efd65649c0109695c7c5cbff",
     "ghcr.io/stefanprodan/podinfo:6.17.0": "fa2f27c1a8561097e5144bfc0853eba6054d743b68b03de4cad4675616ddefb0",

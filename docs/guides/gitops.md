@@ -121,8 +121,8 @@ include source text. CI can use the default redacted output.
 ## Academy and Waddle rehearsal
 
 On Linux x86-64, use Python 3.12 with the dependencies in
-`scripts/fleet-requirements.txt`, Git, OpenSSL, the repository toolchain and
-the pinned local Kubernetes tools.
+`scripts/fleet-requirements.txt`, Git, OpenSSL, Docker, the repository
+toolchain and the pinned local Kubernetes tools.
 
 ```sh
 mkdir -p work
@@ -155,8 +155,12 @@ test. Only the Academy lab permits the CNI's host privileges. The lab sets
 up namespaces and operator APIs, binds each generated role to a separate
 test principal, checks an unrelated namespace write is forbidden, then
 applies each object twice with strict field validation and checks readback.
-It uses 17 pinned upstream operator CRDs, Waddle's two CRDs and a narrow
-DiskPool contract covering only the `node` and `disks` fields.
+It uses 18 pinned upstream operator CRDs and Waddle's two CRDs. To prepare
+the cache, the lab runs the [OpenEBS 4.4.0](https://github.com/openebs/openebs/blob/v4.4.0/charts/Chart.yaml)
+DiskPool operator's schema export in a networkless container. The operator
+image and the complete normalized v1beta3 CRD have independent digest pins.
+Once the cache is ready, `python3 -B compatibility/gitops_check.py --api`
+rechecks the files and runs locally without Docker or an external service.
 
 Synthetic substitutions exercise Waddle's placeholder digest rejection.
 The lab edits the Tartan and Waddle release coordinates in TSX, refreshes
