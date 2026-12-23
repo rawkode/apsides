@@ -75,6 +75,14 @@ class CompileTest(unittest.TestCase):
         self.resolve()
         self.deny("must be paired")
 
+    def test_cluster_ownership_needs_a_separate_release(self):
+        self.change('import { ConfigMap', 'import { Namespace } from "@apsides/kubernetes/core/v1.ts";\n'
+                    'import { ConfigMap')
+        pin = self.change("<Service", '<Namespace metadata={{name: "separate-release"}} />\n<Service')
+        self.catalog["sources"]["application"]["lockDigest"] = pin
+        self.resolve()
+        self.deny("aps deploy or publish a static release with aps render")
+
     def test_preview_port_is_bound_to_the_platform_network_policy(self):
         pin = self.change("8080", "8081")
         self.catalog["sources"]["application"]["lockDigest"] = pin
