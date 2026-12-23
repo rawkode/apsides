@@ -1,12 +1,9 @@
 """Real API-only checks, without nodes or running partner controllers."""
-import hashlib
-import shutil
-from pathlib import Path
 
 from cluster import until
 from control_plane import control_plane
 from fixtures import CLUSTER_SCOPED, PEER, custom, target
-from lab import digest, require, select
+from lab import digest, require, select, verified
 from pins import KUBE
 
 API_TOOLS = {
@@ -14,12 +11,6 @@ API_TOOLS = {
     "kube-apiserver": "3f676e71f2c933bc7cabb771f7c8d1c07803fcf1475affc9844587d780baee24",
 }
 APPLY = "application/apply-patch+yaml"
-
-
-def verified(tool, sha):
-    path = shutil.which(tool)
-    require(path and hashlib.sha256(Path(path).read_bytes()).hexdigest() == sha, "missing or unpinned " + tool)
-    return path
 
 
 def collection(doc, namespace):

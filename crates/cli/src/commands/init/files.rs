@@ -8,6 +8,8 @@
 //! from the compiler assets.
 
 pub(super) const PROGRAM: &str = include_str!("templates/program.tsx");
+pub(super) const GITOPS: &str = include_str!("templates/gitops.tsx");
+pub(super) const VALUES: &str = include_str!("templates/release.values.json");
 
 pub(super) const PROJECT_FILES: &[(&str, &str)] = &[
     ("tsconfig.json", include_str!("templates/tsconfig.json")),

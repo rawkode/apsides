@@ -77,6 +77,11 @@ tasks: {
 		command: "bun"
 		args: ["run", "examples", "--api"]
 	}
+	sitesKind: {
+		dependsOn: [build, install]
+		command: "python3"
+		args: ["-B", "compatibility/site_check.py", "--kind", "create-disposable"]
+	}
 	// Compiles the CNPG initial and upgraded examples and exercises `aps
 	// diff` between them: a clean diff (no policy) exits 0, and a policy
 	// requiring `permissions.added` exits 1. Needs network to fetch the

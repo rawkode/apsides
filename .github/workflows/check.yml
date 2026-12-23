@@ -128,6 +128,7 @@ jobs:
       matrix:
         task:
           - examplesApi
+          - sitesKind
           - gitopsTest
           - fleetTest
           - fleetApiTest
@@ -162,6 +163,11 @@ jobs:
           echo "$RUNNER_TEMP/aps-python/bin" >> "$GITHUB_PATH"
           sh scripts/fleet_api_tools.sh "$RUNNER_TEMP/aps-api"
           echo "$RUNNER_TEMP/aps-api" >> "$GITHUB_PATH"
+      - name: Prepare the disposable site cluster
+        if: matrix.task == 'sitesKind'
+        run: |
+          sh scripts/install_kind.sh "$RUNNER_TEMP"
+          docker pull --quiet kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
       - name: Check fleet code
         if: matrix.task == 'fleetTest'
         run: cuenv task fleetCheck
@@ -220,13 +226,7 @@ jobs:
           sh scripts/fleet_api_tools.sh "$RUNNER_TEMP/aps-api"
           echo "$RUNNER_TEMP/aps-api" >> "$GITHUB_PATH"
       - name: Install kind
-        shell: bash
-        run: |
-          curl --fail --silent --show-error --location \
-            https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64 \
-            --output "$RUNNER_TEMP/kind"
-          echo 'eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  '"$RUNNER_TEMP/kind" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/kind"
+        run: sh scripts/install_kind.sh "$RUNNER_TEMP"
       - name: Pull pinned kind node
         run: docker pull --quiet kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
       - name: Exercise operator lifecycle beside a separately compiled application
@@ -297,13 +297,7 @@ jobs:
       - name: Install cargo-cyclonedx
         run: cargo install --locked --version 0.5.9 cargo-cyclonedx
       - name: Install kind
-        shell: bash
-        run: |
-          curl --fail --silent --show-error --location \
-            https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64 \
-            --output "$RUNNER_TEMP/kind"
-          echo 'eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  '"$RUNNER_TEMP/kind" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/kind"
+        run: sh scripts/install_kind.sh "$RUNNER_TEMP"
       # `aps build` fetches the pinned rusty_v8 archive itself
       # (crates/packaging/src/rusty_v8.rs, before the --network=none Cargo
       # build); caching it avoids a ~40 MB re-download every run. Keyed on
@@ -475,13 +469,7 @@ jobs:
           rustup toolchain install
           rustup show active-toolchain
       - name: Install kind
-        shell: bash
-        run: |
-          curl --fail --silent --show-error --location \
-            https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64 \
-            --output "$RUNNER_TEMP/kind"
-          echo 'eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  '"$RUNNER_TEMP/kind" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/kind"
+        run: sh scripts/install_kind.sh "$RUNNER_TEMP"
       # The kind cluster never pulls its node image. The images the platform
       # and the examples pin (Envoy, curl, CNPG, PostgreSQL, PostgREST) are
       # pulled into the node by digest during the run, because saving them

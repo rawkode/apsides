@@ -3,8 +3,48 @@ title: TSX authoring
 description: Compose Kubernetes resources and declare observations with build-time components and hooks.
 ---
 
-Author controllers as TSX component trees. Components run during compilation;
-the cluster runs a native controller compiled from their declarations.
+Author a release as a TSX component tree. Components run during compilation.
+Choose a static project for an existing GitOps reconciler or a native
+controller for runtime observations, reactions and handlers.
+
+## Publish a static service
+
+With the [CLI installed](../reference/CLI-DISTRIBUTION.md), start in a
+directory where the following output paths are unused.
+
+```sh
+aps init --gitops --directory site
+cd site
+aps compile --source program.tsx --output ../site-plan
+aps lint --artifact ../site-plan --profile production
+aps render --artifact ../site-plan --directory ../site-root
+kubectl kustomize ../site-root
+```
+
+Open `site` in the editor. The program uses `httpService` to share a
+selector across the Deployment, Service, disruption budget and network
+policy. It declares a new `hello` namespace with restricted Pod admission.
+Choose a namespace you own before publishing. The site accepts HTTP on
+Service port 80 from Pods in that namespace and needs no outbound access.
+NetworkPolicy enforcement depends on the network provider.
+
+Change `replicas` in `release.values.json` from 2 to 3. Run
+`aps preview --base ../site-plan`. The only desired change should be
+`/spec/replicas`. Try 1 with `--diagnostics` to see the `site/redundancy`
+rule reject it. Restore 3, review the edit, then run the following commands.
+
+```sh
+aps lock --source program.tsx --refresh
+aps compile --source program.tsx --output ../site-scaled
+aps diff --base ../site-plan --head ../site-scaled --desired
+aps lint --artifact ../site-scaled --profile production
+aps render --artifact ../site-scaled --directory ../site-scaled-root
+```
+
+Commit the source, values, TypeScript configuration, ignore file and lock.
+Use `aps prepare --directory .` for a fresh checkout. Give the existing
+reconciler the reviewed contents of `site-scaled-root`. The
+[GitOps guide](gitops.md) covers publication, promotion and rollback.
 
 ## Start with a working service
 
@@ -20,11 +60,13 @@ aps compile --source program.tsx --output ../hello-plan
 aps lint --artifact ../hello-plan --profile production
 ```
 
-The starter owns its ConfigMap, watches the same key it passes to the
+This native starter owns its ConfigMap, watches the same key it passes to the
 container, and rolls out the Deployment when the data changes. It declares
 a ClusterIP Service on port 80. The policy checks require an image digest,
 resource requests, a readiness probe and restricted Pod settings. The
-Service selector must match a workload in this release.
+Service selector must match a workload in this release. Use
+[`aps build`](build-and-deploy.md) for this program. A static render cannot
+perform the rollout reaction.
 
 On a fresh clone of the project, `aps prepare --directory .` restores the
 ignored editor modules from the lock.
@@ -44,8 +86,10 @@ diff omits values and stops at the ConfigMap's data field to hide its keys. The 
 diff is under `comparison.diff`. The production policy profile runs by
 default. Choose `--profile gitops` for a different review, or add
 `--rules ../platform/rules.ts` to also check an independently locked policy.
-Policy denials return a report and exit with status 1. Keep diagnostics
-and custom messages private if they might include source or values.
+Policy denials return a report and exit with status 1. Use `--diagnostics`
+with `aps check --source`, `aps compile` or `aps build` to see local compiler
+errors, including stale lock entries and TypeScript locations. Keep
+diagnostics and custom messages private if they might include source or values.
 
 The default entry is `program.tsx`. Use `--source` for a different entry
 or omit `--base` to check edits without a previous artifact. The preview
@@ -276,7 +320,8 @@ behavior with the original image in a dedicated acceptance scenario.
 ## Check every example
 
 From the repository root, `cuenv task examples` finds the example and
-acceptance programs, checks their TypeScript, compiles each target and
+acceptance programs, initializes both starters, checks their TypeScript,
+compiles each target and
 verifies the artifacts and semantic results. It reports cases requiring
 a cluster separately. Fleet targets use signed, synthetic observations.
 
@@ -308,6 +353,38 @@ readiness, network isolation, handler execution or operator health. Use
 the [cluster tests](build-and-deploy.md#run-the-reactor-tests-on-a-cluster)
 for workload evidence. The reactive storefront uses its own application
 acceptance test.
+
+## Test the sites on kind
+
+After preparing the API tools above, run `python3 -B compatibility/site_check.py`
+to verify the guardrails example, the GitOps starter and a replica-count edit
+through compilation, independent policy checks and Kustomize. It also
+compiles the default starter twice and checks that changing `LOG_LEVEL`
+affects only the desired ConfigMap, keeping the same access rules and
+rollout binding. This step needs a built CLI and uses no cluster.
+
+For the workload test use a disposable Linux x86-64 runner with local
+Docker, kind 0.31.0 and registry access for the pinned nginx image.
+
+```sh
+sh scripts/install_kind.sh "$PWD/work/api-bin"
+docker pull kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
+cuenv task sitesKind
+```
+
+The task creates a new single-node cluster, checks its identity and requests
+each page through its Service and every Ready Pod using loopback port
+forwarding. It checks EndpointSlice membership and the disruption budget
+of each static site. It applies the GitOps starter again without changes,
+then scales from two replicas to three and back.
+
+For the managed starter the test binds the generated application Role to
+a temporary ServiceAccount. Each reconciliation starts a fresh native
+process. A restart and a ConfigMap drift repair must preserve both Pod UIDs.
+Changing the desired value must roll both Pods exactly once. Replaying the
+change must preserve those Pods, and rolling back must restore the original
+revision. The test removes the cluster on exit. Port forwarding cannot
+establish NetworkPolicy enforcement or external ingress reachability.
 
 ## Hooks declare inputs
 

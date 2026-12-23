@@ -10,7 +10,7 @@ pub fn command(arguments: &cli::Check) -> Result<()> {
     let plan = match (&arguments.source, &arguments.ir) {
         (Some(path), None) if arguments.fixture => {
             let temp = tempfile::tempdir()?;
-            let stage = super::compile::stage_with_diagnostics(
+            let stage = super::compile::stage_source(
                 path,
                 &temp.path().join("compile"),
                 arguments.diagnostics,

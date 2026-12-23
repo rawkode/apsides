@@ -10,6 +10,8 @@ use std::{
     process::Stdio,
 };
 
+const VALUES_FILE: &str = "release.values.json";
+
 /// Create one modest TypeScript authoring project in an empty file namespace.
 ///
 /// # Errors
@@ -17,13 +19,17 @@ use std::{
 /// failures, symlinks and filesystem races without overwriting files.
 pub fn command(arguments: &cli::Init) -> Result<()> {
     let destination = destination(&arguments.directory)?;
-    initialize(&destination)?;
-    report::emit(&json!({
+    initialize(&destination, arguments.gitops)?;
+    let mut receipt = json!({
         "status": "initialized",
         "directory": destination,
         "entry": "program.tsx",
         "sourceLock": "apsides.lock.json"
-    }))
+    });
+    if arguments.gitops {
+        receipt["values"] = json!(VALUES_FILE);
+    }
+    report::emit(&receipt)
 }
 
 pub(super) fn destination(requested: &Path) -> Result<PathBuf> {
@@ -53,9 +59,15 @@ pub(super) fn destination(requested: &Path) -> Result<PathBuf> {
     }
 }
 
-fn initialize(destination: &Path) -> Result<()> {
+fn initialize(destination: &Path, gitops: bool) -> Result<()> {
     create(destination, |stage| {
-        fs::write(stage.join("program.tsx"), files::PROGRAM)?;
+        let program = if gitops {
+            fs::write(stage.join(VALUES_FILE), files::VALUES)?;
+            files::GITOPS
+        } else {
+            files::PROGRAM
+        };
+        fs::write(stage.join("program.tsx"), program)?;
         generate_source_lock(stage)
     })
 }
@@ -145,6 +157,9 @@ fn copy_kubernetes_modules(destination: &Path) -> Result<()> {
 fn generate_source_lock(stage: &Path) -> Result<()> {
     let mut command = crate::bun::script("source-lock.ts")?;
     command.arg(stage.join("program.tsx")).stdout(Stdio::null());
+    if stage.join(VALUES_FILE).try_exists()? {
+        command.arg(stage.join(VALUES_FILE));
+    }
     let status = command.status()?;
     if !status.success() {
         return Err("source lock generation failed".into());
@@ -154,10 +169,9 @@ fn generate_source_lock(stage: &Path) -> Result<()> {
 
 fn publish(stage: &Path, destination: &Path) -> Result<()> {
     reject_existing_outputs(destination)?;
-    let values = "release.values.json";
-    let include_values = stage.join(values).try_exists()?;
-    if include_values && fs::symlink_metadata(destination.join(values)).is_ok() {
-        return Err("import refuses to overwrite release.values.json".into());
+    let include_values = stage.join(VALUES_FILE).try_exists()?;
+    if include_values && fs::symlink_metadata(destination.join(VALUES_FILE)).is_ok() {
+        return Err("refusing to overwrite release.values.json".into());
     }
     let destination_created = match fs::create_dir(destination) {
         Ok(()) => true,
@@ -172,7 +186,7 @@ fn publish(stage: &Path, destination: &Path) -> Result<()> {
         for name in PROJECT_FILES
             .iter()
             .map(|(name, _)| *name)
-            .chain(include_values.then_some(values))
+            .chain(include_values.then_some(VALUES_FILE))
             .chain(["program.tsx", "apsides.lock.json"])
         {
             let target = destination.join(name);
@@ -220,14 +234,31 @@ mod tests {
 
     #[test]
     fn scaffold_is_locked_and_typechecks_outside_the_repository() -> Result<()> {
+        check_scaffold(false)?;
+        check_scaffold(true)
+    }
+
+    fn check_scaffold(gitops: bool) -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let project = temporary.path().join("hello");
-        initialize(&project)?;
+        initialize(&project, gitops)?;
 
         let lock: Value = serde_json::from_slice(&fs::read(project.join("apsides.lock.json"))?)?;
         let program = fs::read(project.join("program.tsx"))?;
         assert_eq!(lock["entry"], "program.tsx");
-        assert_eq!(lock["inputs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            lock["inputs"].as_array().map(Vec::len),
+            Some(1 + usize::from(gitops))
+        );
+        assert_eq!(project.join(VALUES_FILE).exists(), gitops);
+        if gitops {
+            let values = fs::read(project.join(VALUES_FILE))?;
+            assert_eq!(lock["inputs"][1]["path"], VALUES_FILE);
+            assert_eq!(
+                lock["inputs"][1]["sha256"],
+                format!("{:x}", Sha256::digest(values))
+            );
+        }
         assert_eq!(
             lock["inputs"][0]["sha256"],
             format!("{:x}", Sha256::digest(program))
@@ -253,10 +284,21 @@ mod tests {
         fs::create_dir(&project)?;
         fs::write(project.join("program.tsx"), "keep me")?;
 
-        assert!(initialize(&project).is_err());
+        assert!(initialize(&project, false).is_err());
         assert_eq!(fs::read_to_string(project.join("program.tsx"))?, "keep me");
         assert!(!project.join(".aps").exists());
         assert!(!project.join("apsides.lock.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn gitops_preserves_existing_values_without_a_partial_project() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let values = project.path().join(VALUES_FILE);
+        fs::write(&values, "keep me")?;
+        assert!(initialize(project.path(), true).is_err());
+        assert_eq!(fs::read_to_string(values)?, "keep me");
+        assert_eq!(fs::read_dir(project.path())?.count(), 1);
         Ok(())
     }
 }
