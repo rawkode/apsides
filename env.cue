@@ -16,7 +16,7 @@ tasks: {
 	gitopsTest: {
 		dependsOn: [build, install, gitopsFixtures]
 		command: "python3"
-		args: ["compatibility/gitops_check.py", "--api", "--oci"]
+		args: ["compatibility/gitops_check.py", "--api", "--oci", "--controllers"]
 	}
 	fleetCheck: {command: "cargo", args: ["clippy", "--locked", "-p", "fleet", "--all-targets", "--", "-D", "warnings"]}
 	fleetTest: {

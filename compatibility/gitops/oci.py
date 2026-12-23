@@ -12,10 +12,22 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from typing import NamedTuple
 
 from . import sources
+from .publication import canonical
+
+
+class Published(NamedTuple):
+    digest: str
+    objects: list
+
 
 TOOLS = {
+    # rawkode-academy/.github/workflows/rawkode-cloud.yml at the source pin
+    "academy-flux-linux-amd64.tgz": (
+        "https://github.com/fluxcd/flux2/releases/download/v2.10.2/flux_2.10.2_linux_amd64.tar.gz",
+        "bb8d4e122bbd22224ecbbd519e0ef65d74e2468410f4293ad56926d1db769544"),
     "flux-linux-amd64.tgz": (
         "https://github.com/fluxcd/flux2/releases/download/v2.8.5/flux_2.8.5_linux_amd64.tar.gz",
         "63c178ba938a5443265b2ce02691c005acf4ef6188d4dbb9b9d87333558948c4"),
@@ -29,7 +41,7 @@ def tool(cache, directory, name):
     path = directory / name
     archive = name + "-linux-amd64.tgz"
     with tarfile.open(sources.verify_file(cache / archive, TOOLS[archive][1])) as package:
-        entry = package.getmember(name)
+        entry = package.getmember("flux" if name == "academy-flux" else name)
         if not entry.isfile():
             raise ValueError(f"expected a regular file for {name}")
         path.write_bytes(package.extractfile(entry).read())
@@ -82,50 +94,80 @@ def registry(cache, directory, env):
                 process.kill()
 
 
-def verify(cache, roots):
-    """Push successive versions to the same tag, then retrieve both by digest."""
+def roundtrip(flux, directory, env, address, project, repo, releases, *, tag_latest=False):
+    """After all pushes, recover each distinct revision by manifest digest."""
+    source = "https://github.com/" + sources.PROJECTS[project][0]
+    image = f"oci://{address}/{repo}"
+
+    def run(*args):
+        # Flux 2.10.2 tag has no --insecure-registry flag. It detects
+        # loopback addresses directly.
+        options = [] if args[0] == "tag" else ["--insecure-registry"]
+        return subprocess.check_output([flux, *args, *options], cwd=directory,
+                                       env=env, timeout=120, text=True)
+
+    published = {}
+    for root, sha, tag in releases:
+        revision = "main@sha1:" + sha
+        target = image + ":" + tag
+        result = json.loads(run("push", "artifact", target, "--path", root.resolve(),
+                                "--revision", revision, "--source", source, "--output", "json"))
+        digest = result["digest"]
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest) or digest in published:
+            raise ValueError("expected distinct, digest-addressed releases")
+        manifest = get(address, f"/v2/{repo}/manifests/{tag}")
+        annotations = json.loads(manifest)["annotations"]
+        if (digest != "sha256:" + hashlib.sha256(manifest).hexdigest() or
+                annotations["org.opencontainers.image.revision"] != revision or
+                annotations["org.opencontainers.image.source"] != source):
+            raise ValueError("Flux tag, digest or revision mismatch")
+        if tag_latest:
+            run("tag", "artifact", target, "--tag", "latest")
+            if get(address, f"/v2/{repo}/manifests/latest") != manifest:
+                raise ValueError("Flux tagged a different manifest")
+        published[digest] = root
+    recovered = []
+    for digest, root in published.items():
+        destination = directory / digest
+        destination.mkdir()
+        run("pull", "artifact", image + "@" + digest, "--output", destination)
+        if ({p.name for p in destination.iterdir()} != {"resources.yaml", "kustomization.yaml"} or
+                any(p.is_symlink() or p.read_bytes() != (root / p.name).read_bytes()
+                    for p in destination.iterdir())):
+            raise ValueError("Flux changed the Kustomize root")
+        stream = sources.render_root(shutil.which("kubectl"), destination, directory)
+        documents = sources.documents(stream)
+        if canonical(documents) != canonical(sources.documents((root / "resources.yaml").read_text())):
+            raise ValueError("different desired objects after Flux recovery")
+        recovered.append(Published(digest, documents))
+        print(json.dumps({"fluxRoundTrip": root.name, "digest": digest, "objects": len(documents)}), flush=True)
+    return recovered
+
+
+def verify(cache, root, *, controller_project=None):
+    """Preserve the actual tag strategies and source identities on a local registry."""
     if os.uname().machine != "x86_64" or os.uname().sysname != "Linux":
         raise RuntimeError("the pinned Flux CLI and Distribution registry require Linux amd64")
     with tempfile.TemporaryDirectory(prefix="aps-oci-") as folder:
         directory = Path(folder)
         env = {"HOME": folder, "DOCKER_CONFIG": folder, "KUBECONFIG": os.devnull, "OTEL_TRACES_EXPORTER": "none"}
-        flux = tool(cache, directory, "flux")
-
-        def run(*args):
-            return subprocess.check_output([flux, *args, "--insecure-registry"], cwd=directory,
-                                           env=env, timeout=120, text=True)
-
         with registry(cache, directory, env) as address:
-            repo = "waddle/gitops-waddle-next-server-image"
-            image = f"oci://{address}/{repo}"
-            source = "https://github.com/waddle-social/waddle"
-            releases = {}
-            for root in roots:
-                [config] = sources.documents((root / "resources.yaml").read_text())
-                revision = "main@sha1:" + config["data"]["WADDLE_NEXT_SERVER_GIT_SHA"]
-                result = json.loads(run("push", "artifact", image + ":latest", "--path", root.resolve(),
-                                        "--revision", revision, "--source", source, "--output", "json"))
-                digest = result["digest"]
-                if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest) or digest in releases:
-                    raise ValueError("expected distinct, digest-addressed Waddle releases")
-                manifest = get(address, f"/v2/{repo}/manifests/latest")
-                annotations = json.loads(manifest)["annotations"]
-                if (digest != "sha256:" + hashlib.sha256(manifest).hexdigest() or
-                        annotations["org.opencontainers.image.revision"] != revision or
-                        annotations["org.opencontainers.image.source"] != source):
-                    raise ValueError("Flux tag, digest or revision mismatch")
-                releases[digest] = root
-            recovered = []
-            for digest, root in releases.items():
-                destination = directory / digest
-                destination.mkdir()
-                run("pull", "artifact", image + "@" + digest, "--output", destination)
-                if ({p.name for p in destination.iterdir()} != {"resources.yaml", "kustomization.yaml"} or
-                        any(p.is_symlink() or p.read_bytes() != (root / p.name).read_bytes()
-                            for p in destination.iterdir())):
-                    raise ValueError("Flux changed the Kustomize root")
-                stream = sources.render_root(shutil.which("kubectl"), destination, directory)
-                [config] = sources.documents(stream)
-                recovered.append(config)
-                print(json.dumps({"fluxRoundTrip": root.name, "digest": digest}), flush=True)
-            return recovered
+            sha = sources.PROJECTS["academy"][1]
+            academy = tool(cache, directory, "academy-flux")
+            for name, repo in (("cloud-platform", "rawkode-academy/rawkode-academy/cloud-platform"),
+                               ("tartan", "rawkode-academy/tartan/gitops")):
+                stage = root / f"{name}-release-root"
+                roundtrip(academy, directory, env, address, "academy", repo, [(stage, sha, sha)],
+                          tag_latest=name == "tartan")
+            releases = []
+            for version in (1, 2):
+                stage = root / f"waddle-next-release-{version}-root"
+                [config] = sources.documents((stage / "resources.yaml").read_text())
+                releases.append((stage, config["data"]["WADDLE_NEXT_SERVER_GIT_SHA"], "latest"))
+            repo = "waddle-social/waddle/gitops-waddle-next-server-image"
+            recovered = roundtrip(tool(cache, directory, "flux"), directory, env, address, "waddle",
+                                  repo, releases)
+            if controller_project is not None:
+                from .reconcile import exercise
+                exercise(cache, directory, address, repo, controller_project, recovered)
+            return [obj for revision in recovered for obj in revision.objects]

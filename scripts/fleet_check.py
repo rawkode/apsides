@@ -161,9 +161,9 @@ def argo(work):
 
 
 def flux(work):
-    with tempfile.TemporaryDirectory(prefix="aps-flux-") as folder:
-        tools = Path(folder) / "bin"
-        run(PY, "-B", "compatibility/flux_local/binaries.py", tools, "--pull")
+    sys.path.insert(0, str(ROOT / "compatibility"))
+    from flux_local.binaries import controller_directory
+    with controller_directory() as tools:
         binary_path = str(tools) + os.pathsep + os.environ["PATH"]
         check_flux(reactive_test(work / "flux.json", "promotion_reaches_flux_controllers",
                                  binary_path=binary_path))

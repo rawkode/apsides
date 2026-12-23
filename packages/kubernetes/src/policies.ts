@@ -296,6 +296,18 @@ const leastPrivilege = definePolicy("security/rbac", ({resource, desired, deny})
       if (list(rule.verbs).some(v => v === "bind" || v === "escalate" || v === "impersonate")) {
         deny(`rules[${index}].verbs`, "remove rights to grant or assume another identity");
       }
+      if (resource.kind === "ClusterRole" && list(rule.apiGroups).includes("") && !list(rule.resourceNames).length) {
+        const verbs = list(rule.verbs);
+        const writes = verbs.some(v => ["create", "update", "patch", "delete", "deletecollection"].includes(String(v)));
+        list(rule.resources).forEach((target, i) => {
+          if (target === "configmaps" && writes) {
+            deny(`rules[${index}].resources[${i}]`, "scope ConfigMap writes to named resources or isolate the operator installer");
+          }
+          if (target === "secrets" && (writes || verbs.some(v => v === "get" || v === "list" || v === "watch"))) {
+            deny(`rules[${index}].resources[${i}]`, "limit Secret access to named resources in a namespace");
+          }
+        });
+      }
     });
   }
   if (resource.kind === "RoleBinding" || resource.kind === "ClusterRoleBinding") {

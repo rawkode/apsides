@@ -94,7 +94,7 @@ def git_server(repository):
 
 
 @contextmanager
-def controllers(api, folder):
+def controllers(api, folder, *, namespace=APP, names=tuple(PINS), directory=None):
     """No system kubeconfig, registry credentials, remote Git or HTTP proxies."""
     require(api.endpoint.startswith("https://127.0.0.1:"), "local API required")
     folder.mkdir(mode=0o700)
@@ -103,8 +103,8 @@ def controllers(api, folder):
     listeners = iter(f"127.0.0.1:{p}" for p in ports(7))
     with ExitStack() as stack:
         children = {}
-        for name in PINS:
-            binary = verified(name)
+        for name in names:
+            binary = verified(name, directory / name if directory else None)
             args = [binary, "--metrics-addr=" + next(listeners), "--health-addr=" + next(listeners),
                     "--enable-leader-election=false", "--log-level=error", "--concurrent=1",
                     "--watch-all-namespaces=false"]
@@ -119,7 +119,7 @@ def controllers(api, folder):
             root = folder / name
             root.mkdir(mode=0o700)
             env = {"KUBECONFIG": str(api.kubeconfig("lab-" + name)), "HOME": str(root),
-                   "TMPDIR": str(root), "GOMAXPROCS": "2", "RUNTIME_NAMESPACE": APP}
+                   "TMPDIR": str(root), "GOMAXPROCS": "2", "RUNTIME_NAMESPACE": namespace}
             log = stack.enter_context((root / "private.log").open("wb"))
             proc = subprocess.Popen(args, env=env, cwd=root, stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=subprocess.STDOUT)
