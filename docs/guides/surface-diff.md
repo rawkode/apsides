@@ -42,6 +42,41 @@ Exit status:
 | 1 | the policy named at least one rule that matched; the triggered rules are printed to stderr and included in `--format json` output |
 | 2 | invalid usage, or `--base`, `--head` or `--policy` could not be read or parsed |
 
+## Inspect the desired objects
+
+An image digest, replica count or operator setting can change while the
+controller keeps the same permissions. To see which fields changed, supply
+two complete artifact directories. Both must pass integrity verification.
+
+```sh
+aps diff --base work/deployed --head work/candidate --desired --format json \
+  > work/review.json
+jq '.desired.changes[] | {change, kind, namespace, name, paths, truncated, source}' \
+  work/review.json
+```
+
+The additional `desired` section uses `apsides.dev/desired-diff/v1`. It binds
+the comparison to `baseIrDigest` and `headIrDigest`. Each entry identifies the
+REST resource by API group, plural, namespace and name. An empty namespace
+means cluster scope. Added and removed objects appear once with no field
+paths. A removal reports an inventory difference. The owner's retention
+and deletion rules determine what happens to the live object.
+
+Changed objects list JSON Pointers such as
+`/spec/template/spec/containers/0/image`. Lists compare by position.
+The report omits values and collapses the top-level `data`, `stringData`,
+`binaryData` and `metadata.annotations` maps. Other field names, resource
+names and source paths can still contain sensitive information. Keep the
+report private where needed. A resource with more than 64 changed paths or
+a pointer over 1024 bytes has `truncated: true`. Reject incomplete reports
+when checking a path allowlist.
+
+The same option adds a desired-object section to the Markdown report.
+Existing policy rules and exit codes still apply to the surface. For
+example, a release job can separately require no permission changes and
+allow only the expected image paths. See the [GitOps rehearsal](gitops.md)
+for a tested upgrade and rollback.
+
 ## Review policy
 
 `apsides.surface-policy.json` is strict JSON (unknown fields and unknown rule

@@ -1,8 +1,7 @@
 //! `aps diff` exit codes and output formats.
 //!
-//! Fixtures are built directly with `compiler_core::Surface` (every field is
-//! `pub`) rather than through `aps compile`, since `aps diff` only ever reads
-//! an already-derived `surface.json`.
+//! These surface-only fixtures also verify that a request to inspect
+//! desired fields requires complete, verifiable plans.
 use compiler_core::*;
 use std::{fs, path::Path, process::Command};
 
@@ -83,6 +82,25 @@ fn diff_reads_surface_json_inside_an_artifact_directory() -> Result {
         .output()?;
 
     assert_eq!(output.status.code(), Some(0));
+    Ok(())
+}
+
+#[test]
+fn diff_desired_refuses_a_surface_without_verified_desired_objects() -> Result {
+    let directory = tempfile::tempdir()?;
+    let surface = directory.path().join("surface.json");
+    write_surface(&surface, &empty_surface())?;
+    for base in [surface.as_path(), directory.path()] {
+        let output = aps()
+            .args(["diff", "--desired", "--format", "json", "--base"])
+            .arg(base)
+            .arg("--head")
+            .arg(directory.path())
+            .output()?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr)?.contains("--base"));
+    }
     Ok(())
 }
 
