@@ -11,7 +11,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from gitops import api, native, oci, sources
+from gitops import api, consumer, native, oci, sources
 from gitops.publication import canonical, kustomize, waddle_job
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -232,7 +232,11 @@ def main():
         discovery.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": definitions}))
         projects = [check(args.aps, root, name, bundle, discovery) for name, bundle in bundles]
         if args.oci:
-            oci.verify(args.cache, [root / f"waddle-next-release-{rev}-root" for rev in (1, 2)])
+            releases = oci.verify(args.cache, [root / f"waddle-next-release-{rev}-root" for rev in (1, 2)])
+            if args.api:
+                [waddle] = [project for project in projects if project.name == "waddle"]
+                with control_plane(users=["publisher", "consumer"], request_timeout=30) as server:
+                    consumer.verify(server, args.cache, root, definitions, waddle, dict(bundles)["waddle"], releases)
         if args.api:
             projects.append(guardrails(args.aps, root))
             rehearse(projects, definitions)
