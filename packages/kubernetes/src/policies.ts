@@ -244,23 +244,68 @@ const pinnedImages = definePolicy("supply-chain/images", ({resource, deny}) => {
   });
 });
 
-export const isPositiveQuantity = (value: unknown) => {
-  if (typeof value !== "string" && typeof value !== "number") return false;
-  const match = /^\+?(\d+(?:\.\d*)?|\.\d+)(?:([eE][+-]?\d+)|[numkMGTPE]|[KMGTPE]i)?$/.exec(String(value));
-  if (!match) return false;
-  const amount = Number(match[1]! + (match[2] ?? ""));
-  return Number.isFinite(amount) && amount > 0;
-};
+// Compare the declared quantities before admission defaults them. Keep
+// decimal and binary SI units distinct. Kubernetes rounds positive amounts
+// up to nanounits. Floating point loses single bytes above 2^53.
+const decimalPowers = new Map<string, number>([
+  ["n", -9], ["u", -6], ["m", -3], ["", 0], ["k", 3],
+  ["M", 6], ["G", 9], ["T", 12], ["P", 15], ["E", 18],
+]);
+const binaryUnits = ["Ki", "Mi", "Gi", "Ti", "Pi", "Ei"];
+const nano = 1_000_000_000n;
+const maxQuantity = ((1n << 63n) - 1n) * nano;
+
+function quantity(value: unknown): bigint | undefined {
+  if (typeof value !== "string" && typeof value !== "number") return;
+  const text = String(value);
+  // Bound the integer conversion and exponentiation on manifest input.
+  if (text.length > 128) return;
+  const match = /^\+?(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+|[numkMGTPE]|[KMGTPE]i)?$/.exec(text);
+  if (!match) return;
+  const [whole = "", fraction = ""] = match[1]!.split(".");
+  const unit = match[2] ?? "";
+  const shift = binaryUnits.indexOf(unit) + 1;
+  const exponent = shift ? 0 : decimalPowers.get(unit) ?? Number(unit.slice(1));
+  const digits = BigInt(whole + fraction) << BigInt(10 * shift);
+  if (!digits) return;
+  const power = 9 + exponent - fraction.length;
+  if (power > 27) return; // At least 10^19 base units, beyond signed 64-bit.
+  if (power < 0 && -power >= digits.toString().length) return 1n;
+  const amount = power < 0 ? (digits - 1n) / (10n ** BigInt(-power)) + 1n : digits * (10n ** BigInt(power));
+  if (amount <= maxQuantity) return amount;
+}
+
+export const validMemoryQuantity = (value: unknown) => (quantity(value) ?? 0n) >= nano;
+
+export function checkResources(input: unknown, deny: (path: string, message: string) => void) {
+  const budget = fields(input);
+  for (const key of ["cpu", "memory"]) {
+    const read = (section: "requests" | "limits") => {
+      const value = fields(budget[section])[key];
+      if (key === "cpu" && section === "limits" && value === undefined) return;
+      const amount = quantity(value);
+      const path = `${section}.${key}`;
+      if (amount === undefined) deny(path, "set a positive Kubernetes quantity");
+      else if (key === "cpu" && amount % 1_000_000n !== 0n) deny(path, "specify CPU in whole millicores");
+      else if (key === "memory" && amount < nano) deny(path, "set at least one byte of memory. Use Mi for mebibytes");
+      else return amount;
+    };
+    const request = read("requests");
+    const limit = read("limits");
+    if (request !== undefined && limit !== undefined && limit < request) {
+      deny(`limits.${key}`, `set the ${key} limit at least as high as the request`);
+    }
+  }
+}
+
 const resources = definePolicy("reliability/resources", ({resource, deny}) => {
   const pod = podOf(resource);
   if (pod) containers(pod, (c, path, group) => {
     if (group === "ephemeralContainers") return; // Kubernetes forbids resource settings here.
-    const budget = fields(c.resources);
-    for (const [section, key] of [["requests", "cpu"], ["requests", "memory"], ["limits", "memory"]] as const) {
-      if (!isPositiveQuantity(fields(budget[section])[key])) deny(`${path}.resources.${section}.${key}`, "set a positive quantity");
-    }
+    checkResources(c.resources, (key, message) => deny(`${path}.resources.${key}`, message));
   });
 });
+
 
 const readiness = definePolicy("reliability/readiness", ({resource, deny}) => {
   const pod = podOf(resource);
