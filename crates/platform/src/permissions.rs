@@ -166,9 +166,14 @@ pub fn deployment_permissions(plan: &TransitionPlan) -> Result<DeploymentPermiss
             "top-level create cannot be restricted by resourceNames; creationTargets require admission enforcement",
             "Pod list and generated Pod/ReplicaSet/Node names require broader access; executor UID and ownership checks do not narrow RBAC",
             "bootstrap identity discovery, credential minting, and API discovery use the invoking identity and are outside this issued-deployer report",
-            "inventory backend read and conditional publication require separate database credentials",
+            "immutable apsides-record-* ConfigMaps have generated names; APSIDES_INVENTORY_DATABASE keeps these records and the published inventory in a local file, leaving their access unused",
         ],
     })
+}
+
+/// The mutable object naming a domain's published inventory.
+pub(crate) fn published_inventory_name(domain: &str) -> String {
+    format!("apsides-published-inventory-{domain}")
 }
 
 fn control_state(plan: &TransitionPlan, requests: &mut Requests) -> Result<()> {
@@ -193,6 +198,20 @@ fn control_state(plan: &TransitionPlan, requests: &mut Requests) -> Result<()> {
         format!("apsides-proxy-policy-{}", domain.id),
     ] {
         requests.add(Some(namespace), "", "configmaps", "get", Some(&name));
+    }
+    // Deployment records are named by content, which is not known in advance.
+    requests.add(Some(namespace), "", "configmaps", "get", None);
+    requests.add(Some(namespace), "", "configmaps", "create", None);
+    let published = published_inventory_name(&domain.id);
+    requests.add(
+        Some(namespace),
+        "",
+        "configmaps",
+        "update",
+        Some(&published),
+    );
+    if plan.request.previous.is_none() {
+        requests.stage(namespace, "", "configmaps", &published);
     }
     for name in [
         format!("apsides-registry-{}", domain.namespace),

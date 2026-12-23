@@ -8,9 +8,11 @@ publish = false
 
 [features]
 default = []
-deployer = ["dep:release", "dep:tokio", "kube/ws", "dep:rcgen", "dep:time", "dep:http", "dep:http-body-util", "dep:tower"]
+deployer = ["dep:release", "dep:tokio", "kube/ws", "dep:rcgen", "dep:time", "dep:http", "dep:http-body-util", "dep:tower", "dep:async-trait", "dep:sha2"]
 
 [dependencies]
+async-trait = { version = "0.1", optional = true }
+sha2 = { version = "0.10", optional = true }
 http = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
 rcgen = { version = "=0.14.8", default-features = false, features = ["crypto", "pem", "ring"], optional = true }

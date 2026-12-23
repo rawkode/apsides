@@ -232,7 +232,8 @@ its jobs complete on the candidate under review.
   credential expiry. It stores no token or Secret body. A resumed session must
   use a currently valid issued credential under the same protected identity.
 - Claims, review metadata, transition audits, and resource inventory use typed
-  immutable records in the configured SQLite metadata store. The Kubernetes
+  immutable records, in the control namespace by default or in a configured
+  local SQLite file. The Kubernetes
   registry selects their exact content-addressed references.
 - Commit archives sanitized predecessor lifecycle metadata before pruning the
   predecessor record, advances the protected audit head, promotes the new active
@@ -339,6 +340,8 @@ apply the repository's production-source error-handling rules.
 
 The local SQLite durability tests for inventory, claim, review and audit
 records are described in [resource inventory](/reference/inventory/#current-limits).
+The cluster store is tested against a `ConfigMap` API with Kubernetes' create,
+compare-and-set and size rules, and by the acceptance scenarios that use it.
 
 ## Remaining production work
 

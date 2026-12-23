@@ -27,15 +27,13 @@ pub fn command(arguments: &cli::Audit) -> Result<()> {
         config.default_retry = false;
         config.connect_timeout = Some(Duration::from_secs(10));
         config.read_timeout = Some(Duration::from_secs(30));
-        let store = crate::connection::connect_audit_reader().await?;
         let client = PlatformClient::new(
             Client::try_from(config)?,
             control_namespace,
             namespace,
             cluster_binding,
-        )?
-        .with_claim_store(store.clone())
-        .with_audit_store(store);
+        )?;
+        let client = crate::connection::attach_audit_reader(client).await?;
         tokio::time::timeout(Duration::from_secs(30), lookup(&client, domain, transition))
             .await
             .map_err(|_| "audit lookup timed out; no conclusion about transition existence")?

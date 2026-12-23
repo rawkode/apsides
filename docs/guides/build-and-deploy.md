@@ -314,19 +314,29 @@ The trusted CI job must also provide:
 - platform trust, policy ceiling, generation identity and proxy qualification;
 - an executor identity, supplied explicitly for trusted local jobs or derived
   from the supported GitHub Actions run identity;
-- persistent inventory configuration; and
+- access to keep deployment records in the control namespace, or a persistent
+  local database for them; and
 - any separately approved ownership intent required for adoption.
 
-The metadata store is a local SQLite database on application-owned persistent
-storage. `APSIDES_INVENTORY_DATABASE` must be an absolute path:
+Deployment records are the history a later deployment needs: which objects the
+domain owns, and which release is live. By default `aps deploy` keeps them as
+`ConfigMap`s in the control namespace, so consecutive deployments can run on
+different temporary CI machines with no shared disk. Back that namespace up with
+the cluster: recreating it discards the history, and the next deployment refuses
+to continue an existing registry without it.
+
+To keep the records in a local SQLite database on application-owned persistent
+storage instead, set an absolute path:
 
 ```sh
 export APSIDES_INVENTORY_DATABASE=/absolute/path/on/persistent-storage/inventory.db
 aps deploy --artifact path/to/verified-release
 ```
 
-Do not use an ephemeral CI filesystem as durable inventory. Connection values
-are deployment configuration and never enter inventory snapshots or reports.
+Do not put that file on an ephemeral CI filesystem. Its path is deployment
+configuration and never enters inventory snapshots or reports. The two places are
+not synchronized and records do not move between them, so choose one before a
+domain's first deployment.
 
 The command returns a v5 deployment review. If the platform-owned deployment
 identity explicitly enables preview, the same command captures conditional SSA

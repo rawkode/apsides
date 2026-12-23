@@ -2510,6 +2510,26 @@ async fn inventory_refuses_forged_commits_wrong_claims_and_uid_regression()
     Ok(())
 }
 
+/// Records in the cluster need create and get on any name, and update on the
+/// one object that changes.
+#[cfg(feature = "deployer")]
+fn assert_record_access(report: &DeploymentPermissions) {
+    let configmaps = |verb: &str, names: &[&str]| {
+        report.required_resources.iter().any(|access| {
+            access.namespace.as_deref() == Some("control")
+                && access.resource == "configmaps"
+                && access.verb == verb
+                && access.resource_names == names
+        })
+    };
+    assert!(configmaps("get", &[]) && configmaps("create", &[]));
+    assert!(configmaps(
+        "update",
+        &["apsides-published-inventory-example"]
+    ));
+    assert!(!configmaps("update", &[]));
+}
+
 #[cfg(feature = "deployer")]
 #[test]
 fn ci_permission_report_distinguishes_creation_scope_and_runtime_authority()
@@ -2601,6 +2621,7 @@ fn ci_permission_report_distinguishes_creation_scope_and_runtime_authority()
     for capability in &plan.request.next.compiled.capabilities {
         assert!(delegated.contains(&capability));
     }
+    assert_record_access(&report);
     let encoded = serde_json::to_string(&report)?;
     assert!(!encoded.contains("program.ts"));
     assert!(!encoded.contains("approved\""));

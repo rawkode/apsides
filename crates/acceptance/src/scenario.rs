@@ -59,8 +59,9 @@ pub struct Scenario<'a> {
     pub platform: String,
     pub recorder: &'a mut Recorder,
     /// The one database `aps` and bootstrap share, as a deployment job's
-    /// `APSIDES_INVENTORY_DATABASE`.
-    pub database: PathBuf,
+    /// `APSIDES_INVENTORY_DATABASE`, or none when the records are kept in the
+    /// cluster.
+    pub database: Option<PathBuf>,
     /// The executor identity every `aps deploy` of the scenario passes.
     pub executor: String,
     endpoint: Endpoint,
@@ -69,12 +70,32 @@ pub struct Scenario<'a> {
     aps: Aps,
 }
 
-/// Run `body` on a fresh cluster and record its outcome under `name`.
+/// Run `body` on a fresh cluster and record its outcome under `name`. The
+/// deployment records are kept in that cluster, as `aps deploy` does by default.
 ///
 /// # Errors
 /// Fails when the inputs are missing, the cluster cannot be created, the
 /// body fails, or the cluster is not deleted afterwards.
 pub async fn run(name: &str, body: impl AsyncFnOnce(&mut Scenario<'_>) -> Result) -> Result {
+    run_with(name, false, body).await
+}
+
+/// Run `body` as [`run`] does, with the records in a local database.
+///
+/// # Errors
+/// Fails as [`run`] does.
+pub async fn run_with_database(
+    name: &str,
+    body: impl AsyncFnOnce(&mut Scenario<'_>) -> Result,
+) -> Result {
+    run_with(name, true, body).await
+}
+
+async fn run_with(
+    name: &str,
+    local_records: bool,
+    body: impl AsyncFnOnce(&mut Scenario<'_>) -> Result,
+) -> Result {
     let inputs = Inputs::load()?;
     let results = inputs.results.join(name);
     if results.exists() {
@@ -88,8 +109,9 @@ pub async fn run(name: &str, body: impl AsyncFnOnce(&mut Scenario<'_>) -> Result
     note(&format!("{name}: creating cluster {cluster_name}"));
     let outcome = match cluster.create().await {
         Ok(()) => {
+            let database = local_records.then(|| state.path().join("inventory.db"));
             let connected =
-                Scenario::connect(&inputs, &cluster, &mut recorder, state.path(), name).await;
+                Scenario::connect(&inputs, &cluster, &mut recorder, database, name).await;
             match connected {
                 Ok(mut scenario) => {
                     let outcome = body(&mut scenario).await;
@@ -127,12 +149,11 @@ impl<'a> Scenario<'a> {
         inputs: &'a Inputs,
         cluster: &'a Cluster,
         recorder: &'a mut Recorder,
-        state: &Path,
+        database: Option<PathBuf>,
         name: &str,
     ) -> Result<Self> {
         let objects = Objects::new(cluster.admin_client().await?);
         let platform = node::platform(&objects).await?;
-        let database = state.join("inventory.db");
         let issuer = cluster.directory().join("issuer.kubeconfig");
         Ok(Self {
             inputs,
@@ -147,6 +168,16 @@ impl<'a> Scenario<'a> {
             executor: format!("acceptance-{name}"),
             objects,
         })
+    }
+
+    /// The local database holding the scenario's records.
+    ///
+    /// # Errors
+    /// Fails when the scenario keeps them in the cluster.
+    pub fn database(&self) -> Result<&Path> {
+        self.database
+            .as_deref()
+            .ok_or_else(|| crate::Error::Input("the scenario has no local database".into()))
     }
 
     /// Put every image the platform and `candidates` need on the node,
@@ -191,7 +222,7 @@ impl<'a> Scenario<'a> {
                 candidates,
                 policies,
                 trust_policy: &trust_policy,
-                database: &self.database,
+                database: self.database.as_deref(),
                 node: &self.node,
                 node_image_digest: NODE_IMAGE.rsplit_once('@').map_or("", |(_, digest)| digest),
                 environment_qualification: &qualification,

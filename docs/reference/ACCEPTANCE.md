@@ -86,7 +86,9 @@ Each scenario creates its own cluster named `aps-acc-…` with a kubeconfig in a
 private temporary directory, and deletes it when it ends, including on failure.
 Nothing reads `KUBECONFIG` or `~/.kube/config`. `aps` runs with a cleared
 environment holding only the tool allowlist, the scenario's short-lived issuer
-kubeconfig and its inventory database.
+kubeconfig. Deployment records stay in the cluster, so nothing passes from one
+`aps deploy` to the next on disk, except in the uncertain-writer and collision
+scenarios, which use a local inventory database.
 
 Results go to `work/acceptance/results/<scenario>/`: `report.json` with every
 passed check and its evidence, the `aps` output, controller logs, and on failure
@@ -124,7 +126,7 @@ regressions and the other acceptance tests that need no cluster.
 | | (d) every RoleBinding and the `ServiceAccount` the old generation recorded for retirement are gone, no RoleBinding names the old identity, and the new `ServiceAccount` has another name and UID | Upgrade to a build with different permissions |
 | | (e) a row written before the upgrade reads back afterwards; the CNPG Cluster and every volume claim keep their UIDs | (example data preservation) |
 | | (f) a ConfigMap change rolls `PostgREST` out to a new revision, an equal-data write causes no rollout for 30 s, and a Secret change rolls it out and back under the same rollout key | Reconcile unchanged ConfigMap/Secret input repeatedly |
-| | (g) no Secret value, rollout key or issuer token appears in `aps` output, the inventory database files or any control-namespace container log | Inspect artifacts, logs, metrics, and inventory |
+| | (g) no Secret value, rollout key or issuer token appears in `aps` output, the deployment records or any control-namespace container log | Inspect artifacts, logs, metrics, and inventory |
 
 | Scenario | Check | §28 row |
 | --- | --- | --- |
@@ -141,7 +143,7 @@ regressions and the other acceptance tests that need no cluster.
 | | (c) With that token, every capability the compiled plan declares succeeds (named get, filtered list and watch, dry-run patch and update). Unfiltered lists and watches, and a create under a name the plan does not declare, are denied. Each disclosed RBAC gap behaves as the compiler reports it: a dry-run patch and update of a field the program never sets, are allowed. A dry-run apply of every desired object succeeds. Reads in another namespace or of another name, RBAC reads, deletion, patches of the platform's trust and policy objects and token requests are denied. The run requires the demonstrated gaps to equal the declared ones | Exercise the runtime credential outside scope; Attempt a broader field patch within an allowed Deployment |
 | | (d) A `SubjectAccessReview` of every distinct request, for the user and groups the `TokenReview` returned, gives the same answer. It also allows the create of each declared name, which is not sent because those objects exist | Exercise the runtime credential outside scope |
 | | (e) The disclosed `sensitive-revision-change-observable` gap holds: adding a key to the observed Secret rolls the API out to a new revision and removing it restores the original one | Exercise the runtime credential outside scope (the disclosed profile) |
-| | (f), (g) The proxy Pod and `ServiceAccount` are unchanged throughout, and the token, the pull secret and every other Secret value or rollout key appear nowhere in `aps` output, controller logs or the inventory database | Inspect artifacts, logs, metrics, and inventory |
+| | (f), (g) The proxy Pod and `ServiceAccount` are unchanged throughout, and the token, the pull secret and every other Secret value or rollout key appear nowhere in `aps` output, controller logs or the deployment records | Inspect artifacts, logs, metrics, and inventory |
 | `handlers::a_handler_commits_exactly_its_owned_keys_and_seeds_across_a_restart` | Deploys `crates/acceptance/programs/handler-output`, whose first handler (no egress) copies every key of the observed `handler-source` `ConfigMap` into its output `handler-derived`, and whose second handler, chained on `handler-derived`, writes that output's whole `data` as one `entries` key of `handler-summary`. (1) The first invocation writes exactly the input's keys, with the `apsides.dev/handler-input-revision` annotation; the handler field manager owns those keys and the annotation, and the reconciler's manager owns the labels. (2) Changing the input drops the key the handler no longer writes and changes the revision. (3) A key another field manager adds survives the next commit and is never co-owned by the handler manager. After each of (1)-(3), `handler-summary` records exactly the `handler-derived` data that step settled on, owned by the handler manager. (4) Deleting the controller Pod leaves both outputs' `resourceVersion` unchanged: the restarted controller seeds both revisions from the annotations and rewrites nothing | Change a handler's trigger input and restart the controller |
 | [`reactive::shop_decisions_reach_every_replica_and_survive_restart`](../../crates/acceptance/tests/kind/reactive.rs) | Deploy the signed shop in `shop-staging`. Check all twelve input checkpoints and outputs. Read `/flags` by port-forward to both Pods and compare the UID and public values with the reviewed fixture. Replaying equivalent spellings must keep the same two Pods. Turning checkout off must advance one Deployment generation and replace both Pods. Restart the writer and recheck all twelve decisions and both responses. Require the replacement to process a new spelling of the disabled setting without another rollout. | Run the twelve-handler example on its original image and prove the effective value on every replica. |
 
@@ -170,7 +172,7 @@ unchanged for 5 s before it lifts the hold.
 | Quiesced, then lost termination evidence | `uncertain::lost_writer_evidence_blocks_activation`, live |
 | Cleaning, with cleanup pending on a finalizer | `cleanup::cleanup_waits_for_a_finalizer_then_commits`, live (SIGKILL while `aps` retries) |
 | Cleaning, with the cleanup DELETE denied | `cleanup::cleanup_refuses_a_replacement_uid`, live (a separate DELETE hold; SIGKILL while `aps` retries) |
-| Committed, before the inventory is published | In process only. No registry write follows Committed, and the inventory is written to the local metadata database, so no admission policy can hold this gap. `deploy::tests::reruns_resume_every_stored_phase_and_republish_a_commit` (`crates/cli`) shows a rerun after every stored phase resumes the transition, and after Committed routes to the report that republishes the inventory. `committed_inventory_persists_metadata_and_retries_after_reopen` (`crates/platform`) shows that inventory publication for a Committed registry with no head succeeds from a freshly opened store, and that repeating it returns the same head |
+| Committed, before the inventory is published | In process only. No registry write follows Committed, and the suite's holds deny only registry writes. `deploy::tests::reruns_resume_every_stored_phase_and_republish_a_commit` (`crates/cli`) shows a rerun after every stored phase resumes the transition, and after Committed routes to the report that republishes the inventory. `committed_inventory_persists_metadata_and_retries_after_reopen` (`crates/platform`) shows that inventory publication for a Committed registry with no head succeeds from a freshly opened store, and that repeating it returns the same head |
 
 No scenario stops `aps` in the middle of a phase's Kubernetes writes at a
 chosen instruction, and none has another executor take over a stalled
@@ -264,5 +266,5 @@ archive does not depend on the engine, the image store or the wall clock.
   cluster-wide effective authorization.
 - The platform permissions are the fixed grants the scenario installs; they
   show the deployment works with those grants, not that they are minimal.
-- The canary scan covers `aps` output, the inventory database and controller
+- The canary scan covers `aps` output, the deployment records and controller
   logs. Metrics endpoints are not scraped.

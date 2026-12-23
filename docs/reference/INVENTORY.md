@@ -1,9 +1,10 @@
 # Resource inventory
 
 `inventory::InventoryStore` is the metadata-only boundary for resource history.
-The default backend is SQLite, using a persistent local file on
-application-owned storage. The same configured database hosts separate immutable
-claim, review and audit records; those records do not grant each other authority.
+By default the records are `ConfigMap`s in the domain's control namespace. A
+persistent local SQLite file is the alternative. The same store holds separate
+immutable claim, review and audit records; those records do not grant each other
+authority.
 
 ## Stored data
 
@@ -18,7 +19,41 @@ Names and source-free identities remain operational metadata and must not contai
 secrets. Canonical encoding, typed scope validation and digest verification apply
 on every read, including results returned by a backend implementation.
 
-## Deployment connection
+## Records in the cluster
+
+Without further configuration, `aps deploy` keeps the records in the control
+namespace with the issued deployer's credentials, and `aps audit` reads them with
+the caller's:
+
+| `ConfigMap` | Content | Changes |
+| --- | --- | --- |
+| `apsides-record-<kind>-<digest>` | one claim, audit, review or inventory record | never; `immutable: true` |
+| `apsides-record-part-<digest>` | up to 768 KiB of a record too long for one object | never; `immutable: true` |
+| `apsides-published-inventory-<domain>` | scope, revision and digest of the current inventory | conditionally, per publication |
+
+A record's name is the digest of its kind and key, and a part's name the digest
+of its bytes. The parts of a long record are written before the object that lists
+them, so an interrupted write leaves the record absent, not incomplete. Creating
+a record that exists succeeds only if its bytes are identical. The published
+inventory is replaced with the `resourceVersion` that was read, so of two
+deployments that read the same revision only one can publish. Kubernetes serves
+these reads from its latest committed state.
+
+Every read checks the object's shape, its canonical encoding and the digest the
+protected registry or published inventory selected. A missing part, altered bytes,
+a foreign scope, a mutable record or one being deleted is an error. A refused
+request is reported as missing permission, never as an absent record.
+
+The deployer needs `get` and `create` on ConfigMaps in the control namespace and
+`update` on `apsides-published-inventory-<domain>`. RBAC cannot limit `create` by
+name. A deployer without `update` or `delete` on the records cannot rewrite
+history.
+
+Deleting the control namespace or restoring an older cluster backup loses or
+rewinds these records together with the registry they belong to. Records are not
+garbage collected.
+
+## Records in a local database
 
 Set `APSIDES_INVENTORY_DATABASE` to an absolute persistent local path. Database
 paths are deployment configuration; they are not serialized into registry,
@@ -49,7 +84,7 @@ immutable predecessor snapshot referenced by the protected transition and checks
 its exact scope, generation and contents before planning cleanup or ownership.
 
 Final transition commit and inventory-head publication are separate conditional
-operations. A lost response or database failure therefore retries the same
+operations. A lost response or storage failure therefore retries the same
 committed transition and immutable snapshot. An existing identical snapshot is
 idempotent; a conflicting object under the same reference is an error. Inventory
 does not prove writer termination, authorize mutation, fill a missing protected

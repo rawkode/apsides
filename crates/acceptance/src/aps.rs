@@ -2,7 +2,7 @@
 //!
 //! Each run gets a cleared environment: the inherited tool allowlist, the
 //! scenario's issuer kubeconfig as `KUBECONFIG`, and the scenario's inventory
-//! database. Nothing else reaches the process.
+//! database if it keeps its records in one. Nothing else reaches the process.
 
 use crate::{Error, Result, ensure, valid_digest};
 use serde::Deserialize;
@@ -20,7 +20,7 @@ const DEPLOY_TIMEOUT: Duration = Duration::from_secs(600);
 pub struct Aps {
     executable: PathBuf,
     kubeconfig: PathBuf,
-    database: PathBuf,
+    database: Option<PathBuf>,
 }
 
 /// One finished `aps` run.
@@ -32,7 +32,7 @@ pub struct Run {
 
 impl Aps {
     #[must_use]
-    pub const fn new(executable: PathBuf, kubeconfig: PathBuf, database: PathBuf) -> Self {
+    pub const fn new(executable: PathBuf, kubeconfig: PathBuf, database: Option<PathBuf>) -> Self {
         Self {
             executable,
             kubeconfig,
@@ -59,14 +59,17 @@ impl Aps {
     }
 
     fn invocation(&self, release: &Path, executor: &str) -> Invocation {
-        Invocation::new(&self.executable)
+        let invocation = Invocation::new(&self.executable)
             .arg("deploy")
             .arg("--artifact")
             .arg(release)
             .args(["--executor", executor])
             .env("KUBECONFIG", &self.kubeconfig)
-            .env("APSIDES_INVENTORY_DATABASE", &self.database)
-            .timeout(DEPLOY_TIMEOUT)
+            .timeout(DEPLOY_TIMEOUT);
+        match &self.database {
+            Some(database) => invocation.env("APSIDES_INVENTORY_DATABASE", database),
+            None => invocation,
+        }
     }
 }
 

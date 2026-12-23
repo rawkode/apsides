@@ -16,7 +16,7 @@ use acceptance::{
 };
 use deploy::Phase;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 /// The finalizer the platform keeps on a quiesced writer's Pods so their
 /// termination can be verified.
@@ -35,7 +35,7 @@ const REFUSAL: &str = "live writer set differs from complete protected Pod histo
 #[tokio::test]
 #[ignore = "creates a kind cluster; needs kind on podman or Docker and `cuenv task acceptancePrepare`"]
 async fn lost_writer_evidence_blocks_activation() -> Result {
-    scenario::run("uncertain-writer", async |scenario| {
+    scenario::run_with_database("uncertain-writer", async |scenario| {
         let pair = Pair::load(
             &scenario.inputs.initial_release,
             &scenario.inputs.successor_release,
@@ -99,12 +99,11 @@ async fn uncertain_writer(scenario: &mut Scenario<'_>, pair: &Pair) -> Result {
         format!("apsides-activation-{DOMAIN}"),
         format!("apsides-inventory-{DOMAIN}"),
     ];
-    let before = protected_state(&objects, &names, &scenario.database, &initial.generation).await?;
+    let before = protected_state(scenario, &names, &initial.generation).await?;
 
     note("removing the predecessor's retained Pod record");
     let fault = lose_pod_record(&objects, &pod.name, &pod.uid).await?;
-    let injected =
-        protected_state(&objects, &names, &scenario.database, &initial.generation).await?;
+    let injected = protected_state(scenario, &names, &initial.generation).await?;
     ensure(
         injected == before,
         "removing the Pod record changed protected state",
@@ -115,7 +114,7 @@ async fn uncertain_writer(scenario: &mut Scenario<'_>, pair: &Pair) -> Result {
         .deploy(&platform, &pair.successor.root, "resume-refused")
         .await?;
     aps::refused(&run, REFUSAL)?;
-    let after = protected_state(&objects, &names, &scenario.database, &initial.generation).await?;
+    let after = protected_state(scenario, &names, &initial.generation).await?;
     ensure(
         after == before,
         "the refused activation changed protected state",
@@ -153,12 +152,12 @@ async fn uncertain_writer(scenario: &mut Scenario<'_>, pair: &Pair) -> Result {
 /// database rows, after checking activation still names the draining
 /// predecessor.
 async fn protected_state(
-    objects: &Objects,
+    scenario: &Scenario<'_>,
     names: &[String],
-    database: &Path,
     predecessor: &str,
 ) -> Result<Value> {
-    let activation = objects
+    let activation = scenario
+        .objects
         .require("v1", "ConfigMap", Some(CONTROL_NAMESPACE), &names[1])
         .await?;
     let state: Value = serde_json::from_str(text(&activation, "/data/state.json"))?;
@@ -167,8 +166,8 @@ async fn protected_state(
         "activation is not the draining predecessor",
     )?;
     Ok(json!({
-        "objects": control_objects(objects, names).await?,
-        "metadata": metadata_rows(database)?,
+        "objects": control_objects(&scenario.objects, names).await?,
+        "metadata": metadata_rows(scenario.database()?)?,
     }))
 }
 

@@ -36,14 +36,15 @@ pub(crate) async fn deploy(
 ) -> Result<Value> {
     let resize_capacity = arguments.capacity == Some(cli::Capacity::Resize);
     platform::install_rustls_ring_provider()?;
-    let inventory = crate::connection::connect().await?;
+    let records = crate::connection::Records::open().await?;
     let artifact = crate::artifact::input::open(arguments).await?;
     let DeploymentContext {
         issued,
         verified,
         compatibility,
-    } = connect(artifact.path(), artifact.expected_digest(), authority).await?;
+    } = connect(&artifact, authority, &records).await?;
     let platform = issued.platform().clone();
+    let inventory = records.inventory(&platform);
     let domain = &verified.compiled().ir.domain;
     let executor = executor_id(arguments)?;
     let registry = platform.load_registry().await?;

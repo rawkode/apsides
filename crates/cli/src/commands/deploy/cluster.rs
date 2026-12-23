@@ -10,7 +10,6 @@ use platform::{IssuedDeployment, PlatformClient};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
     time::Duration,
 };
 
@@ -21,10 +20,11 @@ pub(super) struct DeploymentContext {
 }
 
 pub(super) async fn connect(
-    root: &Path,
-    expected_digest: Option<&str>,
+    artifact: &crate::artifact::input::ArtifactInput,
     authority: Option<&crate::commands::fleet::activation::Authority>,
+    records: &crate::connection::Records,
 ) -> Result<DeploymentContext> {
+    let root = artifact.path();
     let (_, plan, discovered_manifest) = release::read_release(root)?;
     let domain = &plan.ir.domain;
     // Authentication comes from the invoking environment's standard Kubernetes
@@ -58,7 +58,7 @@ pub(super) async fn connect(
     verify_artifact_binding(
         &discovered_manifest,
         verified.release_digest(),
-        expected_digest,
+        artifact.expected_digest(),
     )?;
     if let Some(auth) = authority {
         auth.verify_candidate(&verified)?;
@@ -66,8 +66,7 @@ pub(super) async fn connect(
     }
     let domain = &verified.compiled().ir.domain;
     let compatibility = compatibility(&bootstrap, verified.compiled()).await?;
-    let coordination = crate::connection::connect_coordination().await?;
-    let issued = if let Some(auth) = authority {
+    let issued = records.attach(if let Some(auth) = authority {
         auth.issue_deployment().await?
     } else {
         IssuedDeployment::connect(
@@ -78,8 +77,7 @@ pub(super) async fn connect(
             &domain.id,
         )
         .await?
-    }
-    .with_stores(coordination.clone(), coordination.clone(), coordination);
+    });
     Ok(DeploymentContext {
         issued,
         verified,

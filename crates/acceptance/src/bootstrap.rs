@@ -82,7 +82,8 @@ pub struct Settings<'a> {
     /// of `candidates`.
     pub policies: &'a BTreeMap<String, PolicyState>,
     pub trust_policy: &'a Value,
-    pub database: &'a Path,
+    /// The local database, or none to keep the records in the cluster.
+    pub database: Option<&'a Path>,
     pub node: &'a str,
     pub node_image_digest: &'a str,
     pub environment_qualification: &'a str,
@@ -250,16 +251,25 @@ async fn registry(
         }),
     )
     .await?;
-    let store = Arc::new(coordination::SqliteCoordination::open_local(settings.database).await?);
     let admin = PlatformClient::new(
         objects.client().clone(),
         control,
         workload,
         &domain.cluster_binding,
-    )?
-    .with_claim_store(store.clone())
-    .with_audit_store(store.clone())
-    .with_review_store(store);
+    )?;
+    let admin = if let Some(database) = settings.database {
+        let store = Arc::new(coordination::SqliteCoordination::open_local(database).await?);
+        admin
+            .with_claim_store(store.clone())
+            .with_audit_store(store.clone())
+            .with_review_store(store)
+    } else {
+        let store = Arc::new(admin.cluster_records());
+        admin
+            .with_claim_store(store.clone())
+            .with_audit_store(store.clone())
+            .with_review_store(store)
+    };
     let domains = settings.policies.keys().cloned().collect::<Vec<_>>();
     admin
         .bootstrap_registry(
@@ -406,6 +416,7 @@ async fn permissions(objects: &Objects, settings: &Settings<'_>, scope: &Domain)
     for domain in settings.policies.keys() {
         updated.push(format!("apsides-activation-{domain}"));
         updated.push(format!("apsides-inventory-{domain}"));
+        updated.push(format!("apsides-published-inventory-{domain}"));
         trust_inputs.push(format!("apsides-trust-{domain}"));
         trust_inputs.push(format!("apsides-deploy-identity-{domain}"));
     }

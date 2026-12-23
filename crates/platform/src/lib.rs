@@ -87,6 +87,10 @@ mod credentials;
 mod crypto;
 mod model;
 mod ownership;
+#[cfg(feature = "deployer")]
+mod records;
+#[cfg(feature = "deployer")]
+pub use records::ClusterRecords;
 mod registry;
 mod registry_model;
 mod transition_audit;

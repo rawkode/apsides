@@ -236,14 +236,18 @@ impl TransitionAuditV1 {
         Ok(())
     }
 
-    #[cfg(feature = "sqlite-backend")]
-    pub(crate) fn encode(&self) -> Result<Vec<u8>> {
+    /// Validate and return the canonical bytes a store keeps.
+    /// # Errors
+    /// Rejects malformed or oversized metadata and encoding failures.
+    pub fn encode(&self) -> Result<Vec<u8>> {
         self.validate()?;
         compiler_core::canonical_bytes(self).map_err(|_| Error::Invalid("audit encoding"))
     }
 
-    #[cfg(feature = "sqlite-backend")]
-    pub(crate) fn decode(bytes: &[u8], reference: &AuditRef) -> Result<Self> {
+    /// Decode stored bytes and verify them against their reference.
+    /// # Errors
+    /// Rejects invalid references and foreign, noncanonical or altered bytes.
+    pub fn decode(bytes: &[u8], reference: &AuditRef) -> Result<Self> {
         reference.validate()?;
         if bytes.len() > MAX_TRANSITION_AUDIT_BYTES {
             return Err(Error::Invalid("audit size"));

@@ -114,7 +114,7 @@ pub(super) fn deployment(
         "top-level create cannot be restricted by resourceNames; creationTargets require admission enforcement" => Ok(ReviewDeploymentLimitation::CreateNamesRequireAdmission),
         "Pod list and generated Pod/ReplicaSet/Node names require broader access; executor UID and ownership checks do not narrow RBAC" => Ok(ReviewDeploymentLimitation::GeneratedNamesRequireBroadAccess),
         "bootstrap identity discovery, credential minting, and API discovery use the invoking identity and are outside this issued-deployer report" => Ok(ReviewDeploymentLimitation::InvokingIdentityBootstrapCredentialsAndDiscoveryExcluded),
-        "inventory backend read and conditional publication require separate database credentials" => Ok(ReviewDeploymentLimitation::DatabaseCredentialsSeparate),
+        "immutable apsides-record-* ConfigMaps have generated names; APSIDES_INVENTORY_DATABASE keeps these records and the published inventory in a local file, leaving their access unused" => Ok(ReviewDeploymentLimitation::DatabaseCredentialsSeparate),
         _ => Err(invalid("review deployment limitation is unsupported")),
     }).collect::<Result<Vec<_>>>()?;
     Ok(ReviewDeploymentPermissions {

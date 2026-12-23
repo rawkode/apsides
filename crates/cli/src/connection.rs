@@ -3,7 +3,7 @@ use crate::Result;
 use inventory::{
     InventoryScope, InventorySnapshot, InventoryStore, SqliteInventory, VersionedInventory,
 };
-use platform::{NamespaceRegistry, PlatformClient};
+use platform::{IssuedDeployment, NamespaceRegistry, PlatformClient};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -12,59 +12,107 @@ use std::{
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-pub async fn connect() -> Result<Box<dyn InventoryStore>> {
-    open(&database_path()?).await
+/// Where the deployment's inventory, claims, audits and reviews are kept.
+///
+/// The control namespace by default, so any deployment job finds what the last
+/// one recorded, or one local database when `APSIDES_INVENTORY_DATABASE` names
+/// it. Neither is ever passed to the runtime.
+#[derive(Clone)]
+pub enum Records {
+    Cluster,
+    Local {
+        inventory: Arc<SqliteInventory>,
+        coordination: Arc<coordination::SqliteCoordination>,
+    },
 }
 
-/// Claim and audit coordination share the configured persistent metadata database, using
-/// separate immutable tables. These credentials are never passed to the runtime.
-pub async fn connect_coordination() -> Result<Arc<coordination::SqliteCoordination>> {
-    open_coordination(false).await
-}
-
-pub async fn connect_audit_reader() -> Result<Arc<coordination::SqliteCoordination>> {
-    open_coordination(true).await
-}
-
-async fn open_coordination(read_only: bool) -> Result<Arc<coordination::SqliteCoordination>> {
-    let database = database_path()?;
-    let store = tokio::time::timeout(TIMEOUT, async {
-        if read_only {
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
-                coordination::SqliteCoordination::open_local_read_only(&database).await?,
-            )
-        } else {
-            Ok(coordination::SqliteCoordination::open_local(&database).await?)
+impl Records {
+    /// Open the configured store. A local database is created if absent.
+    pub async fn open() -> Result<Self> {
+        match database_path()? {
+            None => Ok(Self::Cluster),
+            Some(database) => Self::open_local(&database).await,
         }
-    })
+    }
+
+    async fn open_local(database: &Path) -> Result<Self> {
+        let inventory = tokio::time::timeout(TIMEOUT, SqliteInventory::open_local(database))
+            .await
+            .map_err(|_| "inventory connection timed out")??;
+        let coordination = tokio::time::timeout(
+            TIMEOUT,
+            coordination::SqliteCoordination::open_local(database),
+        )
+        .await
+        .map_err(|_| "coordination connection timed out")??;
+        Ok(Self::Local {
+            inventory: Arc::new(inventory),
+            coordination: Arc::new(coordination),
+        })
+    }
+
+    /// The inventory store. Records in the cluster use `platform`'s credentials.
+    pub fn inventory(&self, platform: &PlatformClient) -> Arc<dyn InventoryStore> {
+        match self {
+            Self::Cluster => Arc::new(platform.cluster_records()),
+            Self::Local { inventory, .. } => inventory.clone(),
+        }
+    }
+
+    /// Attach the claim, audit and review stores to an issued deployment.
+    pub fn attach(&self, issued: IssuedDeployment) -> IssuedDeployment {
+        match self {
+            Self::Cluster => {
+                let records = Arc::new(issued.platform().cluster_records());
+                issued.with_stores(records.clone(), records.clone(), records)
+            }
+            Self::Local { coordination, .. } => issued.with_stores(
+                coordination.clone(),
+                coordination.clone(),
+                coordination.clone(),
+            ),
+        }
+    }
+}
+
+/// Attach the claims and audits `aps audit` reads. A local database is opened
+/// read-only and must already exist.
+pub async fn attach_audit_reader(platform: PlatformClient) -> Result<PlatformClient> {
+    let Some(database) = database_path()? else {
+        let records = Arc::new(platform.cluster_records());
+        return Ok(platform
+            .with_claim_store(records.clone())
+            .with_audit_store(records));
+    };
+    let store = tokio::time::timeout(
+        TIMEOUT,
+        coordination::SqliteCoordination::open_local_read_only(&database),
+    )
     .await
     .map_err(|_| "coordination connection timed out")??;
-    Ok(Arc::new(store))
+    let store = Arc::new(store);
+    Ok(platform
+        .with_claim_store(store.clone())
+        .with_audit_store(store))
 }
 
-/// The metadata database is one absolute path on application-owned storage.
+/// The local database, when one is configured, is one absolute path on
+/// application-owned storage.
 ///
 /// There is no remote endpoint: the compare-and-set publication protocol reads
 /// back what it just committed, which a replica cannot promise.
-fn database_path() -> Result<PathBuf> {
-    configured_path(std::env::var("APSIDES_INVENTORY_DATABASE").ok().as_deref())
+fn database_path() -> Result<Option<PathBuf>> {
+    std::env::var_os("APSIDES_INVENTORY_DATABASE")
+        .map(configured_path)
+        .transpose()
 }
 
-fn configured_path(database: Option<&str>) -> Result<PathBuf> {
-    let database =
-        database.ok_or("set APSIDES_INVENTORY_DATABASE to a persistent absolute path")?;
-    let path = PathBuf::from(database);
+fn configured_path(database: impl Into<PathBuf>) -> Result<PathBuf> {
+    let path = database.into();
     if !path.is_absolute() {
         return Err("APSIDES_INVENTORY_DATABASE must be an absolute path".into());
     }
     Ok(path)
-}
-
-async fn open(database: &Path) -> Result<Box<dyn InventoryStore>> {
-    let store = tokio::time::timeout(TIMEOUT, SqliteInventory::open_local(database))
-        .await
-        .map_err(|_| "inventory connection timed out")??;
-    Ok(Box::new(store))
 }
 
 pub async fn publish(
@@ -176,11 +224,18 @@ mod tests {
         }
     }
 
+    async fn local_inventory(path: &Path) -> Result<Arc<dyn InventoryStore>> {
+        match Records::open_local(path).await? {
+            Records::Local { inventory, .. } => Ok(inventory),
+            Records::Cluster => Err("a local database was not opened".into()),
+        }
+    }
+
     #[tokio::test]
     async fn local_connection_reopens_and_requires_exact_predecessor() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("inventory.db");
-        let store = open(&path).await?;
+        let store = local_inventory(&path).await?;
         require_head(store.as_ref(), &domain(), None).await?;
         assert!(
             require_head(store.as_ref(), &domain(), Some("g1"))
@@ -204,7 +259,7 @@ mod tests {
             )
             .await?;
         drop(store);
-        let store = open(&path).await?;
+        let store = local_inventory(&path).await?;
         require_head(store.as_ref(), &domain(), Some("g1")).await?;
         assert!(require_head(store.as_ref(), &domain(), None).await.is_err());
         assert!(
@@ -214,25 +269,21 @@ mod tests {
         );
         drop(store);
         std::fs::write(&path, b"corrupt database")?;
-        assert!(open(&path).await.is_err());
+        assert!(Records::open_local(&path).await.is_err());
         Ok(())
     }
 
     #[test]
     fn configuration_is_local_only_and_never_echoes_its_value() -> Result<()> {
         // The store is a local database; there is no endpoint.
-        for database in [
-            Some("private-relative.db"),
-            Some("https://private-host.invalid"),
-            None,
-        ] {
+        for database in ["", "private-relative.db", "https://private-host.invalid"] {
             let Err(error) = configured_path(database) else {
                 return Err("invalid configuration accepted".into());
             };
             assert!(!error.to_string().contains("private-"), "{error}");
         }
         assert_eq!(
-            configured_path(Some("/var/lib/apsides/inventory.db"))?,
+            configured_path("/var/lib/apsides/inventory.db")?,
             PathBuf::from("/var/lib/apsides/inventory.db")
         );
         Ok(())
