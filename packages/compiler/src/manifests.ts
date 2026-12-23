@@ -7,7 +7,7 @@ import { derivedObjectId } from "../../kubernetes/src/model.ts";
 import { writeOutput } from "./bun-child.ts";
 import { generateCrdTypes } from "./crds.ts";
 import type { Schema } from "./kubernetes.ts";
-import { parseCanonicalLock, writeSourceLock } from "./source-lock.ts";
+import { MAX_MODULE_BYTES, MAX_MODULES, parseCanonicalLock, writeSourceLock } from "./source-lock.ts";
 import { InputError, Parameters } from "./parameters.ts";
 
 type ObjectValue = Record<string, unknown>;
@@ -234,6 +234,59 @@ function normalizeBuiltin(resource: ObjectValue, definition: string, schemas: Re
   walk(resource, schemas[definition]!, "");
 }
 
+interface ResourceNode { name: string; text: string }
+
+/** Keep ordinary imports in one readable file. If the complete release is
+ * larger than a module, split only between resources, in source order.
+ * The controller, budgets, bindings and value types remain shared. */
+function projectSources(imports: string[], declarations: string[], props: string[], nodes: ResourceNode[], hasValues: boolean) {
+  const files = new Map<string, string>();
+  const prelude = [...imports, "", ...declarations];
+  const sdk = `import { Controller${declarations.length ? ", defineResource, type Json" : ""} } from "@apsides/kubernetes";`;
+  const entry = (header: string[], children: string[]) => [
+    ...header, "", "export default (", "  <Controller", ...props, "  >", ...children, "  </Controller>", ");", "",
+  ].join("\n");
+  const source = entry([sdk, ...prelude], nodes.map(node => node.text));
+  if (Buffer.byteLength(source) <= MAX_MODULE_BYTES) return {source, files};
+
+  const bindings = (group: ResourceNode[]) => [
+    ...new Set(group.map(node => node.name)), ...(hasValues ? ["releaseValues"] : []),
+  ].join(", ");
+  if (declarations.length) {
+    prelude.unshift('import { defineResource, type Json } from "@apsides/kubernetes";');
+  }
+  const shared = [...prelude, "", `export { ${bindings(nodes)} };`, ""].join("\n");
+  if (Buffer.byteLength(shared) > MAX_MODULE_BYTES) return fail("resource bindings exceed 1 MiB. Split the release");
+  files.set("resources.ts", shared);
+
+  const controller = ['import { Controller } from "@apsides/kubernetes";'];
+  const children: string[] = [];
+  const end = "\n  </>\n);\n";
+  const header = (group: ResourceNode[]) => `import { ${bindings(group)} } from "./resources.ts";\n\nexport default () => (\n  <>\n`;
+  let batch: ResourceNode[] = [];
+  let bytes = 0;
+  function flush() {
+    const index = children.length + 1;
+    const path = `resources-${index}.tsx`;
+    files.set(path, header(batch) + batch.map(node => node.text).join("\n") + end);
+    controller.push(`import Resources${index} from "./${path}";`);
+    children.push(`    <Resources${index} />`);
+    batch = [];
+    bytes = 0;
+  }
+  for (const [index, node] of nodes.entries()) {
+    const size = Buffer.byteLength(node.text);
+    if (batch.length && bytes + size + Buffer.byteLength(header([...batch, node]) + end) > MAX_MODULE_BYTES) flush();
+    if (!batch.length && size + Buffer.byteLength(header([node]) + end) > MAX_MODULE_BYTES) {
+      return fail(`object ${index + 1} exceeds the 1 MiB TypeScript module limit`);
+    }
+    batch.push(node);
+    bytes += size + 1;
+  }
+  flush();
+  return {source: entry(controller, children), files};
+}
+
 export async function importProject(directory: string, request: Request) {
   const resources = objects(request.manifests);
   if (!resources.length || resources.length > 256) return fail("import requires 1 to 256 objects per controller");
@@ -308,7 +361,7 @@ export async function importProject(directory: string, request: Request) {
       ids.add(id);
       props.unshift(attribute("id", id, 6));
     }
-    return `    <${name}\n${props.join("\n")}\n    />`;
+    return {name, text: `    <${name}\n${props.join("\n")}\n    />`};
   });
   const imports: string[] = [];
   const declarations: string[] = [];
@@ -337,15 +390,20 @@ export async function importProject(directory: string, request: Request) {
     }
     imports.push(`import { ${name === kind ? kind : kind + " as " + name} } from ${JSON.stringify(path)};`);
   }
-  imports.unshift(`import { Controller${declarations.length ? ", defineResource, type Json" : ""} } from "@apsides/kubernetes";`);
   const options = { ...request.domain, enforcement: "api-bound", budgets: {
     maxResources: Math.max(16, resources.length), maxInputs: 16, maxReactions: 16,
     maxObjectBytes: 1_048_576, maxQueueDepth: Math.max(32, resources.length), maxConcurrentRequests: 4,
   }};
   const props = Object.entries(options).map(([name, value]) => attribute(name, value, 4));
-  const source = [...imports, "", ...declarations, "", "export default (", "  <Controller", ...props, "  >",
-    ...nodes, "  </Controller>", ");", ""].join("\n");
-  if (Buffer.byteLength(source) > 1024 * 1024) return fail("import exceeds 1 MiB. Split the bundle into smaller controllers");
+  const {source, files} = projectSources(imports, declarations, props, nodes, !!values);
+  if (new Set(modules).size + files.size + 1 > MAX_MODULES) {
+    return fail(`import exceeds ${MAX_MODULES} locked modules. Split the release`);
+  }
+  for (const [path, text] of files) {
+    const file = join(directory, path);
+    await writeFile(file, text, {flag: "wx"});
+    modules.push(file);
+  }
   const entry = join(directory, "program.tsx");
   await writeFile(entry, source, { flag: "wx" });
   await writeSourceLock(entry, modules);

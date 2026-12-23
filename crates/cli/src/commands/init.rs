@@ -168,10 +168,27 @@ fn generate_source_lock(stage: &Path) -> Result<()> {
 
 fn publish(stage: &Path, destination: &Path) -> Result<()> {
     reject_existing_outputs(destination)?;
-    let include_values = stage.join(VALUES_FILE).try_exists()?;
-    if include_values && fs::symlink_metadata(destination.join(VALUES_FILE)).is_ok() {
-        return Err("refusing to overwrite release.values.json".into());
+    // Publish top-level source modules alongside the entry and its lock.
+    // The importer also stages its private desired.json and review metadata.
+    // Use directory entries, never untrusted paths from a manifest.
+    let mut modules = Vec::new();
+    for item in fs::read_dir(stage)? {
+        let item = item?;
+        let name = item
+            .file_name()
+            .into_string()
+            .map_err(|_| "invalid source name")?;
+        if name == "program.tsx"
+            || !(name == VALUES_FILE || name.ends_with(".ts") || name.ends_with(".tsx"))
+        {
+            continue;
+        }
+        if !item.file_type()?.is_file() || fs::symlink_metadata(destination.join(&name)).is_ok() {
+            return Err(format!("refusing to overwrite {name}").into());
+        }
+        modules.push(name);
     }
+    modules.sort();
     let destination_created = match fs::create_dir(destination) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
@@ -185,7 +202,7 @@ fn publish(stage: &Path, destination: &Path) -> Result<()> {
         for name in PROJECT_FILES
             .iter()
             .map(|(name, _)| *name)
-            .chain(include_values.then_some(VALUES_FILE))
+            .chain(modules.iter().map(String::as_str))
             .chain(["program.tsx", "apsides.lock.json"])
         {
             let target = destination.join(name);
@@ -287,6 +304,39 @@ mod tests {
         assert_eq!(fs::read_to_string(project.join("program.tsx"))?, "keep me");
         assert!(!project.join(".aps").exists());
         assert!(!project.join("apsides.lock.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn imported_modules_publish_together_and_preserve_existing_files() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let project = temporary.path().join("imported");
+        fs::create_dir(&project)?;
+        let blocker = project.join("resources-2.tsx");
+        fs::write(&blocker, "local changes")?;
+        let stage = temporary.path().join("stage");
+        fs::create_dir(&stage)?;
+        write_stage(&stage)?;
+        let modules = [
+            "resources.ts",
+            "resources-1.tsx",
+            "resources-2.tsx",
+            "program.tsx",
+            "apsides.lock.json",
+        ];
+        for name in modules {
+            fs::write(stage.join(name), name)?;
+        }
+        fs::write(stage.join("desired.json"), "private scratch data")?;
+        assert!(publish(&stage, &project).is_err());
+        assert_eq!(fs::read_to_string(&blocker)?, "local changes");
+        assert_eq!(fs::read_dir(&project)?.count(), 1);
+        let fresh = temporary.path().join("fresh");
+        publish(&stage, &fresh)?;
+        for name in modules {
+            assert_eq!(fs::read_to_string(fresh.join(name))?, name);
+        }
+        assert!(!fresh.join("desired.json").exists());
         Ok(())
     }
 
