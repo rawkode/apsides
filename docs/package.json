@@ -5,9 +5,9 @@
   "packageManager": "bun@1.5.0",
   "scripts": {
     "prepare:content": "bun scripts/prepare-content.mjs",
-    "dev": "astro dev",
-    "build": "astro check && astro build && bun scripts/check-links.mjs",
-    "preview": "astro preview"
+    "dev": "bun --bun astro dev",
+    "build": "bun --bun astro check && bun --bun astro build && bun scripts/check-links.mjs",
+    "preview": "bun --bun astro preview"
   },
   "dependencies": {
     "astro": "7.3.1",

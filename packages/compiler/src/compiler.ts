@@ -1,6 +1,7 @@
 import { MAX_MODULE_BYTES, MAX_MODULES, normalizeLogical, parseCanonicalLock, SOURCE_LOCK_SCHEMA } from "./source-lock.ts";
 export { SOURCE_LOCK_SCHEMA } from "./source-lock.ts";
 import { createHash } from "node:crypto";
+import { writeSync } from "node:fs";
 import { cachePolicy, executionEnvironment, MAX_OUTPUT_BYTES, runBun } from "./bun-child.ts";
 import { lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
@@ -759,14 +760,14 @@ export const printDiagnostics = (error: Error) => {
   const detail = error.message.slice(0, 4096)
     .replace(/^bun failed \(\d+\): (?:isolated evaluation failed: Error: )?/, "")
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, "?");
-  for (const line of detail.split("\n").slice(0, 40)) console.error("apsides | " + line);
+  for (const line of detail.split("\n").slice(0, 40)) writeSync(2, "apsides | " + line + "\n");
 };
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [source, output, ...extra] = process.argv.slice(2);
   const diagnostics = extra.length === 1 && extra[0] === "--diagnostics";
   if (!source || !output || (extra.length && !diagnostics)) {
-    console.error("usage: compiler.ts SOURCE OUTPUT");
+    writeSync(2, "usage: compiler.ts SOURCE OUTPUT\n");
     process.exitCode = 2;
   } else {
     try {
@@ -775,7 +776,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       // Author code and tool diagnostics may contain private source or values.
       // Keep the opt-in output short and quote controls and workflow commands.
       if (diagnostics && error instanceof Error) printDiagnostics(error);
-      console.error("apsides: source compilation failed");
+      writeSync(2, "apsides: source compilation failed\n");
       process.exitCode = 1;
     }
   }
