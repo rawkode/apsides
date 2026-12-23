@@ -38,9 +38,9 @@ jobs:
         shell: bash
         run: |
           curl --fail --silent --show-error --location \
-            https://github.com/cuenv/cuenv/releases/download/0.56.1/cuenv-linux-x64 \
+            https://github.com/cuenv/cuenv/releases/download/0.94.0/cuenv-linux-x64 \
             --output "$RUNNER_TEMP/cuenv"
-          echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
+          echo '8549fb657a87e4f661c5b3cf926e778b77380c7b8ca55fbb9574d605e6a2fc83  '"$RUNNER_TEMP/cuenv" | sha256sum --check
           chmod +x "$RUNNER_TEMP/cuenv"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Prepare Rust toolchain
@@ -96,9 +96,9 @@ jobs:
         shell: bash
         run: |
           curl --fail --silent --show-error --location \
-            https://github.com/cuenv/cuenv/releases/download/0.56.1/cuenv-linux-x64 \
+            https://github.com/cuenv/cuenv/releases/download/0.94.0/cuenv-linux-x64 \
             --output "$RUNNER_TEMP/cuenv"
-          echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
+          echo '8549fb657a87e4f661c5b3cf926e778b77380c7b8ca55fbb9574d605e6a2fc83  '"$RUNNER_TEMP/cuenv" | sha256sum --check
           chmod +x "$RUNNER_TEMP/cuenv"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Select Node 24 and Java 21
@@ -134,9 +134,9 @@ jobs:
         shell: bash
         run: |
           curl --fail --silent --show-error --location \
-            https://github.com/cuenv/cuenv/releases/download/0.56.1/cuenv-linux-x64 \
+            https://github.com/cuenv/cuenv/releases/download/0.94.0/cuenv-linux-x64 \
             --output "$RUNNER_TEMP/cuenv"
-          echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
+          echo '8549fb657a87e4f661c5b3cf926e778b77380c7b8ca55fbb9574d605e6a2fc83  '"$RUNNER_TEMP/cuenv" | sha256sum --check
           chmod +x "$RUNNER_TEMP/cuenv"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Prepare Rust toolchain
@@ -196,9 +196,9 @@ jobs:
         shell: bash
         run: |
           curl --fail --silent --show-error --location \
-            https://github.com/cuenv/cuenv/releases/download/0.56.1/cuenv-linux-x64 \
+            https://github.com/cuenv/cuenv/releases/download/0.94.0/cuenv-linux-x64 \
             --output "$RUNNER_TEMP/cuenv"
-          echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
+          echo '8549fb657a87e4f661c5b3cf926e778b77380c7b8ca55fbb9574d605e6a2fc83  '"$RUNNER_TEMP/cuenv" | sha256sum --check
           chmod +x "$RUNNER_TEMP/cuenv"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Prepare Rust toolchain
@@ -275,9 +275,9 @@ jobs:
         shell: bash
         run: |
           curl --fail --silent --show-error --location \
-            https://github.com/cuenv/cuenv/releases/download/0.56.1/cuenv-linux-x64 \
+            https://github.com/cuenv/cuenv/releases/download/0.94.0/cuenv-linux-x64 \
             --output "$RUNNER_TEMP/cuenv"
-          echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
+          echo '8549fb657a87e4f661c5b3cf926e778b77380c7b8ca55fbb9574d605e6a2fc83  '"$RUNNER_TEMP/cuenv" | sha256sum --check
           chmod +x "$RUNNER_TEMP/cuenv"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Prepare Rust toolchain
@@ -372,9 +372,9 @@ jobs:
         shell: bash
         run: |
           curl --fail --silent --show-error --location \
-            https://github.com/cuenv/cuenv/releases/download/0.56.1/cuenv-linux-x64 \
+            https://github.com/cuenv/cuenv/releases/download/0.94.0/cuenv-linux-x64 \
             --output "$RUNNER_TEMP/cuenv"
-          echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
+          echo '8549fb657a87e4f661c5b3cf926e778b77380c7b8ca55fbb9574d605e6a2fc83  '"$RUNNER_TEMP/cuenv" | sha256sum --check
           chmod +x "$RUNNER_TEMP/cuenv"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Prepare Rust toolchain
@@ -448,9 +448,9 @@ jobs:
         shell: bash
         run: |
           curl --fail --silent --show-error --location \
-            https://github.com/cuenv/cuenv/releases/download/0.56.1/cuenv-linux-x64 \
+            https://github.com/cuenv/cuenv/releases/download/0.94.0/cuenv-linux-x64 \
             --output "$RUNNER_TEMP/cuenv"
-          echo 'afb1d712a2a405f25804b60c30c418144c195dc157f70bb9aa5b73c95dd461bf  '"$RUNNER_TEMP/cuenv" | sha256sum --check
+          echo '8549fb657a87e4f661c5b3cf926e778b77380c7b8ca55fbb9574d605e6a2fc83  '"$RUNNER_TEMP/cuenv" | sha256sum --check
           chmod +x "$RUNNER_TEMP/cuenv"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Prepare Rust toolchain
