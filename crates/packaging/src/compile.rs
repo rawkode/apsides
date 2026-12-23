@@ -39,7 +39,10 @@ pub const WORKDIR: &str = "/build";
 pub const CARGO_HOME: &str = "/opt/apsides-cargo";
 const TARGET: &str = "/build/target";
 const COMPILE_TIMEOUT: Duration = Duration::from_hours(4);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+// A rootless Docker daemon using the vfs storage driver copies the entire
+// pinned builder for each probe, even when the command only reads two UIDs.
+// Allow for cold, shared CI disks. The probe must still complete and pass.
+const PROBE_TIMEOUT: Duration = Duration::from_mins(10);
 const INFO_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BINARY_BYTES: u64 = 128 * 1024 * 1024;
 const COMPILE_TAIL_LINES: usize = 40;
