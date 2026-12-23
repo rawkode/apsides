@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 import run as runner
 import disposable
-from admission import verified
+import kind_cluster
 from fixtures import CHARTS, PEER, overlay, target, validate
-from lab import Hold, run, select
+from lab import Hold, run, select, verified
 from probes import b64, operator_result, result
 
 
@@ -121,20 +121,20 @@ class SafetyControls(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "file"
             path.write_text(json.dumps(doc))
-            disposable.check_config(path, name)
+            kind_cluster.check_config(path, name)
             for obj, field, value in [(endpoint, "server", "https://prod.example.test"),
                                       (identity, "exec", {}), (doc, "current-context", "prod")]:
                 with patch.dict(obj, {field: value}):
                     path.write_text(json.dumps(doc))
                     with self.assertRaisesRegex(Hold, "unexpected kind"):
-                        disposable.check_config(path, name)
+                        kind_cluster.check_config(path, name)
 
     def test_mocked_cluster_name_collision_and_failed_create_cleanup(self):
-        with TemporaryDirectory() as tmp, patch.object(disposable, "verified", return_value="kind"), \
-                patch.object(disposable.shutil, "which", return_value="/bin/mock"), \
+        with TemporaryDirectory() as tmp, patch.object(kind_cluster, "verified", return_value="kind"), \
+                patch.object(kind_cluster.shutil, "which", return_value="/bin/mock"), \
                 patch.object(Path, "is_socket", return_value=True), \
-                patch.object(disposable.secrets, "token_hex", return_value="test"), \
-                patch.object(disposable, "run") as invoke:
+                patch.object(kind_cluster.secrets, "token_hex", return_value="test"), \
+                patch.object(kind_cluster, "run") as invoke:
             l = SimpleNamespace(env={}, root=Path(tmp))
             invoke.side_effect = [b"", b"aps-acc-ops-test\n"]
             with self.assertRaisesRegex(Hold, "existing cluster"):

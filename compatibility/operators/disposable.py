@@ -1,23 +1,14 @@
 """Explicit opt-in only. No kubeconfig input, default context, or existing cluster."""
 import json
-import os
-import re
 import secrets
-import shutil
 import subprocess
 import time
-from pathlib import Path
 
-from admission import verified
-from cluster import Cluster, until
+from cluster import until
 from fixtures import CLUSTER_SCOPED, PEER, custom, overlay, target, validate
 from lab import canonical, digest, documents, require, run
-from pins import KUBE
+from kind_cluster import disposable_cluster
 from probes import b64, probe
-
-KIND = "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa"
-NODE = f"kindest/node:v{KUBE}@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48"
-
 
 def stream(docs):
     return b"\n---\n".join(canonical(d).encode() for d in docs)
@@ -170,47 +161,7 @@ def exercise(c, chart, case):
     row["teardown"] = "passed"
 
 
-def check_config(config, name):
-    doc, = documents(config.read_bytes())
-    context = "kind-" + name
-    cluster, = doc["clusters"]
-    user, = doc["users"]
-    info = cluster["cluster"]
-    require(doc["current-context"] == context and doc["contexts"] == [
-            {"name": context, "context": {"cluster": context, "user": context}}]
-            and cluster["name"] == user["name"] == context
-            and set(user["user"]) == {"client-certificate-data", "client-key-data"}
-            and set(info) == {"server", "certificate-authority-data"}
-            and re.fullmatch(r"https://127\.0\.0\.1:\d+", info["server"]), "unexpected kind kubeconfig")
-
-
 def check_kind(l, cases, report):
-    report["kind"] = "failed"
-    kind = verified("kind", KIND)
-    docker = shutil.which("docker")
-    require(docker and shutil.which("openssl") and Path("/var/run/docker.sock").is_socket(),
-            "missing local Docker or openssl")
-    env = {**l.env, "DOCKER_HOST": "unix:///var/run/docker.sock", "KIND_EXPERIMENTAL_PROVIDER": "docker",
-           "PATH": os.pathsep.join([str(Path(docker).parent), os.defpath])}
-    run([docker, "image", "inspect", NODE], env=env)
-    name = "aps-acc-ops-" + secrets.token_hex(8)
-    config = l.root / "kind.yaml"
-    env["KUBECONFIG"] = str(config)
-
-    def absent():
-        return name not in run([kind, "get", "clusters"], env=env).decode().splitlines()
-
-    require(absent() and not config.exists(), "refusing an existing cluster")
-    report.update(kindCleanup="failed", node=NODE, kindDigest=KIND)
-    try:
-        run([kind, "create", "cluster", "--name", name, "--kubeconfig", config, "--image", NODE,
-             "--wait", "180s"], env=env, timeout=360)
-        check_config(config, name)
-        c = Cluster(l, config, name)
+    with disposable_cluster(l, report, "ops") as c:
         for chart, case in cases.items():
             exercise(c, chart, case)
-    finally:
-        run([kind, "delete", "cluster", "--name", name, "--kubeconfig", config], env=env, timeout=180)
-        require(absent(), "kind cluster still present")
-        report["kindCleanup"] = "passed"
-    report["kind"] = "passed"

@@ -129,7 +129,7 @@ pub(super) fn command(plan: &Path, id: &str, source: &Path, output: &Path) -> Re
         .lock_digest;
     let entry = prepare(source, &output.join("source"), &selected.input, lock_digest)?;
     let artifact = output.join("artifact");
-    let stage = compile::stage_source(&entry, &artifact)?;
+    let stage = compile::stage_source(&entry, &artifact, false)?;
     let compiled = source::plan(&stage, Mode::Production)?;
     selected.check(&compiled)?;
     check_provenance(&compiled, lock_digest, &stage, None)?;

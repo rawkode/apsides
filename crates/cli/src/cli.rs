@@ -150,6 +150,9 @@ pub struct Init {
     /// Directory to initialize.
     #[arg(long, default_value = ".")]
     pub directory: PathBuf,
+    /// Start a static service for `aps render` with locked release values.
+    #[arg(long)]
+    pub gitops: bool,
 }
 
 #[derive(Args, Debug)]
@@ -320,6 +323,9 @@ pub struct Compile {
     /// Fresh artifact directory.
     #[arg(long)]
     pub output: PathBuf,
+    /// Include local compiler diagnostics. These can contain private source or values.
+    #[arg(long)]
+    pub diagnostics: bool,
 }
 
 #[derive(Args, Debug)]
@@ -330,6 +336,9 @@ pub struct Build {
     /// Fresh artifact directory.
     #[arg(long)]
     pub output: PathBuf,
+    /// Include local compiler diagnostics. These can contain private source or values.
+    #[arg(long)]
+    pub diagnostics: bool,
     /// Pinned build profile.
     #[arg(long, default_value = "apsides.build.json")]
     pub profile: PathBuf,

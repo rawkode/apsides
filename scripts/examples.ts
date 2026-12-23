@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { typecheck } from "../packages/compiler/src/typecheck.ts";
 import { compileSignals, fixtures, signals } from "./example-inputs.ts";
 import "./example-types.ts";
@@ -23,6 +23,8 @@ const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const cli = (...args: string[]) => JSON.parse(execFileSync(aps, args, {encoding: "utf8", maxBuffer: 16 << 20}));
 const sha = (path: string) => "sha256:" + createHash("sha256").update(readFileSync(path)).digest("hex");
 const verified = new Set<string>();
+const starter = "gitops-starter/program.tsx";
+const nativeStarter = "native-starter/program.tsx";
 const reports: { program: string; artifact: string; resources: number; handlers: number; passed: number; clusterRequired: number }[] = [];
 
 function expectPolicyDenial(program: string) {
@@ -59,6 +61,46 @@ function check(program: string, artifact: string, digest: string) {
   assert.equal(inputs.typecheck.status, "passed");
   assert.equal(inputs.evaluation.observedEqual, true);
   const plan = json(ir);
+  if (program === nativeStarter) {
+    const lint = cli("lint", "--artifact", artifact, "--profile", "production");
+    assert.equal(lint.status, "passed");
+    assert.equal(lint.irDigest, digest);
+    assert.equal(plan.resources.length, 3);
+    assert.equal(plan.inputs.length, 1);
+    assert.equal(plan.inputs[0].mode, "managed");
+    assert.equal(plan.inputs[0].kind, "ConfigMap");
+    assert.equal(plan.inputs[0].name, "hello-config");
+    assert.equal(plan.reactions.length, 1);
+    assert.deepEqual(plan.reactions[0].inputs, [plan.inputs[0].id]);
+  }
+  if (program === starter) {
+    const lint = cli("lint", "--artifact", artifact);
+    assert.equal(lint.status, "passed");
+    assert.equal(lint.irDigest, digest);
+    const stage = join(work, "gitops-starter", "stage");
+    const result = cli("render", "--artifact", artifact, "--directory", stage);
+    assert.equal(result.irDigest, digest);
+    assert.equal(result.resources, 5);
+    const desired = cli("render", "--artifact", artifact, "--format", "json").items;
+    const objects = Object.fromEntries(desired.map((o: {kind: string}) => [o.kind, o]));
+    const deployment = objects.Deployment.spec;
+    assert.equal(objects.Namespace.metadata.labels["pod-security.kubernetes.io/enforce"], "restricted");
+    assert.equal(deployment.replicas, 2);
+    assert.deepEqual(objects.Service.spec.selector, deployment.selector.matchLabels);
+    assert.deepEqual(objects.PodDisruptionBudget.spec.selector, deployment.selector);
+    assert.deepEqual(objects.NetworkPolicy.spec.podSelector, deployment.selector);
+    assert.equal(deployment.template.spec.containers[0].image, json(join(work, "gitops-starter/release.values.json")).image);
+    const values = join(work, "gitops-starter/release.values.json");
+    const copy = readFileSync(values);
+    try {
+      writeFileSync(values, JSON.stringify({...json(values), replicas: 1}));
+      const denied = spawnSync(aps, ["preview", "--source", join(work, starter), "--diagnostics"], {encoding: "utf8"});
+      assert.equal(denied.status, 1);
+      assert.match(denied.stderr, /program\.tsx:\d+:\d+ \[site\/redundancy\].*spec\.replicas/);
+    } finally {
+      writeFileSync(values, copy);
+    }
+  }
   if (program === "examples/waddle-next/program.tsx") {
     const directory = join(work, "flux-release");
     const args = ["render", "--artifact", artifact, "--directory", directory];
@@ -108,12 +150,12 @@ function check(program: string, artifact: string, digest: string) {
       plan.resources.map((resource: {desired: unknown}) => JSON.stringify(resource.desired)).sort());
     expectPolicyDenial(program);
   }
-  if (program === "examples/web-application/program.tsx") {
+  if (program === "examples/web-application/program.tsx" || program === nativeStarter) {
     const result = spawnSync(aps, ["render", "--artifact", artifact], {encoding: "utf8"});
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, /static manifests cannot implement/);
-    const directory = join(work, "rejected");
+    const directory = join(dirname(artifact), "rejected");
     const staged = spawnSync(aps, ["render", "--artifact", artifact, "--directory", directory], {encoding: "utf8"});
     assert.equal(staged.status, 1);
     assert.match(staged.stderr, /static manifests cannot implement/);
@@ -152,7 +194,7 @@ function check(program: string, artifact: string, digest: string) {
 
 const programs = ["examples", "crates/acceptance/programs"].flatMap(base =>
   readdirSync(base, {recursive: true, encoding: "utf8"}).filter(name => name.endsWith("/program.tsx")).map(name => join(base, name))
-).sort();
+).concat(starter, nativeStarter).sort();
 const fleet = "examples/fleet/program.tsx";
 const workloads = new Set<string>();
 
@@ -176,7 +218,13 @@ try {
   for (const program of programs) {
     if (program === fleet || program === signals) continue;
     const artifact = join(work, program.slice(0, -"/program.tsx".length), "artifact");
-    const result = cli("compile", "--source", program, "--output", artifact);
+    let source = program;
+    if (program === starter || program === nativeStarter) {
+      source = join(work, program);
+      const initialized = cli("init", ...(program === starter ? ["--gitops"] : []), "--directory", dirname(source));
+      if (program === starter) assert.equal(initialized.values, "release.values.json");
+    }
+    const result = cli("compile", "--source", source, "--output", artifact);
     check(program, artifact, result.irDigest);
   }
   const directory = join(work, "fleet");
@@ -191,6 +239,7 @@ try {
   assert.deepEqual([...workloads].sort(), [
     ...Object.values(fixtures).map(item => item.source),
     "examples/reactive/program.tsx",
+    nativeStarter,
   ].sort());
   assert.deepEqual([...verified].sort(), programs);
   const report = { programs: programs.length, artifacts: reports.length, passed: reports.reduce((n, r) => n + r.passed, 0),

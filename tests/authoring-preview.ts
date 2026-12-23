@@ -34,9 +34,18 @@ export function previewEdits(aps: string, project: string, artifact: string, roo
   assert.deepEqual(readdirSync(project).sort(), files);
   assert.deepEqual(readFileSync(lock), original);
   assert.equal(readFileSync(source, "utf8"), edit);
-  const stale = spawnSync(aps, ["check", "--source", source, "--diagnostics"], {cwd: project, encoding: "utf8"});
-  assert.equal(stale.status, 1);
-  assert.match(stale.stderr, /source lock digest mismatch/);
+  for (const command of ["check", "compile", "build"]) {
+    const args = [command, "--source", source];
+    if (command !== "check") args.push("--output", join(root, "unreviewed-" + command));
+    const redacted = spawnSync(aps, args, {cwd: project, encoding: "utf8"});
+    assert.equal(redacted.status, 1);
+    assert.match(redacted.stderr, /--diagnostics/);
+    assert.doesNotMatch(redacted.stderr, /source lock digest mismatch/);
+    assert(!redacted.stderr.includes(canary));
+    const stale = spawnSync(aps, [...args, "--diagnostics"], {cwd: project, encoding: "utf8"});
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /source lock digest mismatch/);
+  }
 
   const platform = join(root, "policy");
   mkdirSync(platform);

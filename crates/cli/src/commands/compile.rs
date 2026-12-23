@@ -17,7 +17,7 @@ use std::{
 /// source staging directory already exists, or if source compilation fails.
 pub fn compile(arguments: &cli::Compile) -> Result<()> {
     let output = &arguments.output;
-    let stage = stage_source(&arguments.source, output)?;
+    let stage = stage_source(&arguments.source, output, arguments.diagnostics)?;
     let plan = source::plan(&stage, cli::Mode::Production)?;
     emit(&plan, output, &stage)?;
     report::emit(&summary(&plan, output, "compile"))
@@ -28,7 +28,7 @@ pub fn compile(arguments: &cli::Compile) -> Result<()> {
 /// fails — in which case no deployable release was produced.
 pub fn build(arguments: &cli::Build) -> Result<()> {
     let output = &arguments.output;
-    let stage = stage_source(&arguments.source, output)?;
+    let stage = stage_source(&arguments.source, output, arguments.diagnostics)?;
     let plan = source::plan(&stage, arguments.mode)?;
     emit(&plan, output, &stage)?;
     let built = build_native(arguments, &stage, output)?;
@@ -53,20 +53,12 @@ fn summary(plan: &CompiledPlan, output: &Path, stage: &str) -> serde_json::Value
 /// Validate a locked source without writing a controller workspace.
 pub(super) fn plan(source: &Path, diagnostics: bool) -> Result<CompiledPlan> {
     let temporary = tempfile::tempdir()?;
-    let stage = stage_with_diagnostics(source, &temporary.path().join("compile"), diagnostics)?;
+    let stage = stage_source(source, &temporary.path().join("compile"), diagnostics)?;
     source::plan(&stage, cli::Mode::Production)
 }
 
 /// Run the Oxc/Bun source compiler into a staging directory beside the output.
-pub(super) fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
-    stage_with_diagnostics(source, output, false)
-}
-
-pub(super) fn stage_with_diagnostics(
-    source: &Path,
-    output: &Path,
-    diagnostics: bool,
-) -> Result<PathBuf> {
+pub(super) fn stage_source(source: &Path, output: &Path, diagnostics: bool) -> Result<PathBuf> {
     let stage = output.with_extension("source");
     for path in [output, stage.as_path()] {
         if fs::symlink_metadata(path).is_ok() {
@@ -107,7 +99,7 @@ pub(super) fn stage_with_diagnostics(
         return Err(if diagnostics {
             "Oxc/Bun source compilation failed"
         } else {
-            "Oxc/Bun source compilation failed. Use --diagnostics locally with aps check --source or aps import for details"
+            "Oxc/Bun source compilation failed. Run aps check --source <SOURCE> --diagnostics locally for details"
         }.into());
     }
     Ok(stage)

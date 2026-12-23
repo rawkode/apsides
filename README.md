@@ -97,7 +97,9 @@ work=$(mktemp -d)
 cat "$work/stage/resources.yaml"
 ```
 
-Use `aps init --directory hello` to [start your own service](docs/guides/typescript-authoring.md).
+Use [`aps init --gitops --directory hello`](docs/guides/typescript-authoring.md#publish-a-static-service)
+to start a service managed by Flux or Argo CD. For a service with a native
+ConfigMap rollout reaction, use `aps init --directory hello`.
 Use `aps preview` to check edits against an existing artifact before updating
 the project lock. Run `cuenv task examples` for the local example suite.
 
@@ -105,6 +107,10 @@ For an [example run with disposable Kubernetes APIs](docs/guides/typescript-auth
 use `cuenv task examplesApi`. To test the pinned [Academy and Waddle
 inventories](docs/guides/gitops.md#academy-and-waddle-rehearsal), run
 `cuenv task gitopsTest`. These tasks use the local API tools and Python fixtures.
+`cuenv task sitesKind` checks the guardrails example and both starters on a
+new disposable kind cluster. It requests every replica over HTTP and tests
+scaling, drift repair and rollback. See the
+[cluster prerequisites](docs/guides/typescript-authoring.md#test-the-sites-on-kind).
 
 Use a fresh output directory for each build. Bun runs TypeScript, Oxc and
 Rolldown. Author code runs twice in fresh QuickJS WebAssembly instances.

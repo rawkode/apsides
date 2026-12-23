@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import tarfile
 from contextlib import contextmanager
@@ -23,6 +24,12 @@ class Hold(Exception):
 def require(condition, message):
     if not condition:
         raise Hold(message)
+
+
+def verified(tool, sha):
+    path = shutil.which(tool)
+    require(path and hashlib.sha256(Path(path).read_bytes()).hexdigest() == sha, "missing or unpinned " + tool)
+    return path
 
 
 def canonical(value):
