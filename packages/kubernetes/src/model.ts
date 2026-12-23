@@ -137,7 +137,7 @@ const resourceDefinition = (type: { readonly apiVersion: string; readonly kind: 
     apiVersion,
     kind,
     ...(apiResource === undefined ? {} : { apiResource }),
-    desired: { ...canonical(body) as { [key: string]: Json }, apiVersion, kind, metadata },
+    desired: canonical({ ...body, apiVersion, kind, metadata }) as unknown as ResourceDesired,
   });
 };
 
@@ -444,7 +444,7 @@ export class Domain {
     const observedOwner = this.#state.inputIdentities.get(`${definition.apiVersion}/${definition.kind}/${namespace}/${name}`);
     if (observedOwner !== undefined) throw new Error(`managed resource aliases observed input ${observedOwner}`);
     const desired = canonical(definition.desired) as unknown as ResourceDeclaration["desired"];
-    if (utf8Length(JSON.stringify(desired)) > this.#state.options.budgets.maxObjectBytes) {
+    if (jsonExceedsBytes(JSON.stringify(desired), this.#state.options.budgets.maxObjectBytes)) {
       throw new Error(`managed resource ${id} exceeds maxObjectBytes`);
     }
     if (this.#state.resources.size >= this.#state.options.budgets.maxResources) throw new Error("domain maxResources budget exceeded");
@@ -506,7 +506,7 @@ export class Domain {
       if (!provenancePaths.has(source)) throw new Error(`source file is absent from provenance inputs: ${source}`);
     }
     const { provenance: _, force: _force, prune: _prune, ...domain } = this.#state.options;
-    return freeze(canonical({
+    return canonical({
       schemaVersion,
       testOnly: false,
       domain,
@@ -516,7 +516,7 @@ export class Domain {
       handlers: sorted(this.#state.handlers),
       outputs: sorted(this.#state.outputs),
       provenance: { compiler: compilerVersion, inputs: this.#state.options.provenance.inputs },
-    }) as unknown as ApsidesIR);
+    }) as unknown as ApsidesIR;
   }
 
   [managedInputFor](resource: ManagedResource<ConfigMap>): InputDeclaration {
@@ -668,7 +668,7 @@ export class Domain {
     const existingEgressRows = [...this.#state.handlers.values()].reduce((sum, handler) => sum + handler.egress.length, 0);
     const totalEgressRows = existingEgressRows + egress.length;
     if (totalEgressRows > MAX_EGRESS_ROWS) throw new Error(`domain exceeds maxEgressRows budget of ${MAX_EGRESS_ROWS}`);
-    const declaration = freeze(canonical({
+    const declaration = canonical({
       id,
       module,
       export: exportName,
@@ -680,7 +680,7 @@ export class Domain {
       maxHeapBytes,
       bundleSha256: "",
       source,
-    }) as unknown as HandlerDeclaration);
+    }) as unknown as HandlerDeclaration;
     this.#state.handlers.set(id, declaration);
     for (const outputId of outputs) this.#state.claimedOutputs.add(outputId);
   }
@@ -729,7 +729,7 @@ export class Domain {
       const managedIdentity = this.#state.identities.get(identity);
       if (managedIdentity !== undefined) throw new Error(`observed input aliases managed resource ${managedIdentity}`);
     }
-    const declaration = freeze(canonical(input) as unknown as InputDeclaration);
+    const declaration = canonical(input) as unknown as InputDeclaration;
     this.#state.inputs.set(input.id, declaration);
     this.#state.inputIdentities.set(identity, input.id);
     return declaration;
@@ -1140,44 +1140,81 @@ const compareText = (left: string, right: string): number => {
   return left < right ? -1 : left > right ? 1 : 0;
 };
 
-const canonical = (value: unknown, seen = new Set<object>()): Json => {
+// Only copies built here enter this set. A caller can shallow-freeze a
+// mutable object, so Object.isFrozen alone cannot certify a subtree.
+// Reuse immutable snapshots when a resource becomes a declaration and is
+// later included in the complete IR. Large schemas should be copied once.
+const snapshots = new WeakSet<object>();
+
+/** Detach JSX data before handing it to model validators. Only the JSX
+ * runtime knows which opaque values have been issued during this render. */
+export const snapshotNativeData = (value: unknown, opaque: (item: object) => boolean): unknown =>
+  canonical(value, new Set(), opaque);
+
+const canonical = (value: unknown, seen = new Set<object>(), opaque?: (item: object) => boolean): Json => {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
     if (!Number.isFinite(value)) throw new Error("non-finite numbers are not valid IR data");
     return value;
   }
-  if (typeof value !== "object") throw new Error(`unsupported IR data type: ${typeof value}`);
+  if (typeof value !== "object") throw new Error(`expected plain data, unsupported IR data type: ${typeof value}`);
+  if (opaque?.(value)) throw new Error("opaque Apsides values cannot appear in native resource fields");
+  if (snapshots.has(value)) return value as Json;
   if (seen.has(value)) throw new Error("cyclic values are not valid IR data");
   seen.add(value);
-  if (Array.isArray(value)) {
-    const result = value.map((entry) => canonical(entry, seen));
-    seen.delete(value);
-    return result;
+
+  // Consume each descriptor once. Never ask a Proxy to read the value
+  // again after validating a descriptor, and never invoke author accessors.
+  const own = Reflect.ownKeys(value);
+  if (!own.every((key): key is string => typeof key === "string")) {
+    throw new Error("native resource fields require string keys and data properties");
   }
-  const source = record(value, "IR value");
-  const result: Record<string, Json> = Object.create(null) as Record<string, Json>;
-  for (const key of Object.keys(source).sort()) result[key] = canonical(source[key], seen);
+  const read = (key: string) => {
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (!property || !("value" in property) || !property.enumerable) {
+      throw new Error("native resource fields require enumerable data properties");
+    }
+    return canonical(property.value, seen, opaque);
+  };
+  let result: Json[] | Record<string, Json>;
+  if (Array.isArray(value)) {
+    const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+    if (length !== own.length - 1 || own.some(key => key !== "length" &&
+      (!/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= length))) {
+      throw new Error("expected a dense data array");
+    }
+    result = [];
+    for (let i = 0; i < length; i++) result.push(read(String(i)));
+  } else {
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== null && prototype !== Object.prototype) throw new Error("expected a plain data object");
+    result = Object.create(null) as Record<string, Json>;
+    for (const key of own.sort()) result[key] = read(key);
+  }
   seen.delete(value);
+  Object.freeze(result);
+  snapshots.add(result);
   return result;
 };
 
 const freeze = <T>(value: T, seen = new Set<object>()): T => {
-  if (value === null || typeof value !== "object" || seen.has(value)) return value;
+  if (value === null || typeof value !== "object" || snapshots.has(value) || seen.has(value)) return value;
   seen.add(value);
   for (const child of Object.values(value)) freeze(child, seen);
   return Object.freeze(value);
 };
 
-const utf8Length = (value: string): number => {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length && value.charCodeAt(index + 1) >= 0xdc00 && value.charCodeAt(index + 1) <= 0xdfff) { bytes += 4; index += 1; }
-    else bytes += 3;
-  }
-  return bytes;
+// JSON.stringify escapes lone surrogates. Count one byte per UTF-16
+// code unit, one extra per non-ASCII unit, and another for the three-byte
+// BMP ranges. A supplementary character has two surrogate units (4 bytes).
+const jsonExceedsBytes = (json: string, limit: number): boolean => {
+  if (json.length > limit) return true;
+  if (json.length * 3 <= limit) return false;
+  const nonAscii = json.replace(/[\u0000-\u007f]+/g, "");
+  const bytes = json.length + nonAscii.length;
+  if (bytes > limit) return true;
+  if (bytes + nonAscii.length <= limit) return false;
+  return bytes + nonAscii.replace(/[\u0080-\u07ff\ud800-\udfff]+/g, "").length > limit;
 };
 
 const optionalBoolean = (value: unknown, label: string): boolean | undefined => {
