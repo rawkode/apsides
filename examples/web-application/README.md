@@ -28,8 +28,8 @@ target/debug/aps lock \
   --modules examples/web-application/api.tsx
 ```
 
-The source build performs a Deno type check, two Oxc/Rolldown builds and two
-permission-restricted Deno/SES evaluations. It generates production IR,
+The source build performs a TypeScript check, two Oxc/Rolldown builds and two
+isolated QuickJS and SES evaluations. It generates production IR,
 separate test fixtures, source maps and the toolchain receipt. Generated files
 stay in ignored output directories. Fixtures never enter production IR.
 

@@ -127,15 +127,9 @@ fn copy_kubernetes_modules(destination: &Path) -> Result<()> {
 }
 
 fn generate_source_lock(stage: &Path) -> Result<()> {
-    let script = crate::assets::root()?.join("packages/compiler/src/source-lock.ts");
-    let metadata =
-        fs::symlink_metadata(&script).map_err(|_| "Apsides compiler assets are unavailable")?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err("Apsides compiler assets are invalid".into());
-    }
-    let mut command = crate::deno::script(&script.canonicalize()?);
+    let mut command = crate::bun::script("source-lock.ts")?;
     command.arg(stage.join("program.tsx")).stdout(Stdio::null());
-    let status = crate::deno::isolate(&mut command).status()?;
+    let status = command.status()?;
     if !status.success() {
         return Err("source lock generation failed".into());
     }
@@ -220,17 +214,10 @@ mod tests {
         assert!(project.join(".aps/sdk/api/apps/v1.ts").is_file());
         assert_eq!(fs::read_to_string(project.join(".gitignore"))?, ".aps/\n");
 
-        let status = Command::new("deno")
-            .args([
-                "check",
-                "--config",
-                "deno.json",
-                "--no-lock",
-                "--no-npm",
-                "--no-remote",
-                "--deny-import",
-                "program.tsx",
-            ])
+        let status = Command::new("bun")
+            .args(["--no-install", "--no-env-file"])
+            .arg(crate::assets::root()?.join("node_modules/typescript/bin/tsc"))
+            .args(["--project", "tsconfig.json"])
             .current_dir(&project)
             .status()?;
         assert!(status.success());

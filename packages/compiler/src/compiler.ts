@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { cachePolicy, executionEnvironment, MAX_OUTPUT_BYTES, runDeno } from "./deno-child.ts";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { cachePolicy, executionEnvironment, MAX_OUTPUT_BYTES, runBun } from "./bun-child.ts";
+import { lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
-import { tmpdir } from "node:os";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import type { CheckRequest } from "./typecheck.ts";
+import { isolation } from "./evaluate.ts";
+import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { transform } from "oxc-transform";
 import { rolldown } from "rolldown";
@@ -12,7 +13,7 @@ import { buildFixtureOutputs, canonicalString, type ProductionIr } from "./fixtu
 
 const OXC_VERSION = "0.58.0";
 const ROLLDOWN_VERSION = "1.0.0-beta.35";
-const SES_VERSION = "2.3.0";
+const SES_VERSION = "2.4.1";
 export const SOURCE_LOCK_SCHEMA = "apsides.dev/source-lock/v1";
 export const COMPILER_CLOSURE_SCHEMA = "apsides.dev/compiler-closure/v4";
 const MAX_MODULES = 128;
@@ -72,7 +73,7 @@ export const compilerClosureDigest = (closure: CompilerClosure): string => {
   return `sha256:${sha256(canonicalString(closure))}`;
 };
 
-/** Compile a digest-locked source closure and evaluate it twice in a locked-down SES Compartment hosted by Deno. */
+/** Compile a digest-locked source closure and evaluate it twice in a locked-down SES Compartment inside QuickJS-Wasm. */
 export const compileApsides = async (sourceFile: string, output: string): Promise<void> => {
   const source = await realpath(sourceFile);
   const sourceRoot = dirname(source);
@@ -106,15 +107,15 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const sesRoot = await findPackageRoot(fileURLToPath(import.meta.resolve("ses")));
   const sesPath = join(sesRoot, "dist", "ses.umd.min.js");
   const sesBytes = await readFile(sesPath);
-  const deno = await realpath(process.execPath);
-  const denoBytes = await readFile(deno);
-  const denoVersion = (await runDeno(deno, ["--version"], "")).stdout.trim();
+  const bun = await realpath(process.execPath);
+  const bunBytes = await readFile(bun);
+  const bunVersion = Bun.version;
   // Capture the complete compiler/tool receipt before any author typecheck,
   // transform, bundle, or evaluation consumes those installed bytes.
   const compilerFiles = await compilerIdentity();
   const installedTools = await installedToolIdentity();
 
-  await typecheckSnapshot(author, sdk, entryLogical, deno);
+  await typecheckSnapshot(author, sdk, entryLogical, bun);
   const first = await bundleSnapshot(author, sdk, entryLogical);
   const second = await bundleSnapshot(author, sdk, entryLogical);
   const firstMap = normalizeSourceMap(first.map);
@@ -125,15 +126,15 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const provenanceInputs = [...author.values()].map(({ logical: path, sha256 }) => ({ path, sha256 })).sort((a,b) => order(a.path,b.path));
   const buildContext = { sourceDigest: author.get(entryLogical)!.sha256, provenance: { inputs: provenanceInputs } };
   const evaluateSource = evaluator(sesBytes.toString("utf8"), first.evaluationBundle, buildContext);
-  const evaluationArgs = denoEvaluationArgs();
-  const runOne = await runDeno(deno, evaluationArgs, evaluateSource);
-  const runTwo = await runDeno(deno, evaluationArgs, evaluateSource);
+  const evaluationArgs = [fileURLToPath(new URL("evaluate.ts", import.meta.url))];
+  const runOne = await runBun(bun, evaluationArgs, evaluateSource);
+  const runTwo = await runBun(bun, evaluationArgs, evaluateSource);
   if (runOne.stderr !== runTwo.stderr || runOne.stdout !== runTwo.stdout) throw new Error("isolated source evaluations were not byte-identical");
   const evaluated = parseEvaluation(runOne.stdout);
   const ir = evaluated.productionIR;
   ir.provenance = { compiler: "apsides/0.1", inputs: provenanceInputs };
   validateSourceLocations(ir, author);
-  await typecheckHandlers(author, sdk, ir, deno);
+  await typecheckHandlers(author, sdk, ir, bun);
   const handlerBundles = await bundleHandlers(author, ir);
   ir.handlers = handlerBundles.handlers;
   const reachable = new Set([...first.loaded, ...handlerBundles.loaded, ...handlerImportClosure(author, ir.handlers.map(handler => handler.module))]);
@@ -147,7 +148,9 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   const sdkFiles = [...sdk.values()].map(({ logical: path, sha256 }) => ({ path, sha256 })).sort((a,b) => order(a.path,b.path));
   const sdkIdentity = { identity: SDK_PACKAGE, version: "0.1.0", files: sdkFiles, sha256: sha256(canonicalString(sdkFiles)) };
   const toolchain = {
-    deno: { pathIdentity: "deno", version: denoVersion, target: Deno.build.target, platform: process.platform, arch: process.arch, executableSha256: sha256(denoBytes), cachePolicy },
+    bun: { pathIdentity: "bun", version: bunVersion, target: nativeBindingTarget(), platform: process.platform, arch: process.arch, executableSha256: sha256(bunBytes), cachePolicy },
+    typescript: { version: "5.8.3" },
+    isolation,
     oxc: { version: OXC_VERSION, options: { lang: "per-extension", sourcemap: true, jsx: { runtime: "automatic", development: true, importSource: SDK_PACKAGE }, filename: "apsides:/source/<logical-path>" } },
     rolldown: { version: ROLLDOWN_VERSION, options: { authoringFormat: "esm", evaluationFormat: "iife", sourcemap: "hidden" } },
     ses: { version: SES_VERSION, bundle: "dist/ses.umd.min.js", bundleSha256: sha256(sesBytes) },
@@ -169,9 +172,9 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
     compilerClosure,
     compilerClosureDigest: compilerClosureDigest(compilerClosure),
     evaluation: {
-      runtime: "deno", entryIdentity: "file:///$deno$stdin.mts", runs: 2, observedEqual: true,
+      runtime: isolation.engine, entryIdentity: "evaluate.mjs", runs: 2, observedEqual: true,
       permissions: { read: "denied", write: "denied", net: "denied", env: "denied", run: "denied", ffi: "denied", sys: "denied", import: "denied" },
-      environment: executionEnvironment, randomSeed: 0,
+      environment: executionEnvironment, isolation,
       sandbox: {
         engine: "SES", version: SES_VERSION, lockdown: { errorTaming: "safe", errorTrapping: "none", evalTaming: "safe-eval", localeTaming: "safe", overrideTaming: "severe", regExpTaming: "safe", reporting: "none", stackFiltering: "concise", unhandledRejectionTrapping: "none" },
         endowments: ["buildContext"], hardenedInput: true, moduleLoader: false,
@@ -179,10 +182,10 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
     },
     reproducibility: {
       observedEqual: true, constrainedInputProof: true,
-      scope: "Canonical author payload from the digest-locked TypeScript closure evaluated in a pinned SES Compartment with only the hardened declared build input, hosted by the recorded denied-permission Deno runtime.",
+      scope: "Canonical author payload from the digest-locked TypeScript closure evaluated in a pinned SES Compartment with only the hardened declared build input, inside the recorded isolated WebAssembly runtime.",
       limitation: "This is a bounded source-build contract, not a proof that arbitrary JavaScript is deterministic across unrecorded toolchains or architectures.",
     },
-    typecheck: { engine: "deno", status: "passed", remote: false, npm: false, config: { jsx: "react-jsxdev", jsxImportSource: SDK_PACKAGE, importMap: "generated-local-sdk-only" }, handlers: { ...HANDLER_COMPILER_OPTIONS, declarations: SDK_HANDLER_IMPORT, unavailableGlobals: [...UNAVAILABLE_HANDLER_GLOBALS], eventContracts: true, outputIds: true } },
+    typecheck: { engine: "typescript", status: "passed", remote: false, npm: false, config: { jsx: "react-jsxdev", jsxImportSource: SDK_PACKAGE, importMap: "generated-local-sdk-only" }, handlers: { ...HANDLER_COMPILER_OPTIONS, declarations: SDK_HANDLER_IMPORT, unavailableGlobals: [...UNAVAILABLE_HANDLER_GLOBALS], eventContracts: true, outputIds: true } },
     bundleSha256: sha256(emittedProgram), evaluationBundleSha256: sha256(first.evaluationBundle), evaluationSourceSha256: sha256(evaluateSource), bundleMapSha256: sha256(canonicalString(bundleMap)),
     handlers: [...handlerBundles.files.entries()].map(([id, code]) => ({ id, path: `handlers/${id}.js`, sha256: sha256(code) })).sort((a,b) => order(a.id,b.id)),
   };
@@ -191,7 +194,7 @@ export const compileApsides = async (sourceFile: string, output: string): Promis
   if (sha256(await readFile(lockPath)) !== sha256(lockBytes)) throw new Error("source lock changed during build");
   for (const snapshot of sdk.values()) await assertSnapshotUnchanged(snapshot, "Apsides SDK changed during build");
   if (sha256(await readFile(sesPath)) !== sha256(sesBytes)) throw new Error("SES evaluator changed during build");
-  if (sha256(await readFile(deno)) !== sha256(denoBytes)) throw new Error("Deno executable changed during build");
+  if (sha256(await readFile(bun)) !== sha256(bunBytes)) throw new Error("Bun executable changed during build");
   if (canonicalString(await compilerIdentity()) !== canonicalString(compilerFiles) || canonicalString(await installedToolIdentity()) !== canonicalString(installedTools)) throw new Error("source compiler or installed tool closure changed during build");
 
   await mkdir(destination);
@@ -295,24 +298,26 @@ const assertTrustedJsxRuntime = (code: string, logical: string): void => {
   }
 };
 
-const typecheckSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, entry: string, deno: string): Promise<void> => {
-  const stage = await mkdtemp(join(tmpdir(), "apsides-typecheck-"));
-  try {
-    const sourceDir = join(stage, "source");
-    const sdkDir = join(stage, "sdk");
-    await mkdir(sourceDir, { recursive: true });
-    for (const item of author.values()) { const target = join(sourceDir, item.logical); await mkdir(dirname(target), {recursive:true}); await writeFile(target, item.text); }
-    for (const item of sdk.values()) { const target = join(sdkDir, item.logical); await mkdir(dirname(target), {recursive:true}); await writeFile(target, item.text); }
-    const denoConfig = join(stage, "deno.json");
-    const imports = Object.fromEntries([...sdkPublicImports(sdk)].map(([specifier, logical]) => [specifier, pathToFileURL(join(sdkDir, logical)).href]));
-    await writeFile(denoConfig, JSON.stringify({ compilerOptions: { jsx: "react-jsxdev", jsxImportSource: SDK_PACKAGE, strict: true }, imports }));
-    await runDeno(deno, ["check", "--config", denoConfig, "--no-lock", "--no-npm", "--no-remote", "--deny-import", join(sourceDir, entry)], "");
-  } finally { await rm(stage, {recursive:true, force:true}); }
+const check = async (bun: string, request: CheckRequest): Promise<void> => {
+  const path = fileURLToPath(new URL("typecheck.ts", import.meta.url));
+  await runBun(bun, [path], JSON.stringify(request));
+};
+
+const texts = (snapshots: Map<string, Snapshot>): [string, string][] =>
+  [...snapshots.values()].map(snapshot => [snapshot.logical, snapshot.text]);
+
+const typecheckSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, entry: string, bun: string): Promise<void> => {
+  await check(bun, {
+    sources: texts(author),
+    sdk: texts(sdk),
+    imports: [...sdkPublicImports(sdk)],
+    groups: [{ roots: [`/source/${entry}`] }],
+  });
 };
 
 /**
  * Type-check every declared handler module as the embedded engine runs it:
- * the ECMAScript library only (no Deno, Node, DOM or Web API globals) plus
+ * the ECMAScript library only (no Bun, Node, DOM or Web API globals) plus
  * the SDK's handler declarations, which describe the `apsides` global and
  * `queueMicrotask`. Handler modules reach those declarations only through
  * `import type` from `@apsides/kubernetes/handler`, which Oxc erases before
@@ -324,34 +329,24 @@ const typecheckSnapshot = async (author: Map<string, Snapshot>, sdk: Map<string,
  * from handlers with different outputs may name only the outputs all of
  * them declare; a shared helper takes the id as a `HandlerOutputId`.
  */
-const typecheckHandlers = async (author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, ir: ProductionIr, deno: string): Promise<void> => {
+const typecheckHandlers = async (author: Map<string, Snapshot>, sdk: Map<string, Snapshot>, ir: ProductionIr, bun: string): Promise<void> => {
   const modules = [...new Set(ir.handlers.map(handler => handler.module))].sort(order);
   if (modules.length === 0) return;
   for (const module of modules) if (!author.has(module)) throw new Error(`handler module is absent from the source lock (resolved from the lock root, apsides.lock.json's own directory): ${module}`);
-  const stage = await mkdtemp(join(tmpdir(), "apsides-handler-typecheck-"));
-  try {
-    const sourceDir = join(stage, "source");
-    const sdkDir = join(stage, "sdk");
-    await mkdir(sourceDir, { recursive: true }); await mkdir(sdkDir, { recursive: true });
-    for (const item of author.values()) { const target = join(sourceDir, item.logical); await mkdir(dirname(target), {recursive:true}); await writeFile(target, item.text); }
-    const declarations = join(sdkDir, sdk.get("handler.ts")!.logical);
-    await writeFile(declarations, sdk.get("handler.ts")!.text);
-    const denoConfig = join(stage, "deno.json");
-    await writeFile(denoConfig, JSON.stringify({ compilerOptions: HANDLER_COMPILER_OPTIONS, imports: { [SDK_HANDLER_IMPORT]: pathToFileURL(declarations).href } }));
-    for (const [index, group] of handlerOutputGroups(ir.handlers).entries()) {
-      const contracts = join(stage, `handler-contracts-${index}.ts`);
-      await writeFile(contracts, handlerContracts(group));
-      const outputs = join(stage, `handler-outputs-${index}.ts`);
-      await writeFile(outputs, handlerOutputIds(group[0]!.outputs));
+  await check(bun, {
+    sources: texts(author),
+    sdk: [["handler.ts", sdk.get("handler.ts")!.text]],
+    imports: [[SDK_HANDLER_IMPORT, "handler.ts"]],
+    groups: handlerOutputGroups(ir.handlers).map(group => {
+      const allowed = group[0]!.outputs.length === 0 ? "no outputs" : [...group[0]!.outputs].sort(order).join(", ");
       const groupModules = [...new Set(group.map(handler => handler.module))].sort(order);
-      try {
-        await runDeno(deno, ["check", "--config", denoConfig, "--no-lock", "--no-npm", "--no-remote", "--deny-import", declarations, outputs, ...groupModules.map(module => join(sourceDir, module)), contracts], "");
-      } catch (error) {
-        const allowed = group[0]!.outputs.length === 0 ? "no outputs" : [...group[0]!.outputs].sort(order).join(", ");
-        throw new Error(`handler type check failed for ${group.map(handler => handler.id).join(", ")} (apsides.writeOutput accepts ${allowed}): ${(error as Error).message}`);
-      }
-    }
-  } finally { await rm(stage, {recursive:true, force:true}); }
+      return {
+        roots: ["/sdk/handler.ts", "/outputs.ts", ...groupModules.map(module => `/source/${module}`), "/contracts.ts"],
+        generated: [["/outputs.ts", handlerOutputIds(group[0]!.outputs)], ["/contracts.ts", handlerContracts(group)]],
+        context: `handler type check failed for ${group.map(handler => handler.id).join(", ")} (apsides.writeOutput accepts ${allowed})`,
+      };
+    }),
+  });
   rejectUnavailableGlobals(author, modules);
 };
 
@@ -394,7 +389,7 @@ const handlerContracts = (handlers: ProductionIr["handlers"]): string => {
 /**
  * Globals `lib: ["esnext"]` declares that the embedded engine does not
  * install. The ECMAScript library cannot be narrowed without forking it,
- * so a reference to one of these names passes `deno check` and is
+ * so a reference to one of these names passes TypeScript and is
  * rejected here instead.
  */
 const UNAVAILABLE_HANDLER_GLOBALS = new Set(["SharedArrayBuffer"]);
@@ -467,21 +462,29 @@ const handlerImportClosure = (author: Map<string, Snapshot>, roots: string[]): S
 };
 
 const evaluator = (ses: string, bundle: string, buildContext: unknown): string => {
-  const guest = `${bundle}\n; (async () => {\n  return {productionIR: ApsidesProgram.default(buildContext)};\n})()`;
-  return `const emit = console.log.bind(console);
-// Deno exposes a Node-compatible process.env proxy that throws under --deny-env.
-// SES receives no environment options; all lockdown choices below are explicit.
-Object.defineProperty(globalThis, "process", { value: undefined, configurable: false, writable: false });
+  const guest = `${bundle}\n;({ productionIR: ApsidesProgram.default(buildContext) })`;
+  // QuickJS exposes accessor descriptors here. SES expects the data properties
+  // specified for Iterator.prototype and will freeze them during lockdown.
+  return `globalThis.console = Object.freeze({});
+for (const key of ["constructor", Symbol.toStringTag]) {
+  Object.defineProperty(Iterator.prototype, key, { value: Iterator.prototype[key], configurable: true, writable: true });
+}
+// QuickJS puts a stack on each constructed error, shadowing SES's tamed
+// prototype accessor. Drop those frames before handing the error to SES.
+for (const name of ["Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError", "AggregateError"]) {
+  const strip = error => Object.defineProperty(error, "stack", { value: "" });
+  const wrapped = new Proxy(globalThis[name], {
+    apply: (target, self, args) => strip(Reflect.apply(target, self, args)),
+    construct: (target, args, ctor) => strip(Reflect.construct(target, args, ctor)),
+  });
+  wrapped.prototype.constructor = wrapped;
+  globalThis[name] = wrapped;
+}
 ${ses}
 lockdown({errorTaming:"safe",errorTrapping:"none",evalTaming:"safe-eval",localeTaming:"safe",overrideTaming:"severe",regExpTaming:"safe",reporting:"none",stackFiltering:"concise",unhandledRejectionTrapping:"none"});
 const compartment = new Compartment({buildContext:harden(${JSON.stringify(buildContext)})});
-const payload = await compartment.evaluate(${JSON.stringify(guest)});
-emit(JSON.stringify(payload));
+JSON.stringify(compartment.evaluate(${JSON.stringify(guest)}));
 `;
-};
-
-const denoEvaluationArgs = (): string[] => {
-  return ["run", "--no-config", "--no-lock", "--no-npm", "--cached-only", "--no-code-cache", "--no-prompt", "--deny-read", "--deny-write", "--deny-net", "--deny-env", "--deny-run", "--deny-ffi", "--deny-sys", "--deny-import", "--seed=0", "--v8-flags=--max-old-space-size=128", "-"];
 };
 
 const parseEvaluation = (stdout: string): { productionIR: ProductionIr } => {
@@ -647,7 +650,7 @@ const assertSnapshotUnchanged = async (snapshot: Snapshot, message: string): Pro
 
 const compilerIdentity = async (): Promise<{path:string;sha256:string}[]> => {
   const base = dirname(fileURLToPath(import.meta.url));
-  const paths = ["compiler.ts", "deno-child.ts", "fixtures.ts"].map(name => fileURLToPath(new URL(name, import.meta.url)));
+  const paths = ["compiler.ts", "bun-child.ts", "evaluate.ts", "typecheck.ts", "fixtures.ts"].map(name => fileURLToPath(new URL(name, import.meta.url)));
   return Promise.all(paths.map(async path => ({ path: `@apsides/compiler/${relative(base, path)}`, sha256: sha256(await readFile(path)) })));
 };
 
@@ -665,23 +668,30 @@ const installedToolIdentity = async (): Promise<{path:string;sha256:string}[]> =
     ["node_modules/oxc-transform", oxcRoot],
     ["node_modules/rolldown", rolldownRoot],
     ["node_modules/ses", sesRoot],
+    ["node_modules/typescript", await findPackageRoot(fileURLToPath(import.meta.resolve("typescript")))],
+    ["node_modules/quickjs-emscripten-core", await findPackageRoot(fileURLToPath(import.meta.resolve("quickjs-emscripten-core")))],
+    ["node_modules/@jitl/quickjs-wasmfile-release-sync", await findPackageRoot(fileURLToPath(import.meta.resolve("@jitl/quickjs-wasmfile-release-sync")))],
     [`node_modules/@oxc-transform/binding-${binding}`, await findPackageRoot(oxcRequire.resolve(`@oxc-transform/binding-${binding}`))],
     [`node_modules/@rolldown/binding-${binding}`, await findPackageRoot(rolldownRequire.resolve(`@rolldown/binding-${binding}`))],
     ["node_modules/@rolldown/pluginutils", await findPackageRoot(rolldownRequire.resolve("@rolldown/pluginutils"))],
     ["node_modules/ansis", await findPackageRoot(rolldownRequire.resolve("ansis"))],
   ] as const;
   const output: {path:string;sha256:string}[] = await Promise.all(roots.map(async ([path, root]) => ({ path, sha256: await directoryDigest(root, path, path === "packages/compiler" ? new Set(["src", "node_modules"]) : new Set()) })));
-  output.push({path:"deno.lock",sha256:sha256(await readFile(join(workspaceRoot,"deno.lock")))});
+  for (const path of ["bun.lock", "bunfig.toml", "package.json", "tsconfig.json", "packages/kubernetes/package.json"]) {
+    output.push({path,sha256:sha256(await readFile(join(workspaceRoot,path)))});
+  }
   return output.sort((a,b) => order(a.path,b.path));
 };
 
 const nativeBindingTarget = (): string => {
-  const target = Deno.build.target;
-  if (target.endsWith("-apple-darwin")) return `darwin-${process.arch}`;
-  if (target.endsWith("-pc-windows-msvc")) return `win32-${process.arch}-msvc`;
-  if (target.endsWith("-unknown-linux-gnu")) return `linux-${process.arch}-gnu`;
-  if (target.endsWith("-unknown-linux-musl")) return `linux-${process.arch}-musl`;
-  throw new Error(`unsupported source compiler target ${target}`);
+  const { platform, arch } = process;
+  if (platform === "darwin") return `darwin-${arch}`;
+  if (platform === "win32") return `win32-${arch}-msvc`;
+  if (platform === "linux") {
+    const report = process.report.getReport() as { header?: { glibcVersionRuntime?: string } };
+    return `linux-${arch}-${report.header?.glibcVersionRuntime ? "gnu" : "musl"}`;
+  }
+  throw new Error(`unsupported source compiler target ${platform}-${arch}`);
 };
 
 const findPackageRoot = async (path: string): Promise<string> => {

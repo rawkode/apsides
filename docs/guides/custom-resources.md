@@ -26,8 +26,8 @@ Git.
 
 Open the project directory in your editor. `tsconfig.json` supplies JSX and
 local SDK resolution to TypeScript editors, including additional `.ts` and
-`.tsx` modules. For the Deno language server, use the generated `deno.json`;
-in VS Code, install the Deno extension and run **Deno: Enable** for this workspace.
+`.tsx` modules. VS Code's built-in TypeScript service reads this configuration
+as soon as you open the folder.
 Generated modules stay ignored but their imports remain available to the type
 checker and language server.
 
@@ -80,7 +80,7 @@ const database = {
 
 The generated types retain descriptions from the CRD for editor hover help.
 Misspelled fields and values of the wrong type produce TypeScript diagnostics.
-To exercise this through the actual Deno language server in a freshly
+To exercise this through the TypeScript language service in a freshly
 initialized CNPG project, run `cuenv task authoringEditorCheck` from the repository.
 
 The factory owns `apiVersion`, `kind` and REST routing metadata; application JSX

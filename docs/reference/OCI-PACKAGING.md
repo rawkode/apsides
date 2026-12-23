@@ -315,7 +315,7 @@ final layer must equal `binaryDigest`.
 The build completes the source compiler's `build-inputs.json` with the native
 compiler under schema `apsides.dev/compiler-closure/v4`, checks the result
 with the validator `aps release` uses, and writes it as canonical bytes. A
-source receipt with another schema is rejected; `aps` and the Deno compiler
+source receipt with another schema is rejected; `aps` and the Bun compiler
 must come from the same checkout. `nativeCompiler` records:
 
 | Field | Content |

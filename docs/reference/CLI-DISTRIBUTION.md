@@ -9,7 +9,7 @@ cuenv task packageCli
 The output is a fresh `work/aps-distribution` directory containing `bin/aps`,
 `asset-manifest.json`, and `share/apsides`. Move or archive the whole directory
 and add its `bin` directory to `PATH`. Copying only the executable is insufficient.
-The task uses Cargo and the workspace-pinned Deno to install compiler dependencies
+The task uses Cargo and the workspace-pinned Bun to install compiler dependencies
 and build the CLI from the same staged sources as its packaged SDK. Generated
 distributions and dependency files remain ignored.
 
@@ -24,16 +24,15 @@ cuenv exec -- python3 scripts/package_cli.py \
 
 The package supports macOS and Linux and includes platform-specific Oxc and
 Rolldown dependencies. Build it on the intended operating system and architecture.
-Deno, Cargo, podman or Docker, the prepared native dependency cache and the
+Bun, Cargo, podman or Docker, the prepared native dependency cache and the
 build profile's pinned SBOM tool remain external prerequisites for their
 respective commands. Python runs the packaging and verification scripts.
 The installed CLI itself does not require Python.
 
 On isolated Linux CI runners, give the build user writable `/tmp` space.
-The CLI clears `TMPDIR` when starting Deno. For a numeric UID without a
-home directory, set an absolute `DENO_DIR` for the outer compiler and
-`CARGO_HOME` for Cargo with its prepared dependencies. Keep these directories
-private to the build job and discard them on teardown. The
+The CLI starts Bun from its verified asset directory with automatic installs
+and dotenv loading disabled. A numeric UID can run it without a home
+directory. Point `CARGO_HOME` at a private, prepared Cargo cache. The
 [compiler subprocesses](TOOLCHAIN.md) start with fresh caches and receive
 no caller environment. Recompile older artifacts after updating the compiler.
 The recorded source and cache policy both contribute to the compiler digest.
@@ -105,14 +104,13 @@ Unit tests in `crates/cli/src/assets.rs` build an asset tree and its manifest in
 a temporary directory. They check that verification fails when a file is
 added, changed or removed, when a symlink escapes the installation, and when
 the tree exceeds its entry, size or depth limits. One test removes or extends
-each of the compiler, SDK, `deno.lock`, a dependency reached through an
-internal link, the runtime crate and the runtime base pin in turn, and checks
+each of the compiler, SDK, `bun.lock`, an installed dependency, the runtime crate and the runtime base pin in turn, and checks
 that the restored tree passes again. `cuenv task packageCliTest` covers the
 packaging script.
 
 ### Linux relocation test
 
-Run from a fresh checkout with Python 3.11+, the pinned Rust and Deno versions,
+Run from a fresh checkout with Python 3.11+, the pinned Rust and Bun versions,
 `curl`, `jq`, `sha256sum` and room for two release builds. The task includes
 `packageCli`, so `work/aps-distribution` must be absent. On a supported Linux
 host, supply the matching [V8 archive](../../scripts/rusty-v8/README.md).

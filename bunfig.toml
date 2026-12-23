@@ -1,0 +1,5 @@
+# Install once. Source compilation must never fetch or auto-install a module.
+[install]
+auto = "disable"
+linker = "hoisted"
+exact = true

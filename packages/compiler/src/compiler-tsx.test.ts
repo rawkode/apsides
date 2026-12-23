@@ -9,7 +9,7 @@ const digest = (value: string): string => createHash("sha256").update(value).dig
 const root = await mkdtemp(join(tmpdir(), "apsides-tsx-tests-"));
 let sequence = 0;
 
-const fixture = async (files: Readonly<Record<string, string>>, entry: string, denoConfig?: unknown): Promise<{ sourcePath: string; output: string }> => {
+const fixture = async (files: Readonly<Record<string, string>>, entry: string, authorConfig?: unknown): Promise<{ sourcePath: string; output: string }> => {
   const directory = join(root, `case-${sequence++}`);
   await mkdir(directory);
   const entries = Object.entries(files).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
@@ -20,7 +20,7 @@ const fixture = async (files: Readonly<Record<string, string>>, entry: string, d
   }
   const inputs = entries.map(([path, source]) => ({ path, sha256: digest(source) }));
   await writeFile(join(directory, "apsides.lock.json"), `${JSON.stringify({ entry, inputs, schemaVersion: "apsides.dev/source-lock/v1" }, null, 2)}\n`);
-  if (denoConfig !== undefined) await writeFile(join(directory, "deno.json"), `${JSON.stringify(denoConfig, null, 2)}\n`);
+  if (authorConfig !== undefined) await writeFile(join(directory, "tsconfig.json"), `${JSON.stringify(authorConfig, null, 2)}\n`);
   return { sourcePath: join(directory, entry), output: join(directory, "out") };
 };
 
@@ -94,21 +94,20 @@ export default (
   assert.deepEqual(inputs.typecheck.config, { importMap: "generated-local-sdk-only", jsx: "react-jsxdev", jsxImportSource: "@apsides/kubernetes" });
 
   const isolatedConfig = await fixture({ "api.tsx": api, "program.tsx": program }, "program.tsx", {
-    compilerOptions: { jsx: "preserve", strict: false },
-    imports: { "@apsides/kubernetes": "https://example.invalid/untrusted-sdk.ts" },
+    compilerOptions: { jsx: "preserve", strict: false, paths: { "@apsides/kubernetes": ["./untrusted-sdk.ts"] } },
   });
   await compileApsides(isolatedConfig.sourcePath, isolatedConfig.output);
-  assert.equal(JSON.parse(await readFile(join(isolatedConfig.output, "ir.json"), "utf8")).domain.id, "tsx", "author deno.json cannot alter the generated isolated typecheck config");
+  assert.equal(JSON.parse(await readFile(join(isolatedConfig.output, "ir.json"), "utf8")).domain.id, "tsx", "author tsconfig.json cannot alter the generated isolated typecheck config");
 
   const internal = await fixture({
     "program.tsx": `import { renderExport } from "@apsides/kubernetes/compiler";\nexport default renderExport(null, {provenance:{inputs:[]}});\n`,
-  }, "program.tsx", { imports: { "@apsides/kubernetes/compiler": "./escape.ts" } });
-  await assert.rejects(compileApsides(internal.sourcePath, internal.output), /deno failed/, "author config cannot expose the compiler-only SDK module");
+  }, "program.tsx", { compilerOptions: { paths: { "@apsides/kubernetes/compiler": ["./escape.ts"] } } });
+  await assert.rejects(compileApsides(internal.sourcePath, internal.output), /type check failed/, "author config cannot expose the compiler-only SDK module");
 
-  const remote = await fixture({ "program.tsx": `import "https://deno.land/x/forbidden/mod.ts";\nexport default {};\n` }, "program.tsx");
-  await assert.rejects(compileApsides(remote.sourcePath, remote.output), /deno failed/, "remote imports remain disabled during typecheck");
+  const remote = await fixture({ "program.tsx": `import "https://example.invalid/forbidden/mod.ts";\nexport default {};\n` }, "program.tsx");
+  await assert.rejects(compileApsides(remote.sourcePath, remote.output), /type check failed/, "remote imports remain disabled during typecheck");
   const npm = await fixture({ "program.tsx": `import "npm:forbidden-package";\nexport default {};\n` }, "program.tsx");
-  await assert.rejects(compileApsides(npm.sourcePath, npm.output), /deno failed/, "npm imports remain disabled during typecheck");
+  await assert.rejects(compileApsides(npm.sourcePath, npm.output), /type check failed/, "npm imports remain disabled during typecheck");
 
   const asyncTsxSource = `import { Controller } from "@apsides/kubernetes";
 export default async () => {
@@ -203,7 +202,7 @@ export async function syncFlags(event: HandlerEvent<"settings">) {
       ["a type error", handlerModule.replace(`"environment", environment`, `"environment", 42`), "a wrong argument type fails the build"],
       ["a misspelled apsides member", handlerModule.replace("apsides.writeOutput(", "apsides.writeOutpt("), "an unknown apsides member fails the build"],
       ["a host global", handlerModule.replace("queueMicrotask(() => {});", "console.log(environment);"), "console does not exist in the engine"],
-      ["a Deno global", handlerModule.replace("queueMicrotask(() => {});", "Deno.env.get(\"HOME\");"), "Deno does not exist in the engine"],
+      ["a Bun global", handlerModule.replace("queueMicrotask(() => {});", "Bun.env.HOME;"), "Bun does not exist in the engine"],
       ["an implicit any", "export async function syncFlags(event) { return event; }\n", "strict mode rejects an untyped event"],
       ["a type used through a value import", handlerModule.replace("import type { HandlerEvent }", "import { HandlerEvent }"), "verbatimModuleSyntax requires import type for types"],
       ["an input the <On> does not declare", `import type { HandlerEvent } from "@apsides/kubernetes/handler";\nexport async function syncFlags(event: HandlerEvent<"other">) { return event.inputs.other.data; }\n`, "the event contract rejects an undeclared input id"],
@@ -214,7 +213,7 @@ export async function syncFlags(event: HandlerEvent<"settings">) {
     ];
     for (const [label, source, message] of rejected) {
       const broken = await fixture({ "program.tsx": handlerProgram, "handlers/sync-flags.ts": source }, "program.tsx");
-      await assert.rejects(compileApsides(broken.sourcePath, broken.output), /deno failed/, `${message} (${label})`);
+      await assert.rejects(compileApsides(broken.sourcePath, broken.output), /type check failed/, `${message} (${label})`);
     }
 
     const undeclared = await fixture({ "program.tsx": handlerProgram, "handlers/sync-flags.ts": handlerModule.replace(`writeOutput("flags"`, `writeOutput("other"`) }, "program.tsx");
@@ -279,7 +278,7 @@ export default (
       "program.tsx": twoHandlers("./handlers/sync.ts#syncFlags", "./handlers/sync.ts#syncExtra"),
       "handlers/sync.ts": header + writer("syncFlags", "flags") + writer("syncExtra", "extra"),
     }, "program.tsx");
-    await assert.rejects(compileApsides(shared.sourcePath, shared.output), /deno failed/, "a module shared by handlers with different outputs writes only the outputs they share");
+    await assert.rejects(compileApsides(shared.sourcePath, shared.output), /type check failed/, "a module shared by handlers with different outputs writes only the outputs they share");
     // Imported modules are checked with each importing handler's outputs:
     // a module that writes one handler's output cannot be imported by
     // another, but a helper taking a HandlerOutputId parameter can.
@@ -330,13 +329,13 @@ export default (
       "handlers/sync-flags.ts": `import { describe } from "./describe.js";\nimport type { HandlerEvent } from "@apsides/kubernetes/handler";\nexport async function syncFlags(event: HandlerEvent<"settings">) { return describe(event.id); }\n`,
       "handlers/describe.js": `export function describe(id) { console.log(id); return id; }\n`,
     }, "program.tsx");
-    await assert.rejects(compileApsides(jsHelper.sourcePath, jsHelper.output), /deno failed/, "a JavaScript helper using console fails the handler check");
+    await assert.rejects(compileApsides(jsHelper.sourcePath, jsHelper.output), /type check failed/, "a JavaScript helper using console fails the handler check");
 
     const valueImport = await fixture({
       "program.tsx": handlerProgram,
       "handlers/sync-flags.ts": `import { HandlerEvent } from "@apsides/kubernetes/handler";\nexport async function syncFlags(event: HandlerEvent) { return [event.id, HandlerEvent]; }\n`,
     }, "program.tsx");
-    await assert.rejects(compileApsides(valueImport.sourcePath, valueImport.output), /deno failed|undeclared package/, "a value import of the SDK cannot reach a handler bundle");
+    await assert.rejects(compileApsides(valueImport.sourcePath, valueImport.output), /type check failed|undeclared package/, "a value import of the SDK cannot reach a handler bundle");
   }
 
   {
@@ -351,7 +350,7 @@ export default (
     );
   }
 
-  console.log("Apsides TSX source build passed: development JSX lowering, multi-source reproducibility, source provenance, SDK closure, isolated Deno config, and synchronous rendering.");
+  console.log("Apsides TSX source build passed: development JSX lowering, multi-source reproducibility, source provenance, SDK closure, isolated TypeScript config, and synchronous rendering.");
 } finally {
   await rm(root, { recursive: true, force: true });
 }

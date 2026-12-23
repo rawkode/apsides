@@ -605,13 +605,13 @@ mod tests {
     }
 
     /// Runs `fixtures.ts`'s own `buildFixtureOutputs` (the function B3's
-    /// review residual found out of sync with Rust) through a real Deno
+    /// review residual found out of sync with Rust) through a real Bun
     /// process on [`cross_language_ir`], and writes its four documents to
     /// `destination` under the names `contract.rs::load` reads. Bypasses the
     /// JSX renderer entirely (`compiler.ts`'s full pipeline), since the SDK
     /// cannot author the mixed-input reaction this needs; this still
     /// exercises the exact TypeScript function the review flagged, with a
-    /// real Deno evaluation, not a hand-maintained duplicate of its output.
+    /// real Bun evaluation, not a hand-maintained duplicate of its output.
     fn run_fixtures_ts(ir: &Value, destination: &std::path::Path) -> Result<()> {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -623,26 +623,26 @@ mod tests {
             format!(
                 r"import {{ buildFixtureOutputs }} from {fixtures_ts:?};
 const ir = {ir};
-const destination = Deno.args[0];
+const destination = process.argv[2];
 const outputs = buildFixtureOutputs(ir);
-await Deno.writeTextFile(`${{destination}}/fixture-ir.json`, JSON.stringify(outputs.fixtureIr));
-await Deno.writeTextFile(`${{destination}}/fixtures.json`, JSON.stringify(outputs.fixtures));
-await Deno.writeTextFile(`${{destination}}/fixture-overlay.json`, JSON.stringify(outputs.overlay));
-await Deno.writeTextFile(`${{destination}}/fixture-coverage.json`, JSON.stringify(outputs.coverage));
+await Bun.write(`${{destination}}/fixture-ir.json`, JSON.stringify(outputs.fixtureIr));
+await Bun.write(`${{destination}}/fixtures.json`, JSON.stringify(outputs.fixtures));
+await Bun.write(`${{destination}}/fixture-overlay.json`, JSON.stringify(outputs.overlay));
+await Bun.write(`${{destination}}/fixture-coverage.json`, JSON.stringify(outputs.coverage));
 ",
                 fixtures_ts = fixtures_ts.display(),
                 ir = ir
             ),
         )?;
-        let status = std::process::Command::new("deno")
-            .args(["run", "--allow-read", "--allow-write"])
+        let status = std::process::Command::new("bun")
+            .args(["--no-install", "--no-env-file"])
             .arg(&harness)
             .arg(destination)
             .status()
-            .map_err(|error| crate::Error::Infrastructure(format!("deno spawn failed: {error}")))?;
+            .map_err(|error| crate::Error::Infrastructure(format!("bun spawn failed: {error}")))?;
         if !status.success() {
             return Err(crate::Error::Infrastructure(
-                "deno fixtures.ts harness failed".into(),
+                "bun fixtures.ts harness failed".into(),
             ));
         }
         Ok(())

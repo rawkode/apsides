@@ -49,7 +49,7 @@ def identity(prefix):
 
 
 def relocate(prefix, target, work):
-    env = dict(os.environ, CARGO_NET_OFFLINE="true", DENO_NO_UPDATE_CHECK="1")
+    env = dict(os.environ, CARGO_NET_OFFLINE="true")
     env["RUSTUP_TOOLCHAIN"] = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
     host = subprocess.check_output(["rustc", "-vV"], cwd=work, env=env, text=True)
     triple = next(line.removeprefix("host: ") for line in host.splitlines() if line.startswith("host: "))

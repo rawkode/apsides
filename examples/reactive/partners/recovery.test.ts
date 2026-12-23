@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 // Scenarios 9–10. The external sink survives the simulated worker losing
 // a reply. The signed inbox is a separate component, outside these tests.
 import { deepStrictEqual, equal } from "node:assert/strict";
@@ -41,7 +42,7 @@ class CaseOwner {
   }
 }
 
-Deno.test("9 · lost case and remediation acknowledgements cause one case and one approved freeze", () => {
+test("9 · lost case and remediation acknowledgements cause one case and one approved freeze", () => {
   const owner = new CaseOwner();
   const review = owner.review();
   equal(owner.deliver(review, "lost-case-ack"), "unknown");
@@ -59,7 +60,7 @@ Deno.test("9 · lost case and remediation acknowledgements cause one case and on
   equal(owner.freezes.length, 1);
 });
 
-Deno.test("9 · a new release or forged operation stops the incident adapter", () => {
+test("9 · a new release or forged operation stops the incident adapter", () => {
   const owner = new CaseOwner();
   const review = owner.review();
   const forged = { ...review, result: { ...review.result, remediation: "replace-release" } };
@@ -136,7 +137,7 @@ class Database {
   }
 }
 
-Deno.test("10 · require a tested restore, lock, expansion, drained readers and destructive approval", () => {
+test("10 · require a tested restore, lock, expansion, drained readers and destructive approval", () => {
   const db = new Database();
   equal(db.apply(expansion, db.review(expansion)), "hold");
   db.backup = structuredClone(db.rows);
@@ -169,7 +170,7 @@ Deno.test("10 · require a tested restore, lock, expansion, drained readers and 
   deepStrictEqual([...db.ledger.entries()], [[8, expansion.checksum], [9, contract.checksum]]);
 });
 
-Deno.test("10 · a conflicting ledger checksum requires an operator and leaves rows alone", () => {
+test("10 · a conflicting ledger checksum requires an operator and leaves rows alone", () => {
   const db = new Database();
   db.ledger.set(8, other);
   const before = structuredClone(db.rows);

@@ -1,0 +1,17 @@
+{
+  "name": "apsides",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "generate": "bun run packages/compiler/src/kubernetes.ts",
+    "typecheck": "bun --bun tsc -p tsconfig.json && bun --bun tsc -p examples/reactive",
+    "test": "bun --cwd packages/kubernetes run test && bun --cwd packages/compiler run test && bun test examples/reactive",
+    "examples": "bun run scripts/examples.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "typescript": "5.8.3"
+  }
+}

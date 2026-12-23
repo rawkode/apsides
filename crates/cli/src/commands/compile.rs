@@ -4,7 +4,7 @@
 //! the pinned Linux image, native binary, SBOM and compiler closure. Neither
 //! establishes production readiness.
 
-use crate::{Result, artifact, assets, cli, deno, ir, report, source};
+use crate::{Result, artifact, assets, bun, cli, ir, report, source};
 use compiler_core::CompiledPlan;
 use serde_json::json;
 use std::{
@@ -50,7 +50,7 @@ fn summary(plan: &CompiledPlan, output: &Path, stage: &str) -> serde_json::Value
     })
 }
 
-/// Run the Oxc/Deno source compiler into a staging directory beside the output.
+/// Run the Oxc/Bun source compiler into a staging directory beside the output.
 pub(super) fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
     let stage = output.with_extension("source");
     for path in [output, stage.as_path()] {
@@ -81,10 +81,12 @@ pub(super) fn stage_source(source: &Path, output: &Path) -> Result<PathBuf> {
     // instead of a generic source compilation failure.
     fs::create_dir(&stage).map_err(unwritable)?;
     fs::remove_dir(&stage).map_err(unwritable)?;
-    let mut command = deno::script(&assets::root()?.join("packages/compiler/src/compiler.ts"));
-    command.arg(fs::canonicalize(source)?).arg(&stage);
-    if !deno::isolate(&mut command).status()?.success() {
-        return Err("Oxc/Deno source compilation failed".into());
+    let mut command = bun::script("compiler.ts")?;
+    command
+        .arg(fs::canonicalize(source)?)
+        .arg(std::path::absolute(&stage)?);
+    if !command.status()?.success() {
+        return Err("Oxc/Bun source compilation failed".into());
     }
     Ok(stage)
 }

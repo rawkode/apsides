@@ -24,9 +24,9 @@ target/debug/aps crds fetch \
   --output work/cnpg-authoring/.aps/crds/cnpg.ts
 ```
 
-Open `work/cnpg-authoring` in your editor. The scaffold includes `deno.json`,
-`tsconfig.json`, a source lock and the local SDK. For VS Code with Deno, install
-the Deno extension and enable it for this workspace.
+Open `work/cnpg-authoring` in your editor. The scaffold includes
+`tsconfig.json`, a source lock and the local SDK. VS Code's built-in TypeScript
+service provides completions without a project-local package installation.
 
 Import `Cluster` into `program.tsx` and demonstrate completion inside `spec`
 and `storage`:
@@ -43,20 +43,20 @@ import { Cluster } from "./.aps/crds/cnpg.ts";
 
 The module also exports `ClusterSpec`. Hover descriptions come from the CRD;
 misspelled fields and incorrect types produce editor diagnostics.
-`cuenv task authoringEditorCheck` tests this through the actual Deno language
-server. See [custom resource authoring](../../docs/guides/custom-resources.md)
+`cuenv task authoringEditorCheck` tests this through the TypeScript language
+service. See [custom resource authoring](../../docs/guides/custom-resources.md)
 for the full workflow. Generated `.aps/` files stay ignored.
 
 To compile the complete checked-in API example:
 
 ```sh
-cuenv task cnpgTypes
+cuenv task exampleTypes
 
 target/debug/aps lock \
   --source examples/cnpg/program.tsx \
   --modules examples/cnpg/.aps/crds/cnpg.ts
 
-deno check --config examples/cnpg/deno.json examples/cnpg/program.tsx
+bun --bun tsc --project examples
 
 target/debug/aps compile \
   --source examples/cnpg/program.tsx \

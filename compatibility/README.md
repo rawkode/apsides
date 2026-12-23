@@ -1,6 +1,6 @@
 # Partner compatibility lab
 
-Use Linux x86-64, Python 3.12 with PyYAML 6.0.3 and libyaml, Git, and the repository's pinned Rust and Deno versions. Delivery engineering owns these fixtures. Run from the repository root. The networked step downloads public archives into an ignored cache. Each test extracts a private copy only after checking its digest against [pins.py](pins.py).
+Use Linux x86-64, Python 3.12 with PyYAML 6.0.3 and libyaml, Git, and the repository's pinned Rust and Bun versions. Delivery engineering owns these fixtures. Run from the repository root. The networked step downloads public archives into an ignored cache. Each test extracts a private copy only after checking its digest against [pins.py](pins.py).
 
 ```sh
 cuenv task build

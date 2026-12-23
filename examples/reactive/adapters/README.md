@@ -20,13 +20,13 @@ The [acceptance check](../../../scripts/fleet_replay.py) verifies case names and
 command hashes, refusals, observed results and coverage of all 12 handlers. The pipe is
 private to the test owner. Workers never get the pipe, the HTTPS client or its credentials.
 
-### Standalone Deno replay
+### Standalone Bun replay
 
 To inspect the services separately, run the following commands without the Rust comparison.
 This mode omits the `engine` field.
 
 Use a trusted checkout and the [local compiler prerequisites](../../../README.md#local-compiler).
-The recorded run used Deno 2.9.5, OpenSSL 3 and jq. The runner needs permission to bind random
+The recorded run used Bun 1.5.0, OpenSSL 3 and jq. The runner needs permission to bind random
 ports on `127.0.0.1`. The driver reads one private build directory and the worker entry point.
 Keep the ephemeral key inside that private directory. Never supply a real certificate or a build
 from an untrusted contributor.
@@ -43,10 +43,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 1 \
   -addext 'basicConstraints=critical,CA:FALSE' \
   -keyout "$LAB/loopback.key" -out "$LAB/loopback.crt"
 target/debug/aps compile --source examples/reactive/program.tsx --output "$LAB/compiled"
-deno run --config examples/reactive/deno.json --no-lock --no-prompt --cached-only \
-  --unstable-worker-options --allow-net=127.0.0.1 \
-  --allow-read="$LAB,examples/reactive/adapters/handler.worker.ts" \
-  examples/reactive/adapters/main.ts "$LAB" > "$LAB/report.json"
+bun --no-env-file --no-install examples/reactive/adapters/main.ts "$LAB" > "$LAB/report.json"
 jq -e '
   .mode == "loopback-only" and .verified == 12 and
   .vectors == 8 and .steps == 133 and .denied == 39 and
@@ -70,9 +67,8 @@ fault schedules without listeners. The [durable inbox](../../../crates/fleet/INB
 admission, receipt and recovery tests.
 
 ```sh
-deno check --config examples/reactive/deno.json --no-lock examples/reactive/adapters/*.ts
-deno lint --config examples/reactive/deno.json examples/reactive/adapters/
-deno test --config examples/reactive/deno.json --no-lock examples/reactive/
+bun --bun tsc --project examples/reactive
+bun test examples/reactive/
 cargo test --locked -p cli --test reactive
 ```
 
@@ -94,8 +90,9 @@ purpose-specific owner ── HTTPS ──► local service ──► read-back
   the remaining exercises. [The lab](lab.ts) verifies the domain, binding, namespace, sole
   rollout, source lock, grants, limits and bundle hashes before running code. These are local
   consistency checks. Independent artifact authentication still belongs to protected CI.
-- Each [worker](handler.worker.ts) receives one compiled module and one observation. It has no
-  Deno permissions, writes only its declared result, and is terminated after the invocation.
+- Each [worker](handler.worker.ts) receives one compiled module and one observation. It runs the
+  module in a fresh QuickJS WebAssembly instance with no host bindings or module loader.
+  Only writes to the declared output are accepted. The driver terminates the worker after each invocation.
   The lab checks that result against the source policy and uses the compiled output. Its
   three-second worker watchdog includes startup. Production heap and time limits are tested
   by the Rust runtime.

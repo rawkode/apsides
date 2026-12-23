@@ -345,12 +345,12 @@ printf '{"bomFormat":"CycloneDX","specVersion":"1.5","metadata":{"component":{"b
 fn receipt() -> TestResult<Vec<u8>> {
     let closure = json!({
         "schemaVersion": release::COMPILER_CLOSURE_SCHEMA,
-        "authoringCompiler": {"sdk": {"identity": "@apsides/kubernetes"}, "toolchain": {"deno": "pinned"}},
+        "authoringCompiler": {"sdk": {"identity": "@apsides/kubernetes"}, "toolchain": {"bun": "pinned"}},
         "nativeCompiler": null,
     });
     canonical(&json!({
         "sdk": {"identity": "@apsides/kubernetes"},
-        "toolchain": {"deno": "pinned"},
+        "toolchain": {"bun": "pinned"},
         "compilerClosure": closure,
         "compilerClosureDigest": compiler_core::digest(&closure)?,
     }))

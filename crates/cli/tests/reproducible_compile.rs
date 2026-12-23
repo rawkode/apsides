@@ -6,7 +6,7 @@
 //! of file digests. This is the compile half of spec §28's reproducibility
 //! row; `cuenv task reproducibleBuild` checks the native half.
 //!
-//! The compiler runs under Deno with the repository's installed modules, as
+//! The compiler runs under Bun with the repository's installed modules, as
 //! every `aps compile` does (`cuenv task install`).
 use std::{
     collections::BTreeMap,

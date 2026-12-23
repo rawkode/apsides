@@ -5,7 +5,7 @@
 //! `Deployment` reading it plus an external `ConfigMap` and `Secret`, and a
 //! `Service`), hand-authored as IR the way `compiler-core`'s other contract
 //! tests build fixtures, since this crate compiles finished IR and never
-//! runs the TSX/Deno authoring compiler itself.
+//! runs the TSX/Bun authoring compiler itself.
 use compiler_core::*;
 use serde_json::{Value, json};
 

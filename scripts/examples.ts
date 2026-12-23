@@ -1,0 +1,101 @@
+/** Exercise every locked program, including target-enriched fleet programs. */
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import "./example-types.ts";
+
+const root = resolve(import.meta.dir, "..");
+process.chdir(root);
+const aps = resolve(process.env.APSIDES_CLI ?? "target/debug/aps");
+const [flag, output, ...extra] = process.argv.slice(2);
+assert(!flag || (flag === "--output" && output && !extra.length), "expected [--output FRESH_DIRECTORY]");
+mkdirSync("work", {recursive: true});
+const work = output ? resolve(output) : mkdtempSync(join(root, "work/examples-"));
+if (output) mkdirSync(work);
+const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+const cli = (...args: string[]) => JSON.parse(execFileSync(aps, args, {encoding: "utf8", maxBuffer: 16 << 20}));
+const sha = (path: string) => "sha256:" + createHash("sha256").update(readFileSync(path)).digest("hex");
+const verified = new Set<string>();
+const reports: { program: string; artifact: string; resources: number; handlers: number; passed: number; clusterRequired: number }[] = [];
+
+function check(program: string, artifact: string, digest: string) {
+  const ir = join(artifact, "ir.json");
+  const receipt = cli("check", "--ir", ir);
+  assert.equal(receipt.status, "valid");
+  assert.equal(receipt.irDigest, digest);
+  const verifiedArtifact = cli("verify", "--artifact", artifact);
+  assert.equal(verifiedArtifact.status, "integrity-verified");
+  assert.equal(verifiedArtifact.irDigest, digest);
+  const inputs = json(join(artifact, "source/build-inputs.json"));
+  assert.equal(inputs.toolchain.bun.version, Bun.version);
+  assert.equal(inputs.typecheck.status, "passed");
+  assert.equal(inputs.evaluation.observedEqual, true);
+  const plan = json(ir);
+  assert.deepEqual(plan.provenance.inputs, inputs.inputs);
+  for (const handler of plan.handlers) {
+    assert.equal(sha(join(artifact, "controller/src/handlers", handler.id + ".js")), "sha256:" + handler.bundleSha256);
+  }
+  const results = join(artifact, "../semantic");
+  const run = spawnSync(aps, ["test", "--ir", ir, "--output", results], {encoding: "utf8", maxBuffer: 16 << 20});
+  if (run.error) throw run.error;
+  const test = json(join(results, "results.json"));
+  assert.equal(test.irDigest, digest);
+  let passed = 0;
+  let clusterRequired = 0;
+  for (const row of test.results) {
+    if (row.status === "passed") {
+      passed++;
+    } else {
+      assert.equal(row.status, "unsupported", row.detail);
+      assert.notEqual(row.case.layer, "semantic");
+      assert.match(row.detail, /requires a Kubernetes cluster/);
+      clusterRequired++;
+    }
+  }
+  assert.equal(run.status, clusterRequired ? 1 : 0, run.stderr);
+  if (clusterRequired) assert.match(run.stderr, /required reactor cases need a Kubernetes cluster/);
+  const entry = {program, artifact: artifact.slice(work.length + 1), resources: plan.resources.length,
+    handlers: plan.handlers.length, passed, clusterRequired};
+  verified.add(program);
+  reports.push(entry);
+  console.log(JSON.stringify(entry));
+}
+
+const programs = ["examples", "crates/acceptance/programs"].flatMap(base =>
+  readdirSync(base, {recursive: true, encoding: "utf8"}).filter(name => name.endsWith("/program.tsx")).map(name => join(base, name))
+).sort();
+const fleet = "examples/fleet/program.tsx";
+const signals = "examples/fleet/signals/program.tsx";
+try {
+  for (const program of programs) {
+    if (program === fleet || program === signals) continue;
+    const artifact = join(work, program.slice(0, -"/program.tsx".length), "artifact");
+    const result = cli("compile", "--source", program, "--output", artifact);
+    check(program, artifact, result.irDigest);
+  }
+  const directory = join(work, "fleet");
+  const targets = JSON.parse(execFileSync("python3", ["examples/fleet/demo.py", "--aps", aps, "--output", directory], {encoding: "utf8"}));
+  for (const target of Object.keys(targets)) {
+    check(fleet, join(directory, target, "artifact"), targets[target].irDigest);
+  }
+  const catalog = json("examples/fleet/catalog.json");
+  catalog.sources.application.lockDigest = sha("examples/fleet/signals/apsides.lock.json");
+  const catalogPath = join(directory, "signals.json");
+  writeFileSync(catalogPath, JSON.stringify(catalog));
+  const plan = cli("fleet", "resolve", "--catalog", catalogPath, "--platform", join(directory, "platform.json"),
+    "--snapshots", join(directory, "snapshots"));
+  const planPath = join(directory, "signal-plan.json");
+  writeFileSync(planPath, JSON.stringify(plan));
+  const signal = join(directory, "signals");
+  const review = cli("fleet", "compile", "--plan", planPath, "--target", "qa", "--source", signals, "--output", signal);
+  check(signals, join(signal, "artifact"), review.irDigest);
+  assert.deepEqual([...verified].sort(), programs);
+  const report = { programs: programs.length, artifacts: reports.length, passed: reports.reduce((n, r) => n + r.passed, 0),
+    clusterRequired: reports.reduce((n, r) => n + r.clusterRequired, 0) };
+  writeFileSync(join(work, "examples.json"), JSON.stringify({ ...report, results: reports }, null, 2) + "\n");
+  console.log(JSON.stringify(report));
+} finally {
+  if (!output) rmSync(work, {recursive: true, force: true});
+}

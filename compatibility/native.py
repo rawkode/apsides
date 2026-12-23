@@ -80,8 +80,8 @@ def compile_native(aps, docs, namespace, output):
         (root / "apsides.lock.json").write_text(json.dumps(lock, sort_keys=True, indent=2) + "\n")
         artifact = root / "compiled"
         env = {key: os.environ[key] for key in
-               ("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "DENO_DIR") if key in os.environ}
-        env.update(CARGO_NET_OFFLINE="true", DENO_NO_UPDATE_CHECK="1", KUBECONFIG=os.devnull)
+               ("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME") if key in os.environ}
+        env.update(CARGO_NET_OFFLINE="true", KUBECONFIG=os.devnull)
         run([aps, "compile", "--source", entry, "--output", artifact], env=env, timeout=300)
         ir = json.loads((artifact / "ir.json").read_text())
         require(not ir["testOnly"] and not any(ir[key] for key in ("inputs", "outputs", "handlers", "reactions")),
