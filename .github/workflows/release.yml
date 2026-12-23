@@ -36,6 +36,8 @@ jobs:
         with:
           deno-version: v2.9.5
       - run: |
+          deno install --frozen
+          deno run --allow-all packages/compiler/src/kubernetes.ts
           python3 tests/test_package_cli.py
           python3 tests/test_release_workflow.py
       - id: build
