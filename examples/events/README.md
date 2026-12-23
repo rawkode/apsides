@@ -31,6 +31,9 @@ network or TLS error, a non-2xx answer, or a response that is not the
 expected document. A failed invocation commits nothing, so the storefront
 keeps the last flags fetched successfully while the runtime retries the same
 event with backoff and reports a `handler-invocation-failed` condition.
+The engine keeps thrown values private. For service and parsing failures,
+the handler logs a warning with the environment and failure category,
+omitting response bodies, flag names and exception text.
 
 ## Declared capabilities
 
