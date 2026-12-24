@@ -83,13 +83,7 @@ tasks: {
 		command: "bun"
 		args: ["tests/authoring-editor.ts", "--aps", "target/debug/aps"]
 	}
-	// Installs for itself: packageCliRelocationTest depends on it, and a
-	// dependency chain two tasks deep makes cuenv's module evaluation time out.
-	packageCli: {
-		command: "sh"
-		args: ["-c", "deno install --frozen && deno run --allow-all packages/compiler/src/kubernetes.ts && python3 scripts/package_cli.py --output work/aps-distribution --target-dir work/cli-package-target"]
-		env: {CI: "1"}
-	}
+	packageCli: {dependsOn: [install], command: "python3", args: ["scripts/package_cli.py", "--output", "work/aps-distribution", "--target-dir", "work/cli-package-target"]}
 	packageCliTest: {dependsOn: [install], command: "python3", args: ["tests/test_package_cli.py"]}
 	packageCliRelocationTest: {
 		dependsOn: [install]

@@ -12,7 +12,7 @@ With the [installed CLI](/reference/cli-distribution/) and Bun 1.5.0 on
 `PATH`, skip the CLI build and use `aps` in place of `target/debug/aps` below.
 The installed compiler includes the Kubernetes types and controller lock.
 
-To build the CLI from this checkout, install Bun 1.5.0, cuenv 0.56.1 and
+To build the CLI from this checkout, install Bun 1.5.0, cuenv 0.94.0 and
 the Rust toolchain selected by `rust-toolchain.toml`.
 
 The full native image build also needs podman or Docker with the pinned

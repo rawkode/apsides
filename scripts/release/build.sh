@@ -10,6 +10,7 @@ export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
 # A subsequent frozen resolution needs every locked crate, including non-host ones.
 cargo fetch --locked
+# The distribution ships the generated Kubernetes modules, which Git does not track.
 bun install --frozen-lockfile --ignore-scripts
 bun run generate
 python3 scripts/package_cli.py --profile release --output "$RUNNER_TEMP/prefix" \

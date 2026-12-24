@@ -95,7 +95,7 @@ render a GitOps project without installing Rust, Cargo or a container engine.
 
 ## Local compiler
 
-Install Bun 1.5.0, cuenv 0.56.1 and the Rust toolchain in `rust-toolchain.toml`.
+Install Bun 1.5.0, cuenv 0.94.0 and the Rust toolchain in `rust-toolchain.toml`.
 From the repository root, prepare the Kubernetes types and build the CLI.
 Compile a five-object application, check the platform's TypeScript rules
 and render a Kustomize directory. These commands need no cluster credentials.
@@ -186,7 +186,7 @@ yet qualified.
 
 ## Development tasks
 
-Use cuenv 0.56.1 with the pinned schema in `cue.mod/module.cue`.
+Use cuenv 0.94.0 with the pinned schema in `cue.mod/module.cue`.
 If CUE evaluation times out before a task starts on a CPU-limited machine,
 prefix the command with `CUENV_EVAL_TIMEOUT=300`.
 
