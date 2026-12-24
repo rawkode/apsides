@@ -28,12 +28,13 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::Duration,
 };
 use test_cluster::{
     NODE_IMAGE,
     cluster::{Cluster, Disposition, Endpoint},
     engine::{self, EngineCommands as _},
-    process::{Ending, Output, Running},
+    process::{Ending, Invocation, Output, Running},
 };
 
 /// Every cluster this suite creates is named with this prefix.
@@ -243,6 +244,34 @@ impl<'a> Scenario<'a> {
     pub async fn spawn(&mut self, platform: &Platform, release: &Path) -> Result<Running> {
         self.issue(platform).await?;
         self.aps.spawn(release, &self.executor)
+    }
+
+    /// `aps deploy` of `release` as the cluster's administrator, recorded as
+    /// `label`. It needs nothing that [`Self::prepare`] sets up.
+    ///
+    /// # Errors
+    /// Fails when `aps` cannot run.
+    pub async fn deploy_stateless(
+        &mut self,
+        release: &Path,
+        cleanup: &str,
+        label: &str,
+    ) -> Result<Run> {
+        let kubeconfig = self.cluster.directory().join("deploy.kubeconfig");
+        if !kubeconfig.exists() {
+            self.cluster.export_kubeconfig(&kubeconfig)?;
+        }
+        let output = Invocation::new(&self.inputs.aps)
+            .args(["deploy", "--cleanup", cleanup, "--artifact"])
+            .arg(release)
+            .arg("--trust-policy")
+            .arg(&self.inputs.trust_policy)
+            .env("KUBECONFIG", &kubeconfig)
+            .timeout(Duration::from_secs(420))
+            .output()
+            .await?;
+        self.document(label, &output);
+        Ok(output.into())
     }
 
     /// A client of the cluster that authenticates with `token` alone.

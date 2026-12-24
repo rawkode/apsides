@@ -113,11 +113,11 @@ async fn apply_then_delete(
     Ok(())
 }
 
-fn label(resource: &Resource) -> String {
+pub fn label(resource: &Resource) -> String {
     format!("{}/{}/{}", resource.kind, resource.namespace, resource.name)
 }
 
-async fn live(objects: &Objects, resource: &Resource) -> Result<Option<Value>> {
+pub async fn live(objects: &Objects, resource: &Resource) -> Result<Option<Value>> {
     objects
         .get(
             &resource.api_version,
@@ -129,7 +129,7 @@ async fn live(objects: &Objects, resource: &Resource) -> Result<Option<Value>> {
 }
 
 /// Each object's UID, once the controller has applied all of them.
-async fn applied(
+pub async fn applied(
     objects: &Objects,
     resources: &[Resource],
     domain: &str,

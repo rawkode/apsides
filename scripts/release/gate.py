@@ -58,6 +58,7 @@ SCENARIOS = {
         "controller-applied-every-object",
         "controller-deleted-only-what-the-program-dropped",
     },
+    "stateless": {"stateless-cleanup"},
     "handler-output": {
         "1-first-invocation-writes-exactly-its-keys",
         "1-chained-handler-summarizes-the-committed-output",

@@ -205,7 +205,7 @@ tasks: {
 	}
 	acceptanceCleanupTest: {
 		command: "sh"
-		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture cleanup:: cluster_wide::"]
+		args: ["-c", "APSIDES_ACCEPTANCE_INPUTS=\"$PWD/work/acceptance/inputs.json\" cargo test --locked -p acceptance --test kind -- --ignored --test-threads=1 --nocapture cleanup:: cluster_wide:: stateless::"]
 	}
 	acceptanceReactiveTest: {
 		command: "sh"

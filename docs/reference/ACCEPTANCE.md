@@ -2,7 +2,7 @@
 
 The acceptance suite (`crates/acceptance`) accepts the Apsides implementation
 against the example programs, as [specification §28](/reference/spec/#28-initial-release-acceptance-criteria)
-requires. It deploys signed releases with the public `aps deploy` command on
+requires. It deploys signed releases with `aps fleet transition` on
 disposable kind clusters and checks what each §28 row demands. It does not
 accept an individual user's release; `aps test` does that before signing.
 
@@ -22,7 +22,7 @@ image in that engine's store, because kind does not pull:
 
 - the kind node, `kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48`,
   the Kubernetes version the absent-only create contract is qualified on.
-  `aps deploy` accepts any server at or above a domain's
+  `aps fleet transition` accepts any server at or above a domain's
   `minKubernetesVersion`, but the suite runs only this one.
 
 The host kernel must list `landlock` in `/sys/kernel/security/lsm`: kind nodes
@@ -61,7 +61,7 @@ The [checks workflow](../../.github/workflows/check.yml) prepares once in
 |---|---|
 | `acceptanceUpgradeTest` | P0, uncertain writer and ownership collision with live preview |
 | `acceptancePhasesTest` | Interrupted upgrades |
-| `acceptanceCleanupTest` | Finalizers, cleanup, UID replacement and cluster-wide objects |
+| `acceptanceCleanupTest` | Finalizers, cleanup, UID replacement, cluster-wide objects and `aps deploy` |
 | `acceptanceCredentialsTest` | Runtime credentials and handler output |
 | `acceptanceReactiveTest` | Twelve live shop decisions, Pod HTTP checks, rollout and controller restart |
 | `acceptanceArgoTest` | Argo CD with EU and US staging profiles |
@@ -78,7 +78,7 @@ The [standalone controller labs](../../compatibility/README.md) and
 evidence. They cannot substitute for these four kind results.
 
 The [manual CLI signing procedure](../../scripts/release/README.md) requires
-the ten native scenario reports. It does not attest partner qualification.
+the eleven native scenario reports. It does not attest partner qualification.
 The [fleet checks](../ROADMAP.md#how-to-verify-a-change) exercise additional
 controls, including the external deployment protocol and model replay.
 
@@ -118,9 +118,9 @@ regressions and the other acceptance tests that need no cluster.
 
 | Scenario (`tests/kind/`) | Check | §28 row |
 | --- | --- | --- |
-| `upgrade::cnpg_upgrade_through_the_public_cli` | (a) under a ceiling allowing only the initial release, `aps deploy` of it commits | Upgrade to a build with different permissions |
-| | (b) `aps deploy` of the successor fails with the ceiling diagnostic for the capability it adds; no successor or next-generation object exists, and the registry's UID, resourceVersion and state, the reserved sequence and the running initial writer are unchanged | Add a capability above the ceiling |
-| | (c) after the platform widens the ceiling, `aps deploy` of the successor commits a new transition and generation | Upgrade to a build with different permissions |
+| `upgrade::cnpg_upgrade_through_the_public_cli` | (a) under a ceiling allowing only the initial release, `aps fleet transition` of it commits | Upgrade to a build with different permissions |
+| | (b) `aps fleet transition` of the successor fails with the ceiling diagnostic for the capability it adds; no successor or next-generation object exists, and the registry's UID, resourceVersion and state, the reserved sequence and the running initial writer are unchanged | Add a capability above the ceiling |
+| | (c) after the platform widens the ceiling, `aps fleet transition` of the successor commits a new transition and generation | Upgrade to a build with different permissions |
 | | (d) every RoleBinding and the `ServiceAccount` the old generation recorded for retirement are gone, no RoleBinding names the old identity, and the new `ServiceAccount` has another name and UID | Upgrade to a build with different permissions |
 | | (e) a row written before the upgrade reads back afterwards; the CNPG Cluster and every volume claim keep their UIDs | (example data preservation) |
 | | (f) a ConfigMap change rolls `PostgREST` out to a new revision, an equal-data write causes no rollout for 30 s, and a Secret change rolls it out and back under the same rollout key | Reconcile unchanged ConfigMap/Secret input repeatedly |
@@ -128,15 +128,16 @@ regressions and the other acceptance tests that need no cluster.
 
 | Scenario | Check | §28 row |
 | --- | --- | --- |
-| `phases::every_interrupted_phase_resumes_to_commit` | Upgrades alternate between the initial release and the successor on one cluster. Each `aps deploy` is stopped right after its registry write into one phase (Planned, Staged, Quiesced, Activated, Cleaning, in turn). Rerunning `aps deploy` of the same release with the same executor commits that transition: no new allocation, no unfinished transition, and the same inventory when repeated. Afterwards the new generation's controller and proxy are ready, no Pod of the old runtime account runs, the CNPG Cluster is Ready and, for the successor, the API rolls out | Interrupt deployment after each phase |
-| `uncertain::lost_writer_evidence_blocks_activation` | `aps deploy` of the successor is stopped right after its write into Quiesced, before activation transfers any claim. The predecessor controller's retained terminal Pod is then deleted and its `apsides.dev/termination-evidence` finalizer removed. Rerunning `aps deploy` fails with `live writer set differs from complete protected Pod history`. The transition stays Quiesced, the successor runtime stays at zero replicas with no Pod, activation still names the draining predecessor, and the registry, activation and inventory `ConfigMap`s and every metadata database row are unchanged | Lose certainty about old writer termination |
-| `cleanup::cleanup_waits_for_a_finalizer_then_commits` | From `examples/cnpg/cleanup` to `examples/cnpg`, with a test-owned finalizer on the claimed `Backup`: the successor's controller deletes it, and `aps deploy` reports `cleanup remains pending` while the finalizer stays, and is killed. Once the finalizer is removed, the rerun commits the same transition and the `Backup` and its claim are gone | Remove the last managed resource of an API type; Leave a finalizer unresolved |
-| `cleanup::cleanup_refuses_a_replacement_uid` | A policy denying the controller's DELETE of the `Backup` keeps cleanup pending with the original UID pinned in Cleaning. The `Backup` is then deleted and recreated under the same field manager. Rerunning `aps deploy` fails with `cleanup refuses to delete a replacement UID`. The replacement is untouched, the registry is unchanged, and the claim stays Releasing for the original UID | Replace a pending-delete object with a new UID |
+| `phases::every_interrupted_phase_resumes_to_commit` | Upgrades alternate between the initial release and the successor on one cluster. Each `aps fleet transition` is stopped right after its registry write into one phase (Planned, Staged, Quiesced, Activated, Cleaning, in turn). Rerunning `aps fleet transition` of the same release with the same executor commits that transition: no new allocation, no unfinished transition, and the same inventory when repeated. Afterwards the new generation's controller and proxy are ready, no Pod of the old runtime account runs, the CNPG Cluster is Ready and, for the successor, the API rolls out | Interrupt deployment after each phase |
+| `uncertain::lost_writer_evidence_blocks_activation` | `aps fleet transition` of the successor is stopped right after its write into Quiesced, before activation transfers any claim. The predecessor controller's retained terminal Pod is then deleted and its `apsides.dev/termination-evidence` finalizer removed. Rerunning `aps fleet transition` fails with `live writer set differs from complete protected Pod history`. The transition stays Quiesced, the successor runtime stays at zero replicas with no Pod, activation still names the draining predecessor, and the registry, activation and inventory `ConfigMap`s and every metadata database row are unchanged | Lose certainty about old writer termination |
+| `cleanup::cleanup_waits_for_a_finalizer_then_commits` | From `examples/cnpg/cleanup` to `examples/cnpg`, with a test-owned finalizer on the claimed `Backup`: the successor's controller deletes it, and `aps fleet transition` reports `cleanup remains pending` while the finalizer stays, and is killed. Once the finalizer is removed, the rerun commits the same transition and the `Backup` and its claim are gone | Remove the last managed resource of an API type; Leave a finalizer unresolved |
+| `cleanup::cleanup_refuses_a_replacement_uid` | A policy denying the controller's DELETE of the `Backup` keeps cleanup pending with the original UID pinned in Cleaning. The `Backup` is then deleted and recreated under the same field manager. Rerunning `aps fleet transition` fails with `cleanup refuses to delete a replacement UID`. The replacement is untouched, the registry is unchanged, and the claim stays Releasing for the original UID | Replace a pending-delete object with a new UID |
 | both cleanup scenarios | an unclaimed `Backup` of the same type is untouched, and the successor's own workload Role grants nothing on `Backup`s. Its `-removals` Role is bound only while the removal is unfinished | Remove the last managed resource of an API type |
 | `cluster_wide::cluster_wide_objects_are_applied_then_deleted_by_the_controller` | The controller applies a CustomResourceDefinition and an object of it, a PriorityClass, a ClusterRole and its binding, and objects in two namespaces, with only the access generated from the program. Upgrading to a program that keeps two of them deletes the rest, leaves those two with their UIDs, and leaves no binding that allows deletion | (cluster-wide and multi-namespace programs) |
-| `collision::a_claimed_object_cannot_be_claimed_by_another_domain` | The registry is bootstrapped for two domains. `aps deploy` of `cnpg-owner` commits and claims `default/api-config`. `aps deploy` of the CNPG initial release, another domain declaring the same `ConfigMap`, then fails with `new target collides with a protected claim`. The registry object, every object in the control and workload namespaces, the owner's `ConfigMap` and every metadata database row are unchanged. The contender has no transition and no writer | Deploy a second domain claiming the same object |
-| `collision::a_claimed_object_cannot_be_claimed_by_another_domain` (preview) | The owner's deployment identity approves live preview of its one `ConfigMap`. Under a hold that denies every registry update by the deployer, `aps deploy` of the owner runs the preview and is refused at its reservation. The registry state and every `ServiceAccount`, `ConfigMap`, Secret, Service, Deployment, Role and RoleBinding in the control and workload namespaces keep their UID and resourceVersion, and `api-config` does not exist. The report records which metadata database tables the reservation wrote before its denied registry write. Without the hold, the committed report's `review.liveImpact` is `available`, observed `fresh-pre-reservation`, for exactly the approved target | (live preview is read-only; no §28 row) |
-| `credentials::the_runtime_credential_holds_exactly_its_declared_capabilities` | (a) Under a policy naming an image pull secret, `aps deploy` of the successor commits, and the controller and proxy Deployments it staged, and the proxy Pod, carry exactly that `imagePullSecrets` list | (platform image pull credentials) |
+| `stateless::dropped_objects_are_reported_by_audit_and_deleted_by_enforce` | `aps deploy` of the cluster-wide program applies every object and leaves no `ConfigMap` or Secret in the control namespace. `aps deploy --cleanup audit` of the reduced program reports exactly the dropped objects, changes none of them and removes the first controller's access. `--cleanup enforce` deletes exactly those, keeps the rest with their UIDs, and leaves alone a `ConfigMap` that only copied the program's labels. Deploying the first program again restores its objects | (deployment without stored state) |
+| `collision::a_claimed_object_cannot_be_claimed_by_another_domain` | The registry is bootstrapped for two domains. `aps fleet transition` of `cnpg-owner` commits and claims `default/api-config`. `aps fleet transition` of the CNPG initial release, another domain declaring the same `ConfigMap`, then fails with `new target collides with a protected claim`. The registry object, every object in the control and workload namespaces, the owner's `ConfigMap` and every metadata database row are unchanged. The contender has no transition and no writer | Deploy a second domain claiming the same object |
+| `collision::a_claimed_object_cannot_be_claimed_by_another_domain` (preview) | The owner's deployment identity approves live preview of its one `ConfigMap`. Under a hold that denies every registry update by the deployer, `aps fleet transition` of the owner runs the preview and is refused at its reservation. The registry state and every `ServiceAccount`, `ConfigMap`, Secret, Service, Deployment, Role and RoleBinding in the control and workload namespaces keep their UID and resourceVersion, and `api-config` does not exist. The report records which metadata database tables the reservation wrote before its denied registry write. Without the hold, the committed report's `review.liveImpact` is `available`, observed `fresh-pre-reservation`, for exactly the approved target | (live preview is read-only; no §28 row) |
+| `credentials::the_runtime_credential_holds_exactly_its_declared_capabilities` | (a) Under a policy naming an image pull secret, `aps fleet transition` of the successor commits, and the controller and proxy Deployments it staged, and the proxy Pod, carry exactly that `imagePullSecrets` list | (platform image pull credentials) |
 | | (b) The token the kubelet projected into the running proxy's envoy container is read through the API server into memory only. A `TokenReview` authenticates it as the generation's runtime `ServiceAccount` with the proxy Pod's name and UID, and its claims name the same Pod and expire within the projection's lifetime | Exercise the runtime credential outside scope |
 | | (c) With that token, every capability the compiled plan declares succeeds (named get, filtered list and watch, dry-run patch and update). Unfiltered lists and watches, and a create under a name the plan does not declare, are denied. Each disclosed RBAC gap behaves as the compiler reports it: a dry-run patch and update of a field the program never sets, are allowed. A dry-run apply of every desired object succeeds. Reads in another namespace or of another name, RBAC reads, deletion, patches of the platform's trust and policy objects and token requests are denied. The run requires the demonstrated gaps to equal the declared ones | Exercise the runtime credential outside scope; Attempt a broader field patch within an allowed Deployment |
 | | (d) A `SubjectAccessReview` of every distinct request, for the user and groups the `TokenReview` returned, gives the same answer. It also allows the create of each declared name, which is not sent because those objects exist | Exercise the runtime credential outside scope |
@@ -183,7 +184,7 @@ denial, out-of-band edits and field-manager conflicts) are covered by
 covered by `cuenv task authorCompilerTest`
 (`packages/compiler/src/compiler.test.ts`). Fixture promotion is covered by
 `crates/release/tests/signatures.rs`: a correctly signed fixture release is
-refused by the same verification `aps deploy` runs.
+refused by the same verification `aps fleet transition` runs.
 
 ## Reproducibility
 
