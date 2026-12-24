@@ -5,7 +5,7 @@ capacity admission and the issued-executor binding. Selected sessions reconstruc
 the complete plan from the freshly verified release. Missing or inconsistent
 claims, review metadata, inventory, audit records or writer checkpoints block.
 
-`deploy` is the trusted deployment planner and transition reducer. It does not obtain credentials, run hooks, contact Kubernetes, verify signatures, or perform mutations. The `platform` executor runs this protocol with protected Kubernetes state and short-lived credentials; `aps deploy` verifies the release before invoking it. The protocol has no cloud-provider dependency.
+`deploy` is the trusted deployment planner and transition reducer. It does not obtain credentials, run hooks, contact Kubernetes, verify signatures, or perform mutations. The `platform` executor runs this protocol with protected Kubernetes state and short-lived credentials; `aps fleet transition` verifies the release before invoking it. The protocol has no cloud-provider dependency.
 
 Managed-resource creation and reconciliation support Server-Side Apply only, with strict server validation and a stable domain field manager. There is no client-side apply, merge-patch, strategic-merge-patch, full-object replacement or delete/recreate fallback. Force defaults to false. `<Controller force={...}>` supplies the controller default and each resource component can override it with its `force` prop. Compilation records the effective resource setting and derives an exact `force-apply:<Kind>/<namespace>/<name>` risk that the independent platform ceiling must accept. Force uses SSA ownership takeover while retaining strict validation and UID/resourceVersion preconditions; it never enables a replacement or deletion fallback. Kubernetes records no field manager for an apply that sets no field, so a resource that declares nothing beyond its identity (a bare `ServiceAccount`, for example) is applied with the annotation `apsides.dev/managed: "true"`; ownership is proved from that record. Explicit lifecycle deletion remains UID/resourceVersion-preconditioned. Protected protocol records use conditional state updates to serialize transitions; these are deployment coordination, not an alternative resource reconciliation engine.
 
@@ -38,8 +38,8 @@ the platform trust policy. `aps verify-release` runs the same release checks
 offline. Neither reads test results from the release; per-program behaviour is
 checked by `aps test` before signing.
 
-`aps deploy` binds the deployment to the reviewed surface. Release verification
-(`release::read_release`, run by both `aps verify-release` and `aps deploy`)
+`aps fleet transition` binds the deployment to the reviewed surface. Release verification
+(`release::read_release`, run by both `aps verify-release` and `aps fleet transition`)
 recomputes `surface.json` from the release's trusted IR with
 `compiler_core::surface::derive_surface` and requires the release's recorded
 `surface.json` digest to equal `compiler_core::digest` of that fresh
@@ -49,7 +49,7 @@ differently (e.g. pretty-printed) is rejected too, never only a semantically
 different one; see `crates/release/tests/signatures.rs`'s
 `tampered_surface_document_is_rejected_even_when_resigned` and
 `noncanonical_surface_document_is_rejected_even_when_semantically_equal`.
-`aps deploy` also, independently, recomputes the same surface digest from the
+`aps fleet transition` also, independently, recomputes the same surface digest from the
 verified release's own IR and requires it to equal both the release's
 recorded `surface.json` digest and the `surfaceDigest` the reviewed,
 authenticated metadata carries (see [the review contract](/reference/review-contract/)),
@@ -63,4 +63,4 @@ metadata against a fresh projection of the plan, so a surface that changed
 after review is refused there too, with no separate surface-specific resume
 check.
 
-The artifact verifier enforces provenance/signatures and digest-bound OCI integrity; the platform adapter enforces policy identities, bounded credentials, protected CAS and API UID preconditions. The generation proxy provides the writer-quiescence boundary. Exact Apsides Role checks do not establish total effective authority in the presence of additive platform RBAC. The [acceptance suite](/reference/acceptance/) exercises this lifecycle through `aps deploy` on kind, including a stop after each stored phase, lost termination evidence and cleanup refusals; its reference lists exactly which interruption points it proves. Within-phase interruption, executor takeover, production workflow integration, operational recovery and independent final review remain open; see STATUS.md.
+The artifact verifier enforces provenance/signatures and digest-bound OCI integrity; the platform adapter enforces policy identities, bounded credentials, protected CAS and API UID preconditions. The generation proxy provides the writer-quiescence boundary. Exact Apsides Role checks do not establish total effective authority in the presence of additive platform RBAC. The [acceptance suite](/reference/acceptance/) exercises this lifecycle through `aps fleet transition` on kind, including a stop after each stored phase, lost termination evidence and cleanup refusals; its reference lists exactly which interruption points it proves. Within-phase interruption, executor takeover, production workflow integration, operational recovery and independent final review remain open; see STATUS.md.

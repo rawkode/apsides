@@ -3,6 +3,35 @@ title: Inventory, prune and upgrades
 description: The metadata, lifecycle policies and authority used across controller generations.
 ---
 
+## With `aps deploy`
+
+Nothing is recorded. The controller puts two labels on every object it applies,
+`apsides.dev/program` and `apsides.dev/program-namespace`, and an annotation with
+the `deletionPolicy` when the program chose one. After the new controller has
+applied its whole program, `aps deploy` lists every type the cluster serves by
+those labels. An object is dropped when this program's controller applied it, the
+new program does not declare it, and no other object owns it. A copied label is
+not enough, because Kubernetes records who applied an object.
+
+`--cleanup audit`, the default, reports dropped objects and changes none of them.
+`--cleanup enforce` deletes them in the reverse of the order they are applied in,
+and waits for each to be gone. It keeps, and reports:
+
+- an object whose policy is `orphan`; and
+- a `Namespace`, `PersistentVolumeClaim` or `CustomResourceDefinition`, whose
+  deletion destroys data, unless its own policy is `delete`.
+
+The cluster is read again every time, so an object that an audit reported or an
+interrupted job left is found by the next deployment. An object applied before
+these labels existed is not. A deletion applies only to the object as it was
+read, and stops when another job has deployed a newer build. A deletion that
+fails is reported and fails the command; the program itself stays deployed.
+
+The access of earlier controllers is not part of the program, so either mode
+removes it.
+
+The rest of this page is about `aps fleet`.
+
 Upgrades need the identity and lifecycle policy of previously managed resources.
 They do not need the previous resource manifests, TypeScript source, compiled IR
 or historical OCI artifact.

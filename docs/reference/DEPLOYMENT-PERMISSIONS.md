@@ -1,6 +1,22 @@
 # Deployment permissions
 
-Upgrades run through privileged CI with `aps deploy`. CI owns generation-specific Roles and RoleBindings, controller image deployment, activation and old-writer retirement. The controller applies and deletes the program's objects. It receives its compiled, approved reconciliation capabilities; upgrading does not require granting it deployment powers. `aps compile` writes those capabilities as `rbac.json`: a Role in each namespace and a ClusterRole for cluster-wide access, covering the program's resources, inputs, reactions and handlers. The deployer creates generation-specific copies of the same rules.
+`aps deploy` and `aps fleet` need different access.
+
+## `aps deploy`
+
+The controller holds what its own program needs and nothing else: no access to delete, and none to the control namespace's data. `aps compile` writes the full set the protected protocol grants as `rbac.json`; `aps deploy` leaves out the parts that read and write that protocol's records.
+
+The job that deploys needs:
+
+- `get`, `create` and `patch` on the controller's Deployment, `ServiceAccount`, Roles and RoleBindings, and on a ClusterRole and ClusterRoleBinding for a program with cluster-wide objects or access;
+- every permission it hands to the controller, or `escalate` and `bind`, because Kubernetes refuses to let anyone grant what they do not hold;
+- `list` on every type, to find dropped objects by their labels. Only metadata is requested, so no Secret value is read. A type the job may not list is named in the report under `notChecked`;
+- `delete` on what `--cleanup enforce` should delete, and on the access of earlier builds; and
+- `get` and `list` on pods and `get` on their logs, to say why a controller does not start.
+
+## The protected protocol
+
+Fleet upgrades run through privileged CI with `aps fleet transition`. CI owns generation-specific Roles and RoleBindings, controller image deployment, activation and old-writer retirement. The controller applies and deletes the program's objects. It receives its compiled, approved reconciliation capabilities; upgrading does not require granting it deployment powers. `aps compile` writes those capabilities as `rbac.json`: a Role in each namespace and a ClusterRole for cluster-wide access, covering the program's resources, inputs, reactions and handlers. The deployer creates generation-specific copies of the same rules.
 
 An upgrade that deletes objects adds a second Role, `<service-account>-removals`, in each namespace concerned (a ClusterRole for cluster-wide objects). It allows `get` and `delete` on exactly those names, within the separate cleanup ceiling. The deployer binds it just before activation and unbinds it when the transition commits, so the controller's lasting access never includes deletion of objects it no longer declares. The unbound Role stays behind, like those of a retired generation.
 

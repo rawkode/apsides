@@ -344,8 +344,8 @@ contents never appear in it.
 In a pull request, `aps diff` reports added, removed and changed handlers and
 outputs, and added and removed egress rows. The `egress.added` and `handlers.added` policy rules
 require approval for new egress or new handlers; see
-[Surface diff in CI](/guides/surface-diff/). At deploy time the review lists the
-same sections next to permissions and Secret reads, and `aps deploy` refuses a
+[Surface diff in CI](/guides/surface-diff/). In a fleet deployment the review lists the
+same sections next to permissions and Secret reads, and `aps fleet` refuses a
 release whose surface digest differs from the reviewed one; see
 [Build and deploy](/guides/build-and-deploy/).
 

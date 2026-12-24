@@ -49,7 +49,7 @@ bound again before lifecycle work resumes.
 Use the same verified artifact and executor for the supported resize path:
 
 ```sh
-aps deploy --transition TRANSITION_ID --capacity resize
+aps fleet transition --transition TRANSITION_ID --capacity resize
 ```
 
 Resize cannot create a transition, change a committed deployment, cancel an

@@ -11,7 +11,7 @@ Kubernetes operations.
   <div><strong>Authoring</strong><span><code>@apsides/kubernetes</code> builds a domain, resources, observations, reactions and event handlers.</span></div>
   <div><strong>Compiler</strong><span>Bun, Oxc, Rolldown, isolated QuickJS evaluation and Rust validation emit canonical IR.</span></div>
   <div><strong>Release</strong><span>A native binary, OCI image, SBOM, compiler closure and signed provenance are bound together.</span></div>
-  <div><strong>Runtime</strong><span>A generation-specific controller reconciles only its approved plan through a constrained proxy.</span></div>
+  <div><strong>Runtime</strong><span>A controller applies the graph compiled into its own image, with access to nothing else.</span></div>
 </div>
 
 ## Build-time TSX
@@ -58,19 +58,30 @@ hosts, `writeOutput` to its declared outputs, and `log`. Handler output writes
 use their own field manager and the same authority checks as reconciler
 writes.
 
-Each controller generation receives only its approved runtime capabilities.
-Privileged CI owns Roles, RoleBindings, the controller image, activation and
-retirement of the previous writer. A generation-specific proxy and protected
-coordination records form the writer-quiescence boundary.
+The graph is in the image, so a controller needs nothing from the cluster but
+its own `ServiceAccount`. `aps deploy` creates that account and Roles that cover
+the graph, one set per build, and replaces the previous controller: its pod is
+gone before the next one starts. The controller writes no record of what it did.
+Each object carries the program's labels and the controller's field manager
+instead, and a controller leaves alone an object that its program did not apply.
+
+It cannot delete what a newer program dropped, because its access covers its own
+graph only. `aps deploy` does that with the job's access; see
+[Inventory, prune and upgrades](/concepts/inventory-prune-upgrades/).
+
+`aps fleet` runs a protected protocol instead. Each generation receives its
+approved capabilities from protected records, and a generation-specific proxy
+and those records form the writer-quiescence boundary.
 
 The generated controller reads the filesystem only during a short, synchronous
-startup. It reads its startup configuration, the proxy client identity (or the
-fixture kubeconfig) and `/etc/resolv.conf`, converts them into in-memory
+startup. It reads its service account (under `aps fleet` its startup
+configuration and proxy client identity, in a test the fixture kubeconfig) and `/etc/resolv.conf`, converts them into in-memory
 values, and sizes the async runtime from the cgroup-aware CPU count. It then
-applies a deny-all Landlock ruleset on the main thread while no other thread
+applies a Landlock ruleset that denies everything but re-reading the service
+account token, which Kubernetes rotates, on the main thread while no other thread
 exists, and only afterwards starts the V8 platform and the tokio runtime, whose
-threads inherit the restriction. The production Kubernetes client reaches the
-proxy Service by hostname through a `hickory-resolver` connector configured
+threads inherit the restriction. The Kubernetes client reaches its
+server by hostname through a `hickory-resolver` connector configured
 from the `resolv.conf` contents read before lockdown, so reconnects never
 open a file. V8's random number generators are seeded from the `getrandom(2)`
 system call rather than `/dev/urandom`.
@@ -97,6 +108,8 @@ Force transfers SSA field ownership. It does not bypass object UID checks,
 adoption approval, lifecycle policy, finalizers or old-writer termination.
 
 ## Persistence boundaries
+
+`aps deploy` stores nothing. The rest of this section is about `aps fleet`.
 
 Resource history belongs in immutable metadata-only inventory through the
 `InventoryStore` trait. Review metadata, claims and transition audit records use
@@ -126,7 +139,7 @@ See
 | `coordination` | typed immutable stores for claims, transition audits and review metadata |
 | `cli` | `aps` build, verification and deployment commands |
 | `test-cluster` | `aps test --cluster`: generated reactor cases on a disposable kind cluster |
-| `acceptance` | the acceptance suite: the CNPG examples deployed with `aps deploy` on kind |
+| `acceptance` | the acceptance suite: the CNPG examples deployed with `aps fleet transition`, and `aps deploy`, on kind |
 
 Internal packages use role names without product prefixes. The current executable
 is `aps`, and the authoring package is `@apsides/kubernetes`.

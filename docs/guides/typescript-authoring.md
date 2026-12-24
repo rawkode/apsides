@@ -570,6 +570,9 @@ Controller `force` and `prune` options set defaults. Resources may override
 `force` and `deletionPolicy` independently. Force requests SSA field ownership
 takeover subject to policy; it does not bypass adoption or UID checks. A removed
 resource's previous deletion policy controls whether cleanup deletes or orphans it.
+Without either option, `aps deploy --cleanup enforce` deletes a dropped object
+unless it is a `PersistentVolumeClaim`, `Namespace` or `CustomResourceDefinition`,
+and `aps fleet` orphans it.
 
 ## Compiler-owned metadata
 

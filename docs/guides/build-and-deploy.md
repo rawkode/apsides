@@ -18,7 +18,7 @@ running the deployment protocol.
 | `aps test --cluster` | every generated reactor case of a fixture release, run against its controller on a disposable, egress-denied kind cluster | production image behaviour, application behaviour or release trust |
 | `aps verify` | local artifact integrity and recomputed plan | trusted release provenance |
 | `aps verify-release` | release integrity and signed provenance under a trust policy, offline | platform admission or live cluster behaviour |
-| `aps deploy` | the same release checks, then authorized, resumable lifecycle execution | application workload readiness |
+| `aps deploy` | release integrity, and signed provenance with `--trust-policy`; then a running controller that applied the whole program | application workload readiness |
 
 ## Compile and build
 
@@ -241,9 +241,8 @@ OCI packaging is optional distribution. `aps build` produces an OCI archive
 as part of its current complete artifact, but upgrades do not use historical
 OCI retrieval as their state store.
 
-`aps deploy` verifies payload integrity and signed provenance against the
-platform trust policy before checking live permissions and executing the
-lifecycle. `aps verify-release` runs the same release checks without a cluster,
+`aps verify-release` checks a release's integrity and signature without a
+cluster,
 so a signing workflow can check a release before handing it to deployment. A
 release carries no test results: run `aps test` for the program before signing
 it.
@@ -260,15 +259,15 @@ CI workload. On GitHub Actions, `actions/attest-build-provenance` with
 bundle; copy the file its `bundle-path` output names into the release. Any
 signer works as long as the subject name is exactly `release.json`.
 
-Apsides never signs and runs no external program to verify: `aps deploy` and
-`aps verify-release` verify the bundle in-process and offline against the
+Apsides never signs and runs no external program to verify: `aps deploy`,
+`aps fleet` and `aps verify-release` verify the bundle in-process and offline against the
 trusted root in the platform trust policy.
 
 ### Trust policy
 
-The platform stores one trust policy per domain (see
-[platform contract](/reference/platform-contract/)); `aps verify-release
---trust-policy` reads the same document from a file:
+`aps deploy` and `aps verify-release` read the trust policy from the file given
+as `--trust-policy`. For `aps fleet` the platform stores one per domain (see
+[platform contract](/reference/platform-contract/)):
 
 ```json
 {
@@ -314,12 +313,68 @@ release's own repository is read at the commit being released, so its digest
 changes with every release; sign from a reusable workflow in a separate
 repository, called at a pinned commit, so one policy covers every release.
 
+`aps verify-release` reports which of the two transparency checks applied.
+
+## Deploy
+
+```sh
+aps deploy --artifact path/to/release --trust-policy trust-policy.json
+```
+
+The controller image named in the release must be in a registry the cluster can
+pull from. `--image-pull-secret` names a Secret in the control namespace for a
+private one. Every namespace the program uses, and its control namespace, must
+exist: the controller needs a role in each before it starts.
+
+The command connects as the job's own Kubernetes identity (`KUBECONFIG`, or the
+service account inside a cluster) and then:
+
+1. checks the release, the server version and that the cluster serves every
+   type the program uses. A type the program itself defines is exempt;
+2. creates a `ServiceAccount`, Roles and bindings that cover the compiled graph,
+   under a name that only this build has, and points the controller's Deployment
+   at them. The previous controller stops before the new one starts;
+3. waits up to `--timeout` seconds until the controller reports that it applied
+   the whole program. If it does not, the command fails with what the controller
+   said last, and cleans up nothing; and
+4. cleans up. `--cleanup audit`, the default, reports what the program no longer
+   declares. `--cleanup enforce` deletes it. See
+   [Inventory, prune and upgrades](/concepts/inventory-prune-upgrades/) for what
+   counts as dropped and what is kept.
+
+It prints a JSON report and stores nothing on the cluster. Deploying an older
+release again is a rollback. The controller refuses to change an object that
+something else created, and says so in its log; there is no way to take one over
+yet. A program that `aps fleet` runs is refused.
+
+When a Secret that a rollout depends on changes, dependents restart on its new
+`resourceVersion`. The controller has no stored key to hash the values with, so
+rewriting a Secret with equal values also restarts them.
+
+[Deployment permissions](/reference/deployment-permissions/) lists the access the
+job needs. An immutable OCI reference works in place of `--artifact`:
+
+```sh
+aps deploy --artifact-reference path/to/immutable-reference.json
+```
+
+It still goes through the same checks, and does not authorize tags or make OCI
+mandatory. Registry credentials and an extra CA come only from
+`APSIDES_REGISTRY_HOST`, `APSIDES_REGISTRY_USERNAME`,
+`APSIDES_REGISTRY_PASSWORD` and `APSIDES_REGISTRY_CA`; without credentials the
+registry is accessed anonymously.
+
+## The protected protocol
+
+The rest of this page is about `aps fleet`, which keeps protected records on the
+cluster and in a database. `aps fleet transition` runs the protocol for one
+release.
+
 The policy digest recorded when a release is staged is the digest of this
 document as stored, and activation refuses a policy that changed in between,
 so change a domain's trust policy only when no deployment is staged.
-`aps verify-release` reports which of the two transparency checks applied.
 
-`aps deploy` also binds the deployment to the exact surface that was
+`aps fleet` also binds the deployment to the exact surface that was
 reviewed: it independently recomputes the deployment surface from the
 verified release's own IR and requires that digest to equal both the
 release's recorded `surface.json` digest and the `surfaceDigest` the
@@ -329,29 +384,13 @@ flag. This also covers a resumed transition: resume revalidates the exact
 authenticated review metadata against a fresh projection of the plan, so a
 surface that changed after review is refused there too.
 
-## Deployment inputs
+### Deployment inputs
 
-`aps deploy` reads `dist/apsides` by default or accepts exactly one current
-artifact source:
-
-```sh
-aps deploy --artifact path/to/verified-release
-# or
-aps deploy --artifact-reference path/to/immutable-reference.json
-```
-
-An immutable reference resolves the new release with the built-in OCI registry
-client and still performs complete trust-policy verification. It does not
-authorize tags or make OCI mandatory. Registry credentials and an extra CA come
-only from `APSIDES_REGISTRY_HOST`, `APSIDES_REGISTRY_USERNAME`,
-`APSIDES_REGISTRY_PASSWORD` and `APSIDES_REGISTRY_CA`; without credentials the registry is accessed
-anonymously.
-
-The trusted CI job must also provide:
+The trusted CI job must provide:
 
 - Kubernetes authentication for an HTTPS API endpoint whose server version is
   at least the domain's `minKubernetesVersion` (`1.34` unless the program
-  raises it); `aps deploy` reads the server's discovery version and refuses an
+  raises it); `aps fleet` reads the server's discovery version and refuses an
   older server before any lifecycle work;
 - platform trust, policy ceiling, generation identity and proxy qualification;
 - an executor identity, supplied explicitly for trusted local jobs or derived
@@ -364,7 +403,7 @@ storage. `APSIDES_INVENTORY_DATABASE` must be an absolute path:
 
 ```sh
 export APSIDES_INVENTORY_DATABASE=/absolute/path/on/persistent-storage/inventory.db
-aps deploy --artifact path/to/verified-release
+aps fleet transition --artifact path/to/verified-release
 ```
 
 Do not use an ephemeral CI filesystem as durable inventory. Connection values
@@ -387,7 +426,7 @@ already-committed retry performs no live preview. See the
 [deployment review contract](/reference/review-contract/) for evidence limits;
 the acceptance suite runs a live preview of one absent `ConfigMap`.
 
-## What privileged CI owns
+### What privileged CI owns
 
 The deployer creates generation-specific Roles and RoleBindings, deploys the
 new controller image, activates it, and retires the previous writer. The runtime
@@ -395,10 +434,10 @@ controller receives only approved reconciliation capabilities. Kubernetes RBAC
 is additive, so exact checks of Apsides-owned Roles do not prove total effective
 authority on a cluster.
 
-## Current deployment boundary
+### Current deployment boundary
 
 The [acceptance suite](/reference/acceptance/) deploys signed releases of the
-examples with `aps deploy` on disposable kind clusters: install, ceiling
+examples with `aps fleet transition` on disposable kind clusters: install, ceiling
 rejection, upgrade with writer quiescence and identity retirement, resume after
 each stored phase, finalizer-delayed cleanup and replacement-UID refusal. It is
 not production acceptance. Persistent volume recovery, within-phase

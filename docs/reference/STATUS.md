@@ -178,14 +178,18 @@ its jobs complete on the candidate under review.
   recomputes the surface from the release's IR and rejects a differing or
   non-canonical document even when re-signed. Review metadata
   (`apsides.dev/review-metadata/v3`) carries `surfaceDigest` and the
-  `handlers`/`egress`/`outputs` catalogs, and `aps deploy` requires the
+  `handlers`/`egress`/`outputs` catalogs, and `aps fleet` requires the
   recomputed surface digest to equal both the release's and the reviewed one.
 - `aps deploy` and live preview require the server's discovery version to be at
   least the domain's `minKubernetesVersion` (default `1.34`); they do not pin
   one exact server version. The absent-only conditional create contract remains
   qualified on v1.34.3 only.
-- `aps deploy` accepts a release only after checking payload integrity and
-  signed provenance against the platform trust policy. `aps verify-release` runs
+- `aps deploy` installs a controller that carries its own graph and stores
+  nothing on the cluster. It checks payload integrity always and signed
+  provenance when given `--trust-policy`. `--cleanup audit` reports what the
+  program no longer declares and `--cleanup enforce` deletes it. This departs
+  from the specification, which still describes the protected protocol; that
+  protocol now runs only under `aps fleet`, which requires the signature. `aps verify-release` runs
   the same checks offline. Both refuse fixture releases, and unit tests confirm
   that a correctly signed fixture release is still refused.
 - Per-program behaviour is checked by `aps test`, which belongs in the signing
@@ -308,8 +312,8 @@ at six stages, including Pod replacement and rollback. Helm retains ownership
 of the releases. The ConfigMap compiled by Apsides must survive their removal.
 
 The [acceptance suite](ACCEPTANCE.md) is configured in CI to deploy signed
-releases of the CNPG examples and a handler program with the public
-`aps deploy` on single-node kind clusters with a synthetic signer. Its reference lists each check and the §28
+releases of the CNPG examples and a handler program with
+`aps fleet transition`, and the cluster-wide pair also with `aps deploy`, on single-node kind clusters with a synthetic signer. Its reference lists each check and the §28
 row it answers. The main scenarios cover the following behaviors.
 
 - the upgrade scenario rejects a successor above the ceiling before any
@@ -345,7 +349,7 @@ row it answers. The main scenarios cover the following behaviors.
   Kubernetes v1.34.3 run exercised the generated controller and read the
   startup flags from two replicas. The local mTLS endpoint and partial
   Landlock enforcement leave signed kind qualification open.
-- the phase, uncertain-writer and cleanup scenarios stop `aps deploy` after each
+- the phase, uncertain-writer and cleanup scenarios stop `aps fleet transition` after each
   stored phase and resume it, block activation after the predecessor's
   termination evidence is lost, run last-type cleanup through an unresolved
   finalizer and refuse a replacement UID. They stop runs with admission-policy
