@@ -510,7 +510,7 @@ async fn subsecond_clock_checks_preserve_elapsed_time_through_an_invalid_reading
 async fn forward_clock_jump_seen_by_readiness_survives_clock_faults_and_correction() -> TestResult {
     let f = Fixture::new(START + TTL_SECONDS, false)?;
     let mut runtime = f.runtime()?;
-    runtime.config.poll_interval_millis = MAX_POLL_MILLIS;
+    runtime.pace.poll_interval = Duration::from_millis(MAX_POLL_MILLIS);
     let wall = UNIX_EPOCH + Duration::from_secs(START.try_into()?);
     let start = Instant::now();
     set_time(&runtime, start, wall)?;
@@ -708,7 +708,7 @@ async fn readiness_expires_without_waiting_for_the_next_watch_poll() -> TestResu
     let expires = Timestamp::now().as_second() + 3;
     let f = Fixture::new(expires, false)?;
     let mut runtime = f.runtime()?;
-    runtime.config.poll_interval_millis = MAX_POLL_MILLIS;
+    runtime.pace.poll_interval = Duration::from_millis(MAX_POLL_MILLIS);
     drive(&runtime, async {
         wait_for(&runtime, |s| {
             s["phase"] == "ready" && f.state().is_ok_and(|state| state.watches == 1)
@@ -734,7 +734,7 @@ async fn capacity_age_ends_readiness_before_the_signed_projection_expires() -> T
         .projection_observed_at("33", signed_expiry, now - 298)?;
     f.state()?.objects.insert(PROFILE_NAME.into(), projection);
     let mut runtime = f.runtime()?;
-    runtime.config.poll_interval_millis = MAX_POLL_MILLIS;
+    runtime.pace.poll_interval = Duration::from_millis(MAX_POLL_MILLIS);
     drive(&runtime, async {
         wait_for(&runtime, |s| {
             s["phase"] == "ready" && f.state().is_ok_and(|state| state.watches == 1)

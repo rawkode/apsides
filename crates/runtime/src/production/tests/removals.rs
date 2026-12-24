@@ -86,8 +86,9 @@ async fn run(
     responses.extend(replies);
     let (client, calls) = wire(responses);
     let controller = controller(plan, activation, client)?;
-    let verified = controller.authority.verify(plan).await?;
-    let conditions = controller.remove_approved(&verified).await?;
+    let authority = authority_of(&controller)?;
+    let verified = authority.verify(plan).await?;
+    let conditions = controller.remove_approved(authority, &verified).await?;
     let calls = calls.lock().map_err(|_| "calls mutex is poisoned")?;
     Ok((conditions, calls[2..].to_vec()))
 }

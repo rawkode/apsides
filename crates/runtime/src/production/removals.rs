@@ -1,7 +1,10 @@
 //! Deleting the objects the program no longer declares, as approved in the
 //! activation. See `platform::removal` for who decides and who confirms.
 
-use super::{ProductionController, RuntimeCondition, RuntimeError, VerifiedActivation, kind_order};
+use super::{
+    ProductionController, RuntimeAuthority, RuntimeCondition, RuntimeError, VerifiedActivation,
+    kind_order,
+};
 use std::sync::atomic::Ordering;
 
 impl ProductionController {
@@ -11,6 +14,7 @@ impl ProductionController {
     /// definition, for example.
     pub(super) async fn remove_approved(
         &self,
+        authority: &RuntimeAuthority,
         verified: &VerifiedActivation,
     ) -> Result<Vec<RuntimeCondition>, RuntimeError> {
         let mut removals: Vec<_> = verified.state().approved_removals.iter().collect();
@@ -20,7 +24,7 @@ impl ProductionController {
             removals.chunk_by(|left, right| kind_order(&left.kind) == kind_order(&right.kind))
         {
             for removal in group {
-                let reason = match self.remove_one(removal).await {
+                let reason = match self.remove_one(authority, removal).await {
                     Ok(true) => continue,
                     Ok(false) => "removal-pending",
                     Err(error @ RuntimeError::Platform(platform::Error::Inactive)) => {
@@ -44,11 +48,15 @@ impl ProductionController {
     }
 
     /// Whether the object is gone.
-    async fn remove_one(&self, removal: &platform::ApprovedRemoval) -> Result<bool, RuntimeError> {
+    async fn remove_one(
+        &self,
+        authority: &RuntimeAuthority,
+        removal: &platform::ApprovedRemoval,
+    ) -> Result<bool, RuntimeError> {
         if self.terminating.load(Ordering::Acquire) {
             return Err(RuntimeError::Terminating);
         }
-        let Some(live) = self.authority.removal_target(removal).await? else {
+        let Some(live) = authority.removal_target(removal).await? else {
             return Ok(true);
         };
         if live.metadata.deletion_timestamp.is_some() {
@@ -59,8 +67,8 @@ impl ProductionController {
         if self.terminating.load(Ordering::Acquire) {
             return Err(RuntimeError::Terminating);
         }
-        self.authority.remove(&self.plan, removal, &live).await?;
-        Ok(self.authority.removal_target(removal).await?.is_none())
+        authority.remove(&self.plan, removal, &live).await?;
+        Ok(authority.removal_target(removal).await?.is_none())
     }
 }
 

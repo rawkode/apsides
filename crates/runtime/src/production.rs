@@ -12,6 +12,7 @@ use std::{
 use base64::Engine as _;
 use compiler_core::{
     CompiledPlan, InputMode, InputSnapshot, Resource, RolloutKey, RolloutOutcome, evaluate_rollout,
+    kind_order,
 };
 use deploy::{ResourceIdentity, RuntimeObservation};
 use hickory_resolver::config::{NameServerConfig, ResolverConfig};
@@ -39,7 +40,12 @@ use crate::{
     validate_image_volumes,
 };
 
+mod in_cluster;
 mod removals;
+
+pub(crate) use in_cluster::{
+    InClusterFiles, SERVICE_ACCOUNT_DIR, read_in_cluster_files, run_in_cluster,
+};
 
 const MAX_DIAGNOSTIC_CONDITIONS: usize = 256;
 const MAX_POLL_MILLIS: u64 = 30_000;
@@ -51,6 +57,46 @@ const ENVIRONMENT_HOLD: &str = "environment-projection-invalid";
 #[serde(rename_all = "camelCase")]
 pub enum ApiAccess {
     Proxy,
+}
+
+/// The names a controller reports itself under.
+#[derive(Clone)]
+struct RunIdentity {
+    domain: String,
+    build: String,
+    generation: String,
+}
+
+impl RunIdentity {
+    fn protected(binding: &RuntimeBinding) -> Self {
+        Self {
+            domain: binding.domain_id.clone(),
+            build: binding.build_digest.clone(),
+            generation: binding.generation_id.clone(),
+        }
+    }
+}
+
+/// How often the controller polls, retries and writes.
+#[derive(Clone, Copy)]
+struct Pace {
+    poll_interval: Duration,
+    base_backoff: Duration,
+    max_backoff: Duration,
+    min_mutation_interval: Duration,
+}
+
+/// Platform records that a protected controller acts under. Without them the
+/// controller answers only to the graph it was built with.
+struct Protection {
+    authority: RuntimeAuthority,
+    binding: RuntimeBinding,
+}
+
+/// What a protected controller may write in one cycle, and what it has written.
+struct Claims<'a> {
+    verified: &'a VerifiedActivation,
+    inventory: &'a mut Versioned<RuntimeInventory>,
 }
 
 const PROXY_CA_PATH: &str = "/etc/apsides/proxy/ca.crt";
@@ -231,13 +277,13 @@ struct Diagnostics {
 }
 
 impl Diagnostics {
-    fn new(binding: &RuntimeBinding, lockdown: LockdownState) -> Self {
+    fn new(identity: RunIdentity, lockdown: LockdownState) -> Self {
         Self {
             snapshot: RwLock::new(DiagnosticSnapshot {
                 schema_version: "apsides.dev/runtime-status/v1",
-                domain: binding.domain_id.clone(),
-                build_digest: binding.build_digest.clone(),
-                generation: binding.generation_id.clone(),
+                domain: identity.domain,
+                build_digest: identity.build,
+                generation: identity.generation,
                 lockdown,
                 phase: DiagnosticPhase::Starting,
                 projection_deadline: None,
@@ -392,9 +438,10 @@ impl Diagnostics {
 pub(crate) struct ProductionController {
     projection_clock: Arc<ProjectionClock>,
     plan: CompiledPlan,
-    config: ProductionConfig,
+    identity: RunIdentity,
+    pace: Pace,
     kube: KubeRuntimeClient,
-    authority: RuntimeAuthority,
+    protection: Option<Protection>,
     diagnostics: Arc<Diagnostics>,
     terminating: Arc<AtomicBool>,
     last_mutation: Mutex<Option<Instant>>,
@@ -678,6 +725,44 @@ pub(crate) async fn run_production(
     .await
 }
 
+async fn run_production_with_client(
+    plan: &CompiledPlan,
+    config: ProductionConfig,
+    client: Client,
+    resolv_conf_contents: &str,
+    handlers: &'static [(&'static str, &'static str)],
+    lockdown: LockdownState,
+) -> Result<(), RuntimeError> {
+    let authority = RuntimeAuthority::new(
+        client.clone(),
+        &config.control_namespace,
+        config.binding.clone(),
+    )?;
+    let setup = Setup {
+        identity: RunIdentity::protected(&config.binding),
+        pace: Pace {
+            poll_interval: Duration::from_millis(config.poll_interval_millis),
+            base_backoff: Duration::from_millis(config.base_backoff_millis),
+            max_backoff: Duration::from_millis(config.max_backoff_millis),
+            min_mutation_interval: Duration::from_millis(config.min_mutation_interval_millis),
+        },
+        diagnostics_bind: config.diagnostics_bind,
+        protection: Some(Protection {
+            authority,
+            binding: config.binding,
+        }),
+    };
+    run_with_client(
+        plan,
+        setup,
+        client,
+        resolv_conf_contents,
+        handlers,
+        lockdown,
+    )
+    .await
+}
+
 /// Builds the `kube::Config` for the proxy connection entirely from
 /// already-in-memory data (see [`ProductionStartupFiles`]): `root_cert` as
 /// DER certificates, `auth_info.client_certificate_data`/`client_key_data`
@@ -710,21 +795,23 @@ fn valid_dns_label(value: &str) -> bool {
             .is_some_and(u8::is_ascii_alphanumeric)
 }
 
-async fn run_production_with_client(
+struct Setup {
+    identity: RunIdentity,
+    pace: Pace,
+    diagnostics_bind: SocketAddr,
+    protection: Option<Protection>,
+}
+
+async fn run_with_client(
     plan: &CompiledPlan,
-    config: ProductionConfig,
+    setup: Setup,
     client: Client,
     resolv_conf_contents: &str,
     handlers: &'static [(&'static str, &'static str)],
     lockdown: LockdownState,
 ) -> Result<(), RuntimeError> {
-    let authority = RuntimeAuthority::new(
-        client.clone(),
-        &config.control_namespace,
-        config.binding.clone(),
-    )?;
-    let diagnostics = Arc::new(Diagnostics::new(&config.binding, lockdown));
-    let listener = tokio::net::TcpListener::bind(config.diagnostics_bind)
+    let diagnostics = Arc::new(Diagnostics::new(setup.identity.clone(), lockdown));
+    let listener = tokio::net::TcpListener::bind(setup.diagnostics_bind)
         .await
         .map_err(|error| RuntimeError::Configuration(format!("diagnostics listener: {error}")))?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -736,7 +823,7 @@ async fn run_production_with_client(
         None
     } else {
         // `resolv_conf_contents` was already read once, before Landlock
-        // lockdown, by `read_production_startup_files` -- `HandlerRuntime::new`
+        // lockdown, by this mode's startup reader -- `HandlerRuntime::new`
         // itself never reads the file, only parses the contents it is
         // handed. See the Apsides v0.3 plan, Phase 5b review item 3 and
         // Phase 5c.
@@ -744,8 +831,8 @@ async fn run_production_with_client(
             plan,
             handlers,
             crate::handlers::handler_field_manager(&plan.ir.domain.id),
-            Duration::from_millis(config.base_backoff_millis),
-            Duration::from_millis(config.max_backoff_millis),
+            setup.pace.base_backoff,
+            setup.pace.max_backoff,
             Some(resolv_conf_contents),
         )?;
         runtime.seed_from_annotations(plan, &client).await;
@@ -760,13 +847,14 @@ async fn run_production_with_client(
             plan.ir.domain.budgets.max_concurrent_requests,
             &plan.ir.domain.id,
         ),
-        authority,
+        identity: setup.identity,
+        pace: setup.pace,
+        protection: setup.protection,
         diagnostics,
         terminating,
         last_mutation: Mutex::new(None),
         last_successful_apply: Mutex::new(BTreeMap::new()),
         handler_runtime,
-        config,
     };
     let result = controller.run(shutdown_rx).await;
     let _ = shutdown_tx.send(true);
@@ -816,7 +904,7 @@ impl ProductionController {
 
     async fn run(&self, mut shutdown: watch::Receiver<bool>) -> Result<(), RuntimeError> {
         let mut attempt = 0_u32;
-        let mut last_reason: Option<String> = None;
+        let mut last_conditions = None;
         let mut pending_trigger: Option<Instant> = None;
         loop {
             if *shutdown.borrow() {
@@ -832,35 +920,37 @@ impl ProductionController {
                     .await;
                 return Ok(());
             }
-            let Ok(activation) = self.authority.read_activation().await else {
-                self.retry(&mut attempt, "activation-unavailable", &mut shutdown)
-                    .await?;
-                continue;
-            };
-            match activation.value.status {
-                ActivationStatus::Draining => {
-                    self.diagnostics.clear_pending_trigger();
-                    if self.drain(activation).await.is_ok() {
-                        return Ok(());
-                    }
-                    self.retry(&mut attempt, "drain-publication-failed", &mut shutdown)
+            if let Some(protection) = &self.protection {
+                let Ok(activation) = protection.authority.read_activation().await else {
+                    self.retry(&mut attempt, "activation-unavailable", &mut shutdown)
                         .await?;
                     continue;
+                };
+                match activation.value.status {
+                    ActivationStatus::Draining => {
+                        self.diagnostics.clear_pending_trigger();
+                        if self.drain(protection, activation).await.is_ok() {
+                            return Ok(());
+                        }
+                        self.retry(&mut attempt, "drain-publication-failed", &mut shutdown)
+                            .await?;
+                        continue;
+                    }
+                    ActivationStatus::Inactive => {
+                        self.diagnostics.clear_pending_trigger();
+                        self.diagnostics
+                            .update(
+                                DiagnosticPhase::Inactive,
+                                CacheState::Pending,
+                                &[],
+                                Some("activation-inactive"),
+                                None,
+                            )
+                            .await;
+                        return Ok(());
+                    }
+                    ActivationStatus::Active => {}
                 }
-                ActivationStatus::Inactive => {
-                    self.diagnostics.clear_pending_trigger();
-                    self.diagnostics
-                        .update(
-                            DiagnosticPhase::Inactive,
-                            CacheState::Pending,
-                            &[],
-                            Some("activation-inactive"),
-                            None,
-                        )
-                        .await;
-                    return Ok(());
-                }
-                ActivationStatus::Active => {}
             }
 
             if let Some(enqueued) = pending_trigger.take() {
@@ -876,7 +966,7 @@ impl ProductionController {
                     continue;
                 }
             };
-            self.record_cycle(&conditions, &mut last_reason, deadline)
+            self.record_cycle(&conditions, &mut last_conditions, deadline)
                 .await;
             if !conditions.is_empty() {
                 self.wait_to_retry(&mut attempt, &mut shutdown).await?;
@@ -884,7 +974,7 @@ impl ProductionController {
             }
             attempt = 0;
 
-            let timeout = Duration::from_millis(self.config.poll_interval_millis);
+            let timeout = self.pace.poll_interval;
             tokio::select! {
                 _ = shutdown.changed() => {}
                 watched = self.kube.wait_for_named_change(&self.plan.ir.inputs, timeout) => {
@@ -946,7 +1036,11 @@ impl ProductionController {
     async fn active_cycle(
         &self,
     ) -> Result<(Vec<RuntimeCondition>, Option<ProjectionDeadline>), CycleControl> {
-        let verified = self.authority.verify(&self.plan).await.map_err(|error| {
+        let Some(protection) = &self.protection else {
+            return self.in_cluster_cycle().await;
+        };
+        let authority = &protection.authority;
+        let verified = authority.verify(&self.plan).await.map_err(|error| {
             if matches!(error, platform::Error::Inactive) {
                 CycleControl::Continue
             } else {
@@ -956,37 +1050,41 @@ impl ProductionController {
         self.check_environment()
             .await
             .map_err(|_| CycleControl::Retry(ENVIRONMENT_HOLD))?;
-        let mut previous = self
-            .authority
+        let mut previous = authority
             .read_inventory()
             .await
             .map_err(|_| CycleControl::Retry("inventory-unavailable"))?;
-        let key = self
-            .rollout_key(&verified)
+        let key = rollout_key(authority, &verified)
             .await
             .map_err(|_| CycleControl::Retry("rollout-key-unavailable"))?;
-        let cycle = self
-            .reconcile(key.as_ref(), &verified, &mut previous)
-            .await
-            .map_err(|error| match error {
-                RuntimeError::Platform(platform::Error::Inactive) => CycleControl::Continue,
-                RuntimeError::Terminating => CycleControl::Terminate,
-                RuntimeError::EnvironmentProjectionInvalid => CycleControl::Retry(ENVIRONMENT_HOLD),
-                _ => CycleControl::Retry("reconciliation-authority-failed"),
-            })?;
+        let mut claims = Some(Claims {
+            verified: &verified,
+            inventory: &mut previous,
+        });
+        let cycle =
+            self.reconcile(key.as_ref(), &mut claims)
+                .await
+                .map_err(|error| match error {
+                    RuntimeError::Platform(platform::Error::Inactive) => CycleControl::Continue,
+                    RuntimeError::Terminating => CycleControl::Terminate,
+                    RuntimeError::EnvironmentProjectionInvalid => {
+                        CycleControl::Retry(ENVIRONMENT_HOLD)
+                    }
+                    _ => CycleControl::Retry("reconciliation-authority-failed"),
+                })?;
         // An unchanged target can skip the write-time recheck entirely. Do
         // not publish a completed cycle or report Ready on stale evidence.
         self.check_environment()
             .await
             .map_err(|_| CycleControl::Retry(ENVIRONMENT_HOLD))?;
         let next = inventory_for(
-            &self.config.binding,
+            &protection.binding,
             &verified,
             cycle.observations,
             cycle.conditions.clone(),
             false,
         );
-        self.authority
+        authority
             .publish_inventory(&previous, &verified, next)
             .await
             .map_err(|_| CycleControl::Retry("inventory-publication-failed"))?;
@@ -1005,15 +1103,22 @@ impl ProductionController {
     async fn record_cycle(
         &self,
         conditions: &[RuntimeCondition],
-        last_reason: &mut Option<String>,
+        last_conditions: &mut Option<Vec<RuntimeCondition>>,
         deadline: Option<ProjectionDeadline>,
     ) {
         let reason = conditions
             .first()
             .map(|condition| condition.reason_code.clone());
+        // Without protected records, readiness is the only sign the deployment
+        // gets that the whole graph was applied.
+        let phase = if self.protection.is_none() && !conditions.is_empty() {
+            DiagnosticPhase::Degraded
+        } else {
+            DiagnosticPhase::Ready
+        };
         self.diagnostics
             .update(
-                DiagnosticPhase::Ready,
+                phase,
                 CacheState::Synchronized,
                 conditions,
                 reason.as_deref(),
@@ -1036,19 +1141,28 @@ impl ProductionController {
                 )
                 .await;
         }
-        if reason != *last_reason {
+        if last_conditions.as_deref() != Some(conditions) {
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "{}",
                 serde_json::json!({
-                    "domain": self.config.binding.domain_id,
-                    "build": self.config.binding.build_digest,
-                    "generation": self.config.binding.generation_id,
+                    "domain": self.identity.domain,
+                    "build": self.identity.build,
+                    "generation": self.identity.generation,
                     "status": if reason.is_some() { "degraded" } else { "ready" },
                     "reasonCode": reason.as_deref(),
+                    "blocked": conditions
+                        .iter()
+                        .map(|condition| {
+                            serde_json::json!({
+                                "resource": condition.resource_name,
+                                "reasonCode": condition.reason_code,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
                 })
             );
-            *last_reason = reason;
+            *last_conditions = Some(conditions.to_vec());
         }
     }
 
@@ -1079,14 +1193,12 @@ impl ProductionController {
     ) -> Result<(), RuntimeError> {
         self.diagnostics.errors.fetch_add(1, Ordering::Relaxed);
         let shift = (*attempt).min(16);
-        let exponential = self
-            .config
-            .base_backoff_millis
-            .saturating_mul(1_u64 << shift);
-        let capped = exponential.min(self.config.max_backoff_millis);
+        let exponential = self.pace.base_backoff.saturating_mul(1_u32 << shift);
+        let capped = u64::try_from(exponential.min(self.pace.max_backoff).as_millis())
+            .unwrap_or(MAX_BACKOFF_MILLIS);
         let jitter_bound = capped / 4 + 1;
         let jitter = (u64::from(*attempt).wrapping_mul(2_654_435_761)
-            ^ self.config.binding.generation_id.len() as u64)
+            ^ self.identity.generation.len() as u64)
             % jitter_bound;
         *attempt = attempt.saturating_add(1);
         tokio::select! {
@@ -1095,28 +1207,16 @@ impl ProductionController {
         }
     }
 
-    async fn rollout_key(
-        &self,
-        authority: &VerifiedActivation,
-    ) -> Result<Option<RolloutKey>, RuntimeError> {
-        if authority.state().rollout_key_id.is_none() {
-            return Ok(None);
-        }
-        let key = self.authority.load_rollout_key(authority).await?;
-        Ok(Some(RolloutKey {
-            id: key.id,
-            bytes: key.bytes.expose_secret().to_vec(),
-        }))
-    }
-
     async fn reconcile(
         &self,
         key: Option<&RolloutKey>,
-        verified: &VerifiedActivation,
-        inventory: &mut Versioned<RuntimeInventory>,
+        claims: &mut Option<Claims<'_>>,
     ) -> Result<CycleResult, RuntimeError> {
         let mut applied = BTreeSet::new();
-        let mut observations = validated_inventory_observations(inventory, verified)?;
+        let mut observations = match claims {
+            Some(claims) => validated_inventory_observations(claims.inventory, claims.verified)?,
+            None => BTreeMap::new(),
+        };
         let mut conditions = Vec::new();
         // The uid this very cycle's reconciler apply observed for each
         // handler output, keyed by the output's resource id -- NOT
@@ -1134,7 +1234,10 @@ impl ProductionController {
             .iter()
             .filter(|resource| resource.is("v1", "ConfigMap"))
         {
-            match self.apply(resource, &resource.desired, inventory).await {
+            match self
+                .apply(resource, &resource.desired, inventory_of(claims))
+                .await
+            {
                 Ok(observation) => {
                     if resource.handler_output {
                         output_uids.insert(resource.id.clone(), observation.uid.clone());
@@ -1174,40 +1277,24 @@ impl ProductionController {
             .collect();
         remaining.sort_by_key(|resource| kind_order(&resource.kind));
         for resource in remaining {
-            let mut desired = resource.desired.clone();
-            let mut reactions = self
-                .plan
-                .ir
-                .reactions
-                .iter()
-                .filter(|r| r.target == resource.id)
-                .peekable();
-            if reactions.peek().is_some() {
-                if reactions.any(|r| r.inputs.iter().any(|id| pending_inputs.contains(id))) {
+            let desired = if waits_for_handler(&self.plan, resource, &pending_inputs) {
+                Err("handler-output-pending".into())
+            } else {
+                let by_version = self.protection.is_none();
+                let snapshots = snapshots(&self.plan, &current, &applied, by_version);
+                with_revision(&self.plan, resource, &snapshots, key)?
+            };
+            let desired = match desired {
+                Ok(desired) => desired,
+                Err(reason_code) => {
                     conditions.push(RuntimeCondition {
-                        reason_code: "handler-output-pending".into(),
+                        reason_code,
                         resource_name: Some(resource.id.clone()),
                     });
                     continue;
                 }
-                let snapshots = snapshots(&self.plan, &current, &applied);
-                match evaluate_rollout(&self.plan, &resource.id, &snapshots, key)
-                    .map_err(|error| RuntimeError::Plan(error.to_string()))?
-                {
-                    RolloutOutcome::Ready { revision } => insert_revision(&mut desired, &revision)?,
-                    RolloutOutcome::Blocked {
-                        input_id: _,
-                        reason,
-                    } => {
-                        conditions.push(RuntimeCondition {
-                            reason_code: format!("input-{}", block_reason(&reason)),
-                            resource_name: Some(resource.id.clone()),
-                        });
-                        continue;
-                    }
-                }
-            }
-            match self.apply(resource, &desired, inventory).await {
+            };
+            match self.apply(resource, &desired, inventory_of(claims)).await {
                 Ok(observation) => {
                     observations.insert(observation.identity.clone(), observation);
                 }
@@ -1215,7 +1302,10 @@ impl ProductionController {
                 Err(error) => conditions.push(condition_for(resource, &error)),
             }
         }
-        conditions.extend(self.remove_approved(verified).await?);
+        if let (Some(protection), Some(claims)) = (&self.protection, &claims) {
+            let removals = self.remove_approved(&protection.authority, claims.verified);
+            conditions.extend(removals.await?);
+        }
         conditions.truncate(MAX_DIAGNOSTIC_CONDITIONS);
         Ok(CycleResult {
             observations: observations.into_values().collect(),
@@ -1227,58 +1317,26 @@ impl ProductionController {
         &self,
         resource: &Resource,
         desired: &Value,
-        inventory: &mut Versioned<RuntimeInventory>,
+        inventory: Option<&mut Versioned<RuntimeInventory>>,
     ) -> Result<RuntimeObservation, RuntimeError> {
         if self.terminating.load(Ordering::Acquire) {
             return Err(RuntimeError::Terminating);
         }
-        let initial = self.authority.verify(&self.plan).await?;
+        let (Some(protection), Some(inventory)) = (&self.protection, inventory) else {
+            return self.apply_in_cluster(resource, desired).await;
+        };
+        let initial = protection.authority.verify(&self.plan).await?;
         validated_inventory_observations(inventory, &initial)?;
         let approved = approved_claim(&initial, resource)?.clone();
         let api = self.kube.resource_api(resource)?;
-        let selector = format!("metadata.name={}", resource.name);
-        let listed = api
-            .list(&ListParams::default().fields(&selector))
-            .await
-            .map_err(|_| {
-                RuntimeError::Kubernetes(format!(
-                    "ownership-preflight:{}/{}",
-                    resource.kind, resource.name
-                ))
-            })?;
-        if listed
-            .metadata
-            .continue_
-            .as_deref()
-            .is_some_and(|value| !value.is_empty())
-            || listed.items.len() > 1
-        {
-            return Err(RuntimeError::Kubernetes(format!(
-                "ownership-preflight-invalid:{}/{}",
-                resource.kind, resource.name
-            )));
-        }
+        let listed = list_exact(&api, resource).await?;
         let (applied, created) =
             apply_preflight_result(self, &api, resource, desired, &approved, inventory, listed)
                 .await?;
-        let uid = applied
-            .metadata
-            .uid
-            .clone()
-            .filter(|uid| !uid.is_empty())
-            .ok_or_else(|| {
-                RuntimeError::Kubernetes(format!(
-                    "applied-object-missing-uid:{}/{}",
-                    resource.kind, resource.name
-                ))
-            })?;
-        let observation = RuntimeObservation {
-            identity: identity(resource)?,
-            uid,
-        };
+        let observation = observe_applied(resource, &applied)?;
         if created {
             let next = inventory_with_observation(inventory, &initial, observation.clone());
-            *inventory = self
+            *inventory = protection
                 .authority
                 .publish_inventory(inventory, &initial, next)
                 .await?;
@@ -1288,10 +1346,38 @@ impl ProductionController {
         Ok(observation)
     }
 
+    /// The claim a write is approved under. `None` without protection, where the
+    /// graph itself is the approval.
+    async fn current_claim(
+        &self,
+        resource: &Resource,
+    ) -> Result<Option<ApprovedClaim>, RuntimeError> {
+        let Some(protection) = &self.protection else {
+            return Ok(None);
+        };
+        let current = protection.authority.verify(&self.plan).await?;
+        Ok(Some(approved_claim(&current, resource)?.clone()))
+    }
+
+    /// Refuse a write whose approval changed while it was prepared.
+    async fn recheck(
+        &self,
+        resource: &Resource,
+        approved: Option<&ApprovedClaim>,
+    ) -> Result<(), RuntimeError> {
+        if approved != self.current_claim(resource).await?.as_ref() {
+            return Err(RuntimeError::Kubernetes(
+                "approved-claim-changed-before-write".into(),
+            ));
+        }
+        self.check_environment().await?;
+        Ok(())
+    }
+
     async fn mutation_spacing(&self) {
         let mut last = self.last_mutation.lock().await;
         if let Some(previous) = *last {
-            let minimum = Duration::from_millis(self.config.min_mutation_interval_millis);
+            let minimum = self.pace.min_mutation_interval;
             if let Some(remaining) = minimum.checked_sub(previous.elapsed()) {
                 tokio::time::sleep(remaining).await;
             }
@@ -1361,6 +1447,7 @@ impl ProductionController {
 
     async fn drain(
         &self,
+        protection: &Protection,
         activation: Versioned<platform::ActivationState>,
     ) -> Result<(), RuntimeError> {
         self.diagnostics
@@ -1372,10 +1459,10 @@ impl ProductionController {
                 None,
             )
             .await;
-        let previous = self.authority.read_inventory().await?;
+        let previous = protection.authority.read_inventory().await?;
         let next = RuntimeInventory {
             schema_version: SCHEMA_VERSION.into(),
-            binding: self.config.binding.clone(),
+            binding: protection.binding.clone(),
             activation_uid: activation.uid,
             activation_resource_version: activation.resource_version,
             observations: previous.value.observations.clone(),
@@ -1385,11 +1472,118 @@ impl ProductionController {
             }],
             drained: true,
         };
-        self.authority
+        protection
+            .authority
             .publish_drained_inventory(&previous, next)
             .await?;
         Ok(())
     }
+}
+
+fn inventory_of<'a>(
+    claims: &'a mut Option<Claims<'_>>,
+) -> Option<&'a mut Versioned<RuntimeInventory>> {
+    claims.as_mut().map(|claims| &mut *claims.inventory)
+}
+
+fn waits_for_handler(
+    plan: &CompiledPlan,
+    resource: &Resource,
+    pending_inputs: &BTreeSet<String>,
+) -> bool {
+    plan.ir
+        .reactions
+        .iter()
+        .filter(|reaction| reaction.target == resource.id)
+        .any(|reaction| reaction.inputs.iter().any(|id| pending_inputs.contains(id)))
+}
+
+/// The object with the revision of the inputs it restarts on, or the reason it
+/// has to wait for one of them.
+fn with_revision(
+    plan: &CompiledPlan,
+    resource: &Resource,
+    snapshots: &BTreeMap<String, InputSnapshot>,
+    key: Option<&RolloutKey>,
+) -> Result<Result<Value, String>, RuntimeError> {
+    let mut desired = resource.desired.clone();
+    let mut reactions = plan.ir.reactions.iter();
+    if reactions.any(|reaction| reaction.target == resource.id) {
+        let outcome = evaluate_rollout(plan, &resource.id, snapshots, key)
+            .map_err(|error| RuntimeError::Plan(error.to_string()))?;
+        match outcome {
+            RolloutOutcome::Ready { revision } => insert_revision(&mut desired, &revision)?,
+            RolloutOutcome::Blocked { reason, .. } => {
+                return Ok(Err(format!("input-{}", block_reason(&reason))));
+            }
+        }
+    }
+    Ok(Ok(desired))
+}
+
+/// Every object with the resource's name: none or one.
+async fn list_exact(
+    api: &kube::Api<DynamicObject>,
+    resource: &Resource,
+) -> Result<kube::api::ObjectList<DynamicObject>, RuntimeError> {
+    let selector = format!("metadata.name={}", resource.name);
+    let listed = api
+        .list(&ListParams::default().fields(&selector))
+        .await
+        .map_err(|_| {
+            RuntimeError::Kubernetes(format!(
+                "ownership-preflight:{}/{}",
+                resource.kind, resource.name
+            ))
+        })?;
+    if listed
+        .metadata
+        .continue_
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+        || listed.items.len() > 1
+    {
+        return Err(RuntimeError::Kubernetes(format!(
+            "ownership-preflight-invalid:{}/{}",
+            resource.kind, resource.name
+        )));
+    }
+    Ok(listed)
+}
+
+fn observe_applied(
+    resource: &Resource,
+    applied: &DynamicObject,
+) -> Result<RuntimeObservation, RuntimeError> {
+    let uid = applied
+        .metadata
+        .uid
+        .clone()
+        .filter(|uid| !uid.is_empty())
+        .ok_or_else(|| {
+            RuntimeError::Kubernetes(format!(
+                "applied-object-missing-uid:{}/{}",
+                resource.kind, resource.name
+            ))
+        })?;
+    Ok(RuntimeObservation {
+        identity: identity(resource)?,
+        uid,
+    })
+}
+
+async fn rollout_key(
+    authority: &RuntimeAuthority,
+    verified: &VerifiedActivation,
+) -> Result<Option<RolloutKey>, RuntimeError> {
+    if verified.state().rollout_key_id.is_none() {
+        return Ok(None);
+    }
+    let key = authority.load_rollout_key(verified).await?;
+    Ok(Some(RolloutKey {
+        id: key.id,
+        bytes: key.bytes.expose_secret().to_vec(),
+    }))
 }
 
 async fn apply_preflight_result(
@@ -1414,7 +1608,7 @@ async fn apply_preflight_result(
             api,
             resource,
             desired,
-            approved,
+            Some(approved),
             listed.metadata.resource_version.as_deref(),
         )
         .await?;
@@ -1458,7 +1652,7 @@ async fn apply_preflight_result(
         api,
         resource,
         desired,
-        approved,
+        Some(approved),
         expected_uid,
         existing,
         &controller.kube.field_manager,
@@ -1467,31 +1661,12 @@ async fn apply_preflight_result(
     Ok((object, false))
 }
 
-/// Write what other objects depend on first, and what intercepts their writes
-/// last. An object whose type or namespace is not ready yet is reported and
-/// retried in the next cycle, so this only avoids needless failures.
-fn kind_order(kind: &str) -> u8 {
-    match kind {
-        "Namespace" => 0,
-        "CustomResourceDefinition" => 1,
-        "ServiceAccount" => 2,
-        "ClusterRole" | "Role" => 3,
-        "ClusterRoleBinding" | "RoleBinding" => 4,
-        "APIService"
-        | "MutatingWebhookConfiguration"
-        | "ValidatingAdmissionPolicy"
-        | "ValidatingAdmissionPolicyBinding"
-        | "ValidatingWebhookConfiguration" => 6,
-        _ => 5,
-    }
-}
-
 async fn apply_absent_claimed(
     controller: &ProductionController,
     api: &kube::Api<DynamicObject>,
     resource: &Resource,
     desired: &Value,
-    approved: &ApprovedClaim,
+    approved: Option<&ApprovedClaim>,
     list_version: Option<&str>,
 ) -> Result<DynamicObject, RuntimeError> {
     let list_version = list_version
@@ -1521,9 +1696,7 @@ async fn apply_absent_claimed(
     if controller.terminating.load(Ordering::Acquire) {
         return Err(RuntimeError::Terminating);
     }
-    let current = controller.authority.verify(&controller.plan).await?;
-    ensure_same_claim(approved, approved_claim(&current, resource)?)?;
-    controller.check_environment().await?;
+    controller.recheck(resource, approved).await?;
     let created = api
         .patch(
             &resource.name,
@@ -1567,7 +1740,7 @@ async fn apply_existing_claimed(
     api: &kube::Api<DynamicObject>,
     resource: &Resource,
     desired: &Value,
-    approved: &ApprovedClaim,
+    approved: Option<&ApprovedClaim>,
     expected_uid: &str,
     existing: DynamicObject,
     field_manager: &str,
@@ -1625,9 +1798,7 @@ async fn apply_existing_claimed(
     if controller.terminating.load(Ordering::Acquire) {
         return Err(RuntimeError::Terminating);
     }
-    let current = controller.authority.verify(&controller.plan).await?;
-    ensure_same_claim(approved, approved_claim(&current, resource)?)?;
-    controller.check_environment().await?;
+    controller.recheck(resource, approved).await?;
     let applied = api
         .patch(
             &resource.name,
@@ -1781,14 +1952,13 @@ pub(crate) async fn commit_handler_outputs(
             },
             "data": Value::Object(data),
         });
-        let initial = controller.authority.verify(&controller.plan).await?;
-        let approved = approved_claim(&initial, resource)?.clone();
+        let approved = controller.current_claim(resource).await?;
         let applied = apply_existing_claimed(
             controller,
             &api,
             resource,
             &desired,
-            &approved,
+            approved.as_ref(),
             &uid,
             existing,
             field_manager,
@@ -1861,19 +2031,6 @@ fn approved_claim<'a>(
         })
 }
 
-fn ensure_same_claim(
-    expected: &ApprovedClaim,
-    current: &ApprovedClaim,
-) -> Result<(), RuntimeError> {
-    if expected == current {
-        Ok(())
-    } else {
-        Err(RuntimeError::Kubernetes(
-            "approved-claim-changed-before-write".into(),
-        ))
-    }
-}
-
 fn identity(resource: &Resource) -> Result<ResourceIdentity, RuntimeError> {
     deploy::resource_identity(resource).map_err(|error| RuntimeError::Plan(error.to_string()))
 }
@@ -1882,12 +2039,16 @@ fn snapshots(
     plan: &CompiledPlan,
     observations: &BTreeMap<String, Observation>,
     applied: &BTreeSet<String>,
+    by_version: bool,
 ) -> BTreeMap<String, InputSnapshot> {
     observations
         .iter()
         .map(|(id, observation)| {
             let snapshot = match observation {
-                Observation::Available { data, .. } => InputSnapshot::Available {
+                Observation::Available {
+                    data,
+                    resource_version,
+                } => InputSnapshot::Available {
                     data: Value::Object(
                         data.iter()
                             .map(|(key, value)| (key.clone(), Value::String(value.clone())))
@@ -1905,6 +2066,7 @@ fn snapshots(
                                     .as_ref()
                                     .is_some_and(|resource| applied.contains(resource))
                         }),
+                    version: by_version.then(|| resource_version.clone()),
                 },
                 Observation::Missing => InputSnapshot::Missing,
                 Observation::Unauthorized => InputSnapshot::Unauthorized,
@@ -1939,6 +2101,9 @@ fn condition_for(resource: &Resource, error: &RuntimeError) -> RuntimeCondition 
         RuntimeError::OwnershipConflict { .. } => "ownership-conflict",
         RuntimeError::Kubernetes(message) if message.contains("conflict") => {
             "field-or-version-conflict"
+        }
+        RuntimeError::Kubernetes(message) if message.starts_with("object-not-ours") => {
+            "object-owned-elsewhere"
         }
         RuntimeError::Kubernetes(message) if message.contains("claim") => "claim-rejected",
         RuntimeError::Kubernetes(message) if message.contains("write-unauthorized") => {
@@ -2130,6 +2295,7 @@ mod tests {
     use tower::service_fn;
 
     mod environment;
+    mod in_cluster;
     mod removals;
     mod signal_loop;
 
@@ -2347,39 +2513,40 @@ mod tests {
         (Client::new(service, "control"), calls)
     }
 
+    fn authority_of(controller: &ProductionController) -> TestResult<&RuntimeAuthority> {
+        let protection = controller.protection.as_ref();
+        Ok(&protection.ok_or("the controller is unprotected")?.authority)
+    }
+
     fn controller(
         plan: &CompiledPlan,
         activation: &ActivationState,
         client: Client,
     ) -> TestResult<ProductionController> {
-        let config = ProductionConfig {
-            api_access: ApiAccess::Proxy,
-            control_namespace: "control".into(),
-            binding: activation.binding.clone(),
-            poll_interval_millis: 100,
-            base_backoff_millis: 100,
-            max_backoff_millis: 1_000,
-            min_mutation_interval_millis: 10,
-            diagnostics_bind: "127.0.0.1:0".parse()?,
-        };
+        let binding = &activation.binding;
         Ok(ProductionController {
             projection_clock: Arc::default(),
             plan: plan.clone(),
-            authority: RuntimeAuthority::new(
-                client.clone(),
-                "control",
-                activation.binding.clone(),
-            )?,
+            identity: RunIdentity::protected(binding),
+            pace: Pace {
+                poll_interval: Duration::from_millis(100),
+                base_backoff: Duration::from_millis(100),
+                max_backoff: Duration::from_secs(1),
+                min_mutation_interval: Duration::from_millis(10),
+            },
+            protection: Some(Protection {
+                authority: RuntimeAuthority::new(client.clone(), "control", binding.clone())?,
+                binding: binding.clone(),
+            }),
             kube: KubeRuntimeClient::from_client(client, 2, "example"),
             diagnostics: Arc::new(Diagnostics::new(
-                &activation.binding,
+                RunIdentity::protected(binding),
                 LockdownState::Landlock,
             )),
             terminating: Arc::new(AtomicBool::new(false)),
             last_mutation: Mutex::new(None),
             last_successful_apply: Mutex::new(BTreeMap::new()),
             handler_runtime: None,
-            config,
         })
     }
 
@@ -2657,7 +2824,7 @@ mod tests {
     #[tokio::test]
     async fn diagnostics_never_include_input_values_or_key_material() -> TestResult {
         let diagnostics = Arc::new(Diagnostics::new(
-            &RuntimeBinding {
+            RunIdentity::protected(&RuntimeBinding {
                 domain_id: "domain".into(),
                 cluster_binding: "cluster".into(),
                 generation_id: "generation".into(),
@@ -2668,7 +2835,7 @@ mod tests {
                 service_account_name: "controller".into(),
                 controller_image: format!("example/controller@sha256:{}", "5".repeat(64)),
                 max_handler_heap_bytes: 0,
-            },
+            }),
             LockdownState::Landlock,
         ));
         diagnostics
@@ -3063,7 +3230,7 @@ mod tests {
             .apply(
                 &plan.ir.resources[0],
                 &plan.ir.resources[0].desired,
-                &mut previous,
+                Some(&mut previous),
             )
             .await?;
         assert_eq!(observed.uid, "flags-uid");
@@ -3146,7 +3313,7 @@ mod tests {
             .apply(
                 &plan.ir.resources[0],
                 &plan.ir.resources[0].desired,
-                &mut previous,
+                Some(&mut previous),
             )
             .await?;
         assert_eq!(observed.uid, "target-uid");
@@ -3210,7 +3377,7 @@ mod tests {
             .apply(
                 &plan.ir.resources[0],
                 &plan.ir.resources[0].desired,
-                &mut previous,
+                Some(&mut previous),
             )
             .await
             .err()
@@ -3248,7 +3415,7 @@ mod tests {
             .apply(
                 &plan.ir.resources[0],
                 &plan.ir.resources[0].desired,
-                &mut previous,
+                Some(&mut previous),
             )
             .await?;
         assert_eq!(observed.uid, "target-uid");
@@ -3293,7 +3460,7 @@ mod tests {
                 .apply(
                     &plan.ir.resources[0],
                     &plan.ir.resources[0].desired,
-                    &mut previous,
+                    Some(&mut previous),
                 )
                 .await?;
         }
@@ -3346,7 +3513,7 @@ mod tests {
                 .apply(
                     &plan.ir.resources[0],
                     &plan.ir.resources[0].desired,
-                    &mut previous,
+                    Some(&mut previous),
                 )
                 .await?;
         }
@@ -3398,7 +3565,7 @@ mod tests {
             .apply(
                 &plan.ir.resources[0],
                 &plan.ir.resources[0].desired,
-                &mut previous,
+                Some(&mut previous),
             )
             .await
             .err()
@@ -3422,7 +3589,7 @@ mod tests {
             .apply(
                 &plan.ir.resources[0],
                 &plan.ir.resources[0].desired,
-                &mut previous,
+                Some(&mut previous),
             )
             .await
             .err()

@@ -37,7 +37,7 @@ fn build_activation(
                 state: ClaimState::Active,
                 uid,
             },
-            deletion_policy: resource.lifecycle.deletion_policy,
+            deletion_policy: resource.lifecycle.protected_policy(),
         });
     }
     Ok(ActivationState {

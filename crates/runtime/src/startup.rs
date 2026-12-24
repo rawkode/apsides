@@ -43,10 +43,21 @@ pub(crate) enum PreparedStartup {
         config: ProductionConfig,
         files: Box<crate::production::ProductionStartupFiles>,
     },
+    InCluster(Box<crate::production::InClusterFiles>),
     Fixture {
         config: FixtureConfig,
         kubeconfig_bytes: Vec<u8>,
     },
+}
+
+/// What the process may still do with files once it is locked down.
+#[derive(Clone, Copy)]
+enum FileAccess {
+    None,
+    /// Kubernetes replaces the pod's token while the controller runs.
+    ServiceAccount,
+    /// `None`, or everything on a kernel without Landlock.
+    Fixture,
 }
 
 /// The generated controller's `fn main` calls this directly.
@@ -69,38 +80,46 @@ pub fn start(
     let plan = parse_and_validate(ir_json)?;
     verify_embedded_handlers(&plan, handlers)?;
 
-    let path = env::var(CONFIG_PATH_ENV)
-        .map_err(|_| RuntimeError::Configuration(format!("{CONFIG_PATH_ENV} is required")))?;
-    let startup = read_startup(Path::new(&path))?;
+    let startup = env::var_os(CONFIG_PATH_ENV)
+        .map(|path| read_startup(Path::new(&path)))
+        .transpose()?;
 
     // (a)+(b): every required file, read into memory now, and every
     // in-memory value (DER certs, base64 identity data, the kube
     // `Config`/DNS resolver config) derived from those bytes -- never a
     // file path handed to `kube` for it to read again later.
-    let (prepared, allow_no_landlock) = match startup {
-        StartupConfig::Production(config) => {
+    let (prepared, access) = match startup {
+        None => (
+            PreparedStartup::InCluster(Box::new(crate::production::read_in_cluster_files(&plan)?)),
+            FileAccess::ServiceAccount,
+        ),
+        Some(StartupConfig::Production(config)) => {
             let files = crate::production::read_production_startup_files(&config)?;
             (
                 PreparedStartup::Production {
                     config,
                     files: Box::new(files),
                 },
-                false,
+                FileAccess::None,
             )
         }
-        StartupConfig::Fixture(config) => {
+        Some(StartupConfig::Fixture(config)) => {
             let kubeconfig_bytes = read_bounded_file(
                 &config.kubeconfig,
                 KUBECONFIG_MAX_BYTES,
                 "dedicated kubeconfig",
             )?;
-            let allow_no_landlock = config.allow_no_landlock;
+            let access = if config.allow_no_landlock {
+                FileAccess::Fixture
+            } else {
+                FileAccess::None
+            };
             (
                 PreparedStartup::Fixture {
                     config,
                     kubeconfig_bytes,
                 },
-                allow_no_landlock,
+                access,
             )
         }
     };
@@ -130,7 +149,14 @@ pub fn start(
              entries in /proc/self/task"
         ))));
     }
-    let lockdown_outcome = engine::apply_deny_all_or_fail_closed(allow_no_landlock)
+    let lockdown_outcome = match access {
+        FileAccess::None => engine::apply_deny_all_or_fail_closed(false),
+        FileAccess::Fixture => engine::apply_deny_all_or_fail_closed(true),
+        FileAccess::ServiceAccount => engine::apply_read_only_or_fail_closed(Path::new(
+            crate::production::SERVICE_ACCOUNT_DIR,
+        )),
+    };
+    let lockdown_outcome = lockdown_outcome
         .map_err(|error| RuntimeError::Configuration(format!("Landlock lockdown: {error}")))?;
     let lockdown = lockdown_state_for(lockdown_outcome);
 

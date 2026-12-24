@@ -20,8 +20,12 @@
 //! would leave V8's or tokio's worker threads unrestricted.
 
 use std::fs;
+use std::path::Path;
 
-use landlock::{ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetStatus};
+use landlock::{
+    ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
+    path_beneath_rules,
+};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -121,12 +125,35 @@ pub fn count_process_threads() -> Result<usize, LockdownError> {
 pub fn apply_deny_all_or_fail_closed(
     allow_unenforced: bool,
 ) -> Result<LockdownOutcome, LockdownError> {
+    lock_down(None, allow_unenforced)
+}
+
+/// Like [`apply_deny_all_or_fail_closed`], but `directory` stays readable.
+///
+/// For a directory whose files are replaced while the process runs, so that
+/// reading them once at startup is not enough.
+///
+/// # Errors
+///
+/// Returns `Err` if the ruleset could not be built or the kernel does not
+/// enforce it.
+pub fn apply_read_only_or_fail_closed(directory: &Path) -> Result<LockdownOutcome, LockdownError> {
+    lock_down(Some(directory), false)
+}
+
+fn lock_down(
+    readable: Option<&Path>,
+    allow_unenforced: bool,
+) -> Result<LockdownOutcome, LockdownError> {
     let abi = ABI::V9;
     let status = Ruleset::default()
         .handle_access(AccessFs::from_all(abi))?
         .create()?
-        // No `add_rules` call at all: every handled AccessFs right is
-        // denied for every path, with no exceptions.
+        // Every handled AccessFs right is denied for every other path.
+        .add_rules(path_beneath_rules(
+            readable,
+            AccessFs::ReadFile | AccessFs::ReadDir,
+        ))?
         .restrict_self()?;
 
     match status.ruleset {

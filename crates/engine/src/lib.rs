@@ -17,7 +17,8 @@ pub mod test_support;
 mod v8_alloc;
 
 pub use lockdown::{
-    LockdownError, LockdownOutcome, apply_deny_all_or_fail_closed, count_process_threads,
+    LockdownError, LockdownOutcome, apply_deny_all_or_fail_closed, apply_read_only_or_fail_closed,
+    count_process_threads,
 };
 pub use net::{EgressResolver, ResolveError, resolver_config_from_resolv_conf};
 /// Mirrored by `compiler_core::HANDLER_FETCH_REQUEST_BODY_BYTES` for the

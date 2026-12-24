@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 //! Native execution of the finite Apsides IR.
 //!
-//! Production execution uses a fixed in-cluster identity and protected
-//! platform activation, and runs the program's declared event handlers from
+//! A controller started without a configuration file applies the graph in its
+//! own image with the identity of its pod, and stores nothing on the cluster.
+//! Protected execution uses a fixed in-cluster identity and protected
+//! platform activation. Both run the program's declared event handlers from
 //! their embedded, locked bundles through the `engine` crate's sandboxed V8
 //! isolate (see `handlers.rs`). The V8 bindings stay outside this crate.
 //! Fixture execution remains a separately
@@ -214,6 +216,9 @@ pub(crate) async fn run_locked(
     match prepared {
         startup::PreparedStartup::Production { config, files } => {
             production::run_production(plan, config, *files, handlers, lockdown).await
+        }
+        startup::PreparedStartup::InCluster(files) => {
+            Box::pin(production::run_in_cluster(plan, *files, handlers, lockdown)).await
         }
         startup::PreparedStartup::Fixture {
             config,
@@ -489,6 +494,7 @@ pub async fn reconcile_once<C: RuntimeClient>(
                                             |resource| successfully_applied.contains(resource),
                                         )
                                 }),
+                            version: None,
                         },
                         Observation::Missing => InputSnapshot::Missing,
                         Observation::Unauthorized => InputSnapshot::Unauthorized,
@@ -672,7 +678,7 @@ impl KubeRuntimeClient {
         Ok(Self {
             client,
             max_concurrent,
-            field_manager: format!("apsides-{domain_id}"),
+            field_manager: compiler_core::field_manager(domain_id),
         })
     }
 
@@ -680,7 +686,7 @@ impl KubeRuntimeClient {
         Self {
             client,
             max_concurrent,
-            field_manager: format!("apsides-{domain_id}"),
+            field_manager: compiler_core::field_manager(domain_id),
         }
     }
 
@@ -1362,7 +1368,7 @@ mod tests {
             namespace: "workload".into(),
             desired,
             lifecycle: Lifecycle {
-                deletion_policy: DeletionPolicy::Orphan,
+                deletion_policy: Some(DeletionPolicy::Orphan),
             },
             source: SourceLocation {
                 file: "controller.ts".into(),
