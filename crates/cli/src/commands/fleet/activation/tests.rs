@@ -436,7 +436,7 @@ async fn recovery() -> Result<()> {
         auth.reservation.descriptor.release.clone(),
     );
     assert_eq!(args.executor.as_deref(), Some("github-812-1"));
-    assert_eq!(args.capacity, Some(crate::cli::Capacity::Resize));
+    assert_eq!(args.capacity, Some(crate::cli::fleet::Capacity::Resize));
     let registry = previous_registry(&auth, &lab.predecessor)?;
     refused(
         auth.check_entry(

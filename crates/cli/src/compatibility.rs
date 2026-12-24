@@ -1,107 +1,10 @@
-//! Connecting to the cluster and binding the release to protected trust policy.
-//!
-//! Authentication comes from the invoking environment's standard Kubernetes
-//! configuration, never from files or executable hooks inside the release.
+//! Whether a cluster can run a program.
 
 use crate::Result;
 use compiler_core::{Capability, CompiledPlan, Resource};
-use kube::{Client, Config};
-use platform::{IssuedDeployment, PlatformClient};
+use kube::Client;
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-    time::Duration,
-};
-
-pub(super) struct DeploymentContext {
-    pub(super) issued: IssuedDeployment,
-    pub(super) verified: release::IntegrityVerifiedCandidate,
-    pub(super) compatibility: Value,
-}
-
-pub(super) async fn connect(
-    root: &Path,
-    expected_digest: Option<&str>,
-    authority: Option<&crate::commands::fleet::activation::Authority>,
-) -> Result<DeploymentContext> {
-    let (_, plan, discovered_manifest) = release::read_release(root)?;
-    let domain = &plan.ir.domain;
-    // Authentication comes from the invoking environment's standard Kubernetes
-    // configuration, never from files or executable hooks inside the release.
-    let mut config = match (compiler_core::environment_binding(&plan.ir)?, authority) {
-        (Some(_), Some(auth)) => {
-            auth.recheck().await?;
-            auth.config.clone()
-        }
-        (None, None) => Config::infer().await?,
-        (Some(_), None) => return Err("environment-bound releases require aps fleet deploy".into()),
-        (None, Some(_)) => return Err("fleet activation requires a bound profile".into()),
-    };
-    if config.cluster_url.scheme_str() != Some("https") || config.accept_invalid_certs {
-        return Err("deployment requires an authenticated TLS Kubernetes endpoint".into());
-    }
-    config.default_retry = false;
-    config.connect_timeout = Some(Duration::from_secs(10));
-    config.read_timeout = Some(Duration::from_secs(30));
-    config.write_timeout = Some(Duration::from_secs(30));
-    let bootstrap = Client::try_from(config.clone())?;
-    let platform = PlatformClient::new(
-        bootstrap.clone(),
-        &domain.control_namespace,
-        &domain.namespace,
-        &domain.cluster_binding,
-    )?;
-    let trust = platform.load_trust_policy(&domain.id).await?;
-    let policy = serde_json::from_value(trust.value)?;
-    let verified = release::verify_candidate(root, &policy).await?;
-    verify_artifact_binding(
-        &discovered_manifest,
-        verified.release_digest(),
-        expected_digest,
-    )?;
-    if let Some(auth) = authority {
-        auth.verify_candidate(&verified)?;
-        auth.recheck().await?;
-    }
-    let domain = &verified.compiled().ir.domain;
-    let compatibility = compatibility(&bootstrap, verified.compiled()).await?;
-    let coordination = crate::connection::connect_coordination().await?;
-    let issued = if let Some(auth) = authority {
-        auth.issue_deployment().await?
-    } else {
-        IssuedDeployment::connect(
-            config,
-            &domain.control_namespace,
-            &domain.namespace,
-            &domain.cluster_binding,
-            &domain.id,
-        )
-        .await?
-    }
-    .with_stores(coordination.clone(), coordination.clone(), coordination);
-    Ok(DeploymentContext {
-        issued,
-        verified,
-        compatibility,
-    })
-}
-
-fn verify_artifact_binding(
-    discovered: &[u8],
-    verified_digest: &str,
-    requested: Option<&str>,
-) -> Result<()> {
-    use sha2::{Digest as _, Sha256};
-    let discovered_digest = format!("sha256:{:x}", Sha256::digest(discovered));
-    if discovered_digest != verified_digest {
-        return Err("release changed between scope discovery and policy verification".into());
-    }
-    if requested.is_some_and(|expected| expected != verified_digest) {
-        return Err("verified release differs from the requested OCI release".into());
-    }
-    Ok(())
-}
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Requires the observed server's `major`/`minor` discovery fields to meet
 /// or exceed `min_kubernetes_version` (the domain's declared floor). The
@@ -131,7 +34,12 @@ fn require_minimum_server_version(
     Ok(())
 }
 
-async fn compatibility(client: &Client, plan: &CompiledPlan) -> Result<Value> {
+/// What the cluster has to serve before a program can run on it.
+///
+/// # Errors
+/// Returns an error if the server is older than the program allows, or does not
+/// serve an API the program needs.
+pub async fn check(client: &Client, plan: &CompiledPlan) -> Result<Value> {
     let version = client.apiserver_version().await?;
     require_minimum_server_version(&version, &plan.ir.domain.min_kubernetes_version)?;
     let capabilities = externally_served(plan);
@@ -284,14 +192,12 @@ fn require_served(
 mod tests {
     use super::{
         ServedResource, discovery_targets, require_minimum_server_version, require_served,
-        verify_artifact_binding,
     };
     use compiler_core::{
         ApiResourceMapping, ApiResourceScope, Capability, DeletionPolicy, Lifecycle, Resource,
         SourceLocation,
     };
     use serde_json::json;
-    use sha2::{Digest as _, Sha256};
     use std::collections::BTreeMap;
 
     fn custom(api_version: &str, kind: &str, plural: &str) -> Resource {
@@ -309,7 +215,7 @@ mod tests {
             namespace: "workload".into(),
             desired: json!({}),
             lifecycle: Lifecycle {
-                deletion_policy: DeletionPolicy::Orphan,
+                deletion_policy: Some(DeletionPolicy::Orphan),
             },
             source: SourceLocation {
                 file: "program.tsx".into(),
@@ -440,19 +346,6 @@ mod tests {
         assert!(
             require_served(&capabilities, &targets, &served(&[("v1", &["configmaps"])])).is_err()
         );
-        Ok(())
-    }
-
-    #[test]
-    fn scope_discovery_and_approved_release_must_be_the_same_snapshot() -> crate::Result<()> {
-        let discovered = br#"{"scope":"first"}"#;
-        let same = format!("sha256:{:x}", Sha256::digest(discovered));
-        let changed = format!("sha256:{:x}", Sha256::digest(br#"{"scope":"second"}"#));
-        verify_artifact_binding(discovered, &same, None)?;
-        verify_artifact_binding(discovered, &same, Some(&same))?;
-        assert!(verify_artifact_binding(discovered, &changed, None).is_err());
-        assert!(verify_artifact_binding(discovered, &changed, Some(&changed)).is_err());
-        assert!(verify_artifact_binding(discovered, &same, Some(&changed)).is_err());
         Ok(())
     }
 

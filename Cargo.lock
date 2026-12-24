@@ -423,6 +423,7 @@ dependencies = [
  "deploy",
  "engine",
  "fleet",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -444,6 +445,7 @@ dependencies = [
  "test-sigstore",
  "tokio",
  "tokio-rustls",
+ "tower",
  "url",
 ]
 

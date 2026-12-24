@@ -81,7 +81,7 @@ pub(super) fn adoption_fixture() -> Result<(platform::StoredTransition, deploy::
         .find(|resource| resource.name == "adopted")
         .ok_or("adoption target missing")?;
     let permitted_apply = resource.desired.clone();
-    let deletion_policy = resource.lifecycle.deletion_policy;
+    let deletion_policy = resource.lifecycle.protected_policy();
     let identity = ResourceIdentity {
         api_group: String::new(),
         resource: "configmaps".into(),

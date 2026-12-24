@@ -1,171 +1,121 @@
-//! `aps deploy` — the CI interface, independent of the Kubernetes provider.
+//! `aps deploy` puts a program's controller on a cluster and cleans up what the
+//! program no longer declares.
 //!
-//! Apsides owns the artifact and policy checks and the resumable deployment
-//! protocol; authentication comes from the invoking environment's normal
-//! Kubernetes configuration, never from the release.
+//! The program itself is in the controller's image, so nothing here is written
+//! to the cluster but the controller and the access it needs. The controller
+//! applies the program. It cannot delete what a newer program dropped, because
+//! its access covers its own program only, so that happens here, with the access
+//! of the job that deploys.
 
-mod capacity;
-mod cluster;
-mod outcome;
-mod protocol;
-mod request;
-mod surface;
-mod transition;
+mod cleanup;
+mod controller;
+mod live;
+mod rollout;
 
-use crate::{Result, cli, commands::fleet::activation::Authority, report};
-use cluster::{DeploymentContext, connect};
-use outcome::{already_committed_report, deployment_report, review_transition};
-use protocol::{complete_transition, selected_session};
-use request::reserve_new_transition;
-use serde_json::Value;
-use transition::{ExistingTransition, check_existing, default_transition, verify_resumed_intents};
+use crate::{Result, artifact::input::verify_artifact_binding, cli, report};
+use compiler_core::CompiledPlan;
+use controller::Controller;
+use kube::{Client, Config};
+use release::ReleaseMode;
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
+use std::{fs, path::Path, time::Duration};
 
 /// # Errors
-/// Returns an error if the release does not verify against protected trust
-/// policy, if the transition belongs to another artifact or executor, or if any
-/// stage of the protected transition protocol is blocked.
+/// Returns an error if the release is not sound, the cluster cannot run it, the
+/// controller does not apply the whole program in time, or a dropped object
+/// that should be deleted cannot be.
 pub fn command(arguments: &cli::Deploy) -> Result<()> {
-    let runtime = tokio::runtime::Runtime::new()?;
-    let outcome = runtime.block_on(deploy(arguments, None))?;
-    report::emit(&outcome)
+    tokio::runtime::Runtime::new()?.block_on(deploy(arguments))
 }
 
-pub(crate) async fn deploy(
-    arguments: &cli::Deploy,
-    authority: Option<&Authority>,
-) -> Result<Value> {
-    let resize_capacity = arguments.capacity == Some(cli::Capacity::Resize);
+async fn deploy(arguments: &cli::Deploy) -> Result<()> {
     platform::install_rustls_ring_provider()?;
-    let inventory = crate::connection::connect().await?;
-    let artifact = crate::artifact::input::open(arguments).await?;
-    let DeploymentContext {
-        issued,
-        verified,
-        compatibility,
-    } = connect(artifact.path(), artifact.expected_digest(), authority).await?;
-    let platform = issued.platform().clone();
-    let domain = &verified.compiled().ir.domain;
-    let executor = executor_id(arguments)?;
-    let registry = platform.load_registry().await?;
-    let policy_digest = compiler_core::digest(&platform.load_policy(&domain.id).await?.value)?;
-    if let Some(auth) = authority {
-        auth.check_entry(&registry, &policy_digest)?;
-        auth.check_deployment_access(&platform).await?;
-    }
-    let transition_id = match &arguments.transition {
-        Some(transition) => transition.clone(),
-        None => default_transition(
-            &registry.value,
-            &domain.id,
-            verified.release_digest(),
-            &policy_digest,
-        )?,
-    };
-    let stored = registry.value.transitions.get(&transition_id);
-    verify_resumed_intents(&arguments.ownership_intents, stored)?;
-    let existing = check_existing(
-        &registry.value,
-        &transition_id,
-        &(&verified).into(),
-        &executor,
-        &policy_digest,
-    )?;
-    if resize_capacity {
-        capacity::require_target(&existing, stored)?;
-    }
-    let resumed = matches!(&existing, ExistingTransition::Resume);
-    let reserved = match existing {
-        ExistingTransition::Committed => {
-            return already_committed_report(
-                &platform,
-                &verified,
-                inventory.as_ref(),
-                &transition_id,
-            )
-            .await;
-        }
-        ExistingTransition::Resume => crate::review::LiveReview::not_approved(),
-        ExistingTransition::Absent => {
-            reserve_new_transition(
-                &issued,
-                inventory.as_ref(),
-                registry,
-                &verified,
-                (&transition_id, &executor),
-                &arguments.ownership_intents,
-                authority,
-            )
-            .await?
-        }
-    };
-    // Always taken: this is where an approved capacity resize happens, and a
-    // resumed preview replaces the session it produces rather than skipping it.
-    let reserved_session = selected_session(
-        &platform,
-        &verified,
-        inventory.as_ref(),
-        &transition_id,
-        &executor,
-        resize_capacity,
-        authority,
+    let artifact = crate::artifact::input::open(&arguments.release).await?;
+    let release = open_release(
+        artifact.path(),
+        artifact.expected_digest(),
+        arguments.trust_policy.as_deref(),
     )
     .await?;
-    let (live, session) = if resumed && issued.identity().preview.is_some() {
-        preview_resumed(&issued, &verified, inventory.as_ref(), &transition_id).await?
-    } else {
-        (reserved, reserved_session)
-    };
-    let review = review_transition(&session, inventory.as_ref(), &verified, &live).await?;
-    let tracking = complete_transition(
-        &session,
-        &verified,
-        inventory.as_ref(),
-        &transition_id,
-        &executor,
-        authority,
-    )
-    .await?;
-    Ok(deployment_report(
-        &session.resolve().await?,
-        &verified,
-        &compatibility,
-        issued.expires_at(),
-        &tracking,
-        &review,
-    ))
+    let plan = &release.plan;
+    cleanup::check(plan, arguments.cleanup)?;
+    let controller = Controller::new(plan, &release.image, &arguments.image_pull_secrets);
+
+    let client = connect().await?;
+    let compatibility = crate::compatibility::check(&client, plan).await?;
+    rollout::require_unprotected(&client, plan).await?;
+    rollout::require_namespaces(&client, &controller).await?;
+    rollout::install(&client, &controller).await?;
+    rollout::wait(&client, &controller, Duration::from_secs(arguments.timeout)).await?;
+
+    let cleaned = cleanup::run(&client, plan, &controller, arguments.cleanup).await?;
+    report::emit(&json!({
+        "program": plan.ir.domain.id,
+        "namespace": plan.ir.domain.control_namespace,
+        "build": controller.name(),
+        "image": release.image,
+        "irDigest": plan.ir_digest,
+        "releaseDigest": release.digest,
+        "signature": if arguments.trust_policy.is_some() { "verified" } else { "not-checked" },
+        "compatibility": compatibility,
+        "cleanup": cleaned,
+    }))?;
+    let failed = cleaned.failed();
+    if failed > 0 {
+        return Err(format!(
+            "the program is deployed, but {failed} objects could not be deleted; \
+             the report names each one"
+        )
+        .into());
+    }
+    Ok(())
 }
 
-/// Re-preview a resumed transition, replacing both the review and the session
-/// with the pair bound to that preview.
-async fn preview_resumed(
-    issued: &platform::IssuedDeployment,
-    verified: &release::IntegrityVerifiedCandidate,
-    inventory: &dyn inventory::InventoryStore,
-    transition: &str,
-) -> Result<(crate::review::LiveReview, platform::TransitionSession)> {
-    let pending = issued
-        .preview_transition(verified, inventory, transition)
-        .await?;
-    let resolved = pending.session.resolve().await?;
-    let live = crate::review::LiveReview::pending(&resolved, pending.outcome, pending.binding)?;
-    Ok((live, pending.session))
+/// A release that may be deployed.
+struct Release {
+    plan: CompiledPlan,
+    image: String,
+    digest: String,
 }
 
-fn executor_id(arguments: &cli::Deploy) -> Result<String> {
-    if let Some(value) = &arguments.executor {
-        return Ok(value.clone());
+async fn open_release(
+    root: &Path,
+    expected_digest: Option<&str>,
+    trust_policy: Option<&Path>,
+) -> Result<Release> {
+    let (manifest, plan, bytes) = release::read_release(root)?;
+    let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+    verify_artifact_binding(&bytes, &digest, expected_digest)?;
+    if manifest.mode != ReleaseMode::Production || plan.ir.test_only {
+        return Err("a fixture release cannot be deployed".into());
     }
-    if let Ok(value) = std::env::var("APSIDES_EXECUTOR_ID") {
-        return Ok(value);
+    if compiler_core::environment_binding(&plan.ir)?.is_some() {
+        return Err("environment-bound releases require aps fleet deploy".into());
     }
-    if let (Ok(run), Ok(attempt)) = (
-        std::env::var("GITHUB_RUN_ID"),
-        std::env::var("GITHUB_RUN_ATTEMPT"),
-    ) {
-        return Ok(format!("github-{run}-{attempt}"));
+    if let Some(path) = trust_policy {
+        let policy =
+            serde_json::from_value(compiler_core::parse_strict(&fs::read_to_string(path)?)?)?;
+        let verified = release::verify_candidate(root, &policy).await?;
+        verify_artifact_binding(&bytes, verified.release_digest(), None)?;
     }
-    Err("set APSIDES_EXECUTOR_ID for the trusted local deployment job (GitHub Actions supplies its run identity automatically)".into())
+    Ok(Release {
+        plan,
+        image: manifest.image.reference,
+        digest,
+    })
 }
 
-#[cfg(test)]
-mod tests;
+/// Connect as whoever the environment says this job is. The release never
+/// supplies credentials.
+async fn connect() -> Result<Client> {
+    let mut config = Config::infer().await?;
+    if config.cluster_url.scheme_str() != Some("https") || config.accept_invalid_certs {
+        return Err("deployment requires an authenticated TLS Kubernetes endpoint".into());
+    }
+    config.default_retry = false;
+    config.connect_timeout = Some(Duration::from_secs(10));
+    config.read_timeout = Some(Duration::from_secs(30));
+    config.write_timeout = Some(Duration::from_secs(30));
+    Ok(Client::try_from(config)?)
+}

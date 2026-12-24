@@ -3,8 +3,11 @@
 use super::{compile, discovery, document, exchange, now, resolve};
 use crate::{
     Result,
-    cli::{Capacity, Deploy, fleet::Inputs},
-    commands::deploy,
+    cli::{
+        ReleaseInput,
+        fleet::{Capacity, Inputs, ProtectedDeploy},
+    },
+    commands::fleet::protected,
 };
 use compiler_core::{CompiledPlan, derive_surface, digest};
 use fleet::{
@@ -704,10 +707,12 @@ fn require_recovery_point(
     Ok(())
 }
 
-fn deploy_arguments(ticket: &Ticket, release: PathBuf) -> Deploy {
-    Deploy {
-        artifact: Some(release),
-        artifact_reference: None,
+fn deploy_arguments(ticket: &Ticket, release: PathBuf) -> ProtectedDeploy {
+    ProtectedDeploy {
+        release: ReleaseInput {
+            artifact: Some(release),
+            artifact_reference: None,
+        },
         transition: Some(ticket.subject.release.transition.clone()),
         executor: Some(ticket.logical_executor().into()),
         ownership_intents: Vec::new(),
@@ -726,7 +731,7 @@ pub(super) async fn run(path: &Path, pins: Option<(&str, &str)>) -> Result<Value
     let args = deploy_arguments(ticket, authority.reservation.descriptor.release.clone());
     let outcome = timeout_at(
         authority.deadline,
-        Box::pin(deploy::deploy(&args, Some(&authority))),
+        Box::pin(protected::deploy(&args, Some(&authority))),
     )
     .await
     .map_err(|_| "activation expired. Preserve the pending ticket until independent read-back")??;

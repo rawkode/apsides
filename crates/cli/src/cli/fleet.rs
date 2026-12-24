@@ -1,5 +1,6 @@
 //! CI-side commands. No API credential is accepted by the compiler.
-use clap::{Args, Subcommand};
+use super::ReleaseInput;
+use clap::{Args, Subcommand, ValueEnum, builder::NonEmptyStringValueParser};
 use std::path::PathBuf;
 
 #[derive(Subcommand, Debug)]
@@ -30,6 +31,10 @@ pub enum Action {
         #[arg(long, requires = "placement_digest")]
         retention_digest: Option<String>,
     },
+    /// Create or resume one protected transition. `deploy` does this under a
+    /// witnessed activation.
+    #[command(hide = true)]
+    Transition(ProtectedDeploy),
     /// Use one protected durable occurrence lane. Commands carry signed receipts.
     Inbox(Lane),
     /// Maintain a profile-wide publication barrier.
@@ -102,6 +107,30 @@ pub enum Action {
         #[arg(long)]
         output: PathBuf,
     },
+}
+
+#[derive(Args, Debug)]
+pub struct ProtectedDeploy {
+    #[command(flatten)]
+    pub release: ReleaseInput,
+    /// Transition to create or resume.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub transition: Option<String>,
+    /// Executor identity. Defaults to `APSIDES_EXECUTOR_ID` or the CI run identity.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub executor: Option<String>,
+    /// Resources to adopt, by object name.
+    #[arg(long, value_delimiter = ',', value_parser = NonEmptyStringValueParser::new())]
+    pub ownership_intents: Vec<String>,
+    /// Expand an existing untouched upgrade that outgrew its admitted capacity,
+    /// then review and resume it with a fresh session.
+    #[arg(long, value_enum, requires = "transition")]
+    pub capacity: Option<Capacity>,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capacity {
+    Resize,
 }
 
 #[derive(Args, Debug)]

@@ -267,7 +267,7 @@ fn validate_compilation(root: &Path, manifest: &ReleaseManifest) -> Result<Compi
         }
         // `surface.json`'s recorded manifest digest binds `aps deploy`'s
         // independent surface recomputation (see
-        // `commands::deploy::surface::verify_surface_binding`). The value
+        // `commands::fleet::protected::surface::verify_surface_binding`). The value
         // check above alone is not enough: it compares parsed JSON, so a
         // re-signed release whose `surface.json` bytes are semantically
         // equal but not the canonical encoding `aps compile` writes (e.g.

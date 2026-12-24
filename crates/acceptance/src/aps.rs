@@ -12,7 +12,7 @@ use std::{
 };
 use test_cluster::process::{Invocation, Output, Running};
 
-/// Longer than `aps deploy`'s own 300 s protocol deadline plus connection and
+/// Longer than the transition's own 300 s protocol deadline plus connection and
 /// verification time.
 const DEPLOY_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -40,7 +40,7 @@ impl Aps {
         }
     }
 
-    /// `aps deploy --artifact <release> --executor <executor>`.
+    /// `aps fleet transition --artifact <release> --executor <executor>`.
     ///
     /// # Errors
     /// Fails only when the process cannot run or exceeds its deadline; an
@@ -49,8 +49,8 @@ impl Aps {
         Ok(self.invocation(release, executor).output().await?.into())
     }
 
-    /// Start `aps deploy --artifact <release> --executor <executor>` and
-    /// return at once, for a scenario that stops it part-way.
+    /// Start `aps fleet transition --artifact <release> --executor <executor>`
+    /// and return at once, for a scenario that stops it part-way.
     ///
     /// # Errors
     /// Fails when the process cannot start.
@@ -60,7 +60,7 @@ impl Aps {
 
     fn invocation(&self, release: &Path, executor: &str) -> Invocation {
         Invocation::new(&self.executable)
-            .arg("deploy")
+            .args(["fleet", "transition"])
             .arg("--artifact")
             .arg(release)
             .args(["--executor", executor])

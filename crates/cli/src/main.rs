@@ -9,6 +9,7 @@ mod assets;
 mod bun;
 mod cli;
 mod commands;
+mod compatibility;
 mod connection;
 mod ir;
 mod report;

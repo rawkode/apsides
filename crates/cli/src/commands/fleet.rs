@@ -7,6 +7,7 @@ mod diagnosis;
 mod discovery;
 mod exchange;
 mod journal;
+mod protected;
 
 use crate::{
     Result,
@@ -89,6 +90,7 @@ pub fn command(action: &Action) -> Result<()> {
             context,
             placement_digest.as_deref().zip(retention_digest.as_deref()),
         ))?),
+        Action::Transition(arguments) => protected::command(arguments),
         Action::Inbox(lane) => journal::inbox(lane),
         Action::Waves(lane) => journal::waves(lane),
         Action::Fence(lane) => journal::fence(lane),

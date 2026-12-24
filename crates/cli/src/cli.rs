@@ -85,8 +85,8 @@ fn reject_repeated_options(arguments: &[String]) -> Result<()> {
 ///
 /// compile emits validated plans and a Rust controller project.
 /// build produces a pinned Linux OCI image, native binary, SBOM and compiler closure.
-/// deploy reads dist/apsides by default and uses protected Kubernetes policy
-/// and short-lived identity.
+/// deploy reads dist/apsides by default and stores nothing on the cluster but
+/// the controller and its access.
 // This comment is the text `aps --help` prints, so it is prose for a reader at
 // a terminal rather than rustdoc; backticks would show up verbatim.
 #[allow(clippy::doc_markdown)]
@@ -137,7 +137,7 @@ pub enum Command {
     VerifyRelease(VerifyRelease),
     /// Assemble an unsigned release from a verified artifact.
     Release(Release),
-    /// Deploy a release through the resumable transition protocol.
+    /// Deploy a program's controller, then clean up what the program dropped.
     Deploy(Deploy),
     /// Read transition history. Audit output never grants lifecycle authority.
     Audit(Audit),
@@ -497,32 +497,43 @@ pub struct Release {
     pub output: PathBuf,
 }
 
+/// Where a release is read from. Neither means `dist/apsides`.
 #[derive(Args, Debug)]
-pub struct Deploy {
+pub struct ReleaseInput {
     /// Local release directory.
     #[arg(long, conflicts_with = "artifact_reference")]
     pub artifact: Option<PathBuf>,
     /// File holding an immutable OCI release reference.
     #[arg(long)]
     pub artifact_reference: Option<PathBuf>,
-    /// Transition to create or resume.
-    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
-    pub transition: Option<String>,
-    /// Executor identity. Defaults to `APSIDES_EXECUTOR_ID` or the CI run identity.
-    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
-    pub executor: Option<String>,
-    /// Resources to adopt, by object name.
-    #[arg(long, value_delimiter = ',', value_parser = NonEmptyStringValueParser::new())]
-    pub ownership_intents: Vec<String>,
-    /// Expand an existing untouched upgrade that outgrew its admitted capacity,
-    /// then review and resume it with a fresh session.
-    #[arg(long, value_enum, requires = "transition")]
-    pub capacity: Option<Capacity>,
 }
 
-#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Capacity {
-    Resize,
+#[derive(Args, Debug)]
+pub struct Deploy {
+    #[command(flatten)]
+    pub release: ReleaseInput,
+    /// What to do with objects the program applied before and no longer declares.
+    #[arg(long, value_enum, default_value_t)]
+    pub cleanup: Cleanup,
+    /// Signature and compiler policy the release has to satisfy.
+    #[arg(long)]
+    pub trust_policy: Option<PathBuf>,
+    /// Secrets in the control namespace that hold registry credentials for the
+    /// controller image.
+    #[arg(long, value_delimiter = ',', value_parser = NonEmptyStringValueParser::new())]
+    pub image_pull_secrets: Vec<String>,
+    /// Seconds to wait for the controller to apply the whole program.
+    #[arg(long, default_value_t = 300)]
+    pub timeout: u64,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cleanup {
+    /// Report them and change nothing.
+    #[default]
+    Audit,
+    /// Delete them.
+    Enforce,
 }
 
 #[derive(Args, Debug)]
@@ -707,16 +718,53 @@ mod tests {
     }
 
     #[test]
-    fn capacity_resize_requires_an_explicit_transition() -> Result<()> {
-        assert!(parse(&["deploy", "--capacity", "resize"]).is_err());
-        assert!(parse(&["deploy", "--capacity", "cancel", "--transition", "t"]).is_err());
-        let Some(Command::Deploy(deploy)) =
-            parse(&["deploy", "--capacity", "resize", "--transition", "t"])?.command
-        else {
-            return Err("deploy did not parse".into());
+    fn deleting_dropped_objects_has_to_be_asked_for() -> Result<()> {
+        let cleanup = |arguments: &[&str]| -> Result<Cleanup> {
+            match parse(arguments)?.command {
+                Some(Command::Deploy(deploy)) => Ok(deploy.cleanup),
+                _ => Err("deploy did not parse".into()),
+            }
         };
-        assert_eq!(deploy.capacity, Some(Capacity::Resize));
-        assert_eq!(deploy.transition.as_deref(), Some("t"));
+        assert_eq!(cleanup(&["deploy"])?, Cleanup::Audit);
+        assert_eq!(cleanup(&["deploy", "--cleanup", "audit"])?, Cleanup::Audit);
+        assert_eq!(
+            cleanup(&["deploy", "--cleanup", "enforce"])?,
+            Cleanup::Enforce
+        );
+        assert!(cleanup(&["deploy", "--cleanup", "off"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn capacity_resize_requires_an_explicit_transition() -> Result<()> {
+        assert!(parse(&["fleet", "transition", "--capacity", "resize"]).is_err());
+        assert!(
+            parse(&[
+                "fleet",
+                "transition",
+                "--capacity",
+                "cancel",
+                "--transition",
+                "t"
+            ])
+            .is_err()
+        );
+        let Some(Command::Fleet {
+            command: fleet::Action::Transition(transition),
+        }) = parse(&[
+            "fleet",
+            "transition",
+            "--capacity",
+            "resize",
+            "--transition",
+            "t",
+        ])?
+        .command
+        else {
+            return Err("transition did not parse".into());
+        };
+        assert_eq!(transition.capacity, Some(fleet::Capacity::Resize));
+        assert_eq!(transition.transition.as_deref(), Some("t"));
         Ok(())
     }
 
@@ -742,7 +790,7 @@ mod tests {
         assert!(parse(&["lock", "--values-only"]).is_err());
         assert!(parse(&["lock", "--refresh", "--values-only", "--modules", "new.ts"]).is_err());
         assert!(parse(&["lock", "--modules", "a,,b"]).is_err());
-        assert!(parse(&["deploy", "--ownership-intents", "a,,b"]).is_err());
+        assert!(parse(&["fleet", "transition", "--ownership-intents", "a,,b"]).is_err());
         let Some(Command::Lock(lock)) = parse(&["lock", "--modules", "a,b"])?.command else {
             return Err("lock did not parse".into());
         };

@@ -1,5 +1,6 @@
 use crate::{Result, cli};
 use release::{FetchedRelease, RegistryAccess, RegistryCredentials, ReleaseReference};
+use sha2::{Digest as _, Sha256};
 use std::{
     env,
     ffi::OsString,
@@ -42,7 +43,7 @@ impl ArtifactInput {
 /// Returns an error if both a local artifact and a reference are in play, if
 /// the reference is unbounded, malformed or not immutable, if only one of the
 /// registry username and password is set, or if retrieval fails.
-pub async fn open(arguments: &cli::Deploy) -> Result<ArtifactInput> {
+pub async fn open(arguments: &cli::ReleaseInput) -> Result<ArtifactInput> {
     let reference = arguments
         .artifact_reference
         .clone()
@@ -56,6 +57,26 @@ pub async fn open(arguments: &cli::Deploy) -> Result<ArtifactInput> {
     Ok(ArtifactInput::Fetched(
         release::fetch_release(&reference, &access).await?,
     ))
+}
+
+/// Require the release that was read, the one that was checked and the one that
+/// was asked for to be the same.
+///
+/// # Errors
+/// Returns an error if any of the digests differ.
+pub fn verify_artifact_binding(
+    discovered: &[u8],
+    verified_digest: &str,
+    requested: Option<&str>,
+) -> Result<()> {
+    let discovered_digest = format!("sha256:{:x}", Sha256::digest(discovered));
+    if discovered_digest != verified_digest {
+        return Err("release changed between scope discovery and policy verification".into());
+    }
+    if requested.is_some_and(|expected| expected != verified_digest) {
+        return Err("verified release differs from the requested OCI release".into());
+    }
+    Ok(())
 }
 
 /// Registry settings from `APSIDES_REGISTRY_CA` and the credentials
@@ -180,6 +201,19 @@ mod tests {
             std::fs::write(&path, bytes)?;
             assert!(read_reference(&path).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn scope_discovery_and_approved_release_must_be_the_same_snapshot() -> Result<()> {
+        let discovered = br#"{"scope":"first"}"#;
+        let same = format!("sha256:{:x}", Sha256::digest(discovered));
+        let changed = format!("sha256:{:x}", Sha256::digest(br#"{"scope":"second"}"#));
+        verify_artifact_binding(discovered, &same, None)?;
+        verify_artifact_binding(discovered, &same, Some(&same))?;
+        assert!(verify_artifact_binding(discovered, &changed, None).is_err());
+        assert!(verify_artifact_binding(discovered, &changed, Some(&changed)).is_err());
+        assert!(verify_artifact_binding(discovered, &same, Some(&changed)).is_err());
         Ok(())
     }
 }
