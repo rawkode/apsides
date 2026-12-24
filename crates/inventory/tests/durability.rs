@@ -31,7 +31,7 @@ fn snapshot(generation: &str, count: usize) -> InventorySnapshot {
             id: name.clone(), api_version: "v1".into(), kind: "ConfigMap".into(),
             name: name.clone(), namespace: scope().namespace,
             desired: serde_json::json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":name,"namespace":"storage-test"},"data":{"value":PRIVATE}}),
-            lifecycle: Lifecycle { deletion_policy: DeletionPolicy::Delete }, force: false,
+            lifecycle: Lifecycle { deletion_policy: Some(DeletionPolicy::Delete) }, force: false,
             source: SourceLocation { file: "private-source-canary.tsx".into(), line: 1, column: 1 },
             handler_output: false,
         };

@@ -235,7 +235,8 @@ interface ResourceDeclaration {
   /** Absent for a cluster-wide object. */
   readonly namespace?: string;
   readonly desired: ResourceDesired;
-  readonly lifecycle: { readonly deletionPolicy: "orphan" | "delete" };
+  /** Without a policy, the deployment decides what a dropped object means. */
+  readonly lifecycle: { readonly deletionPolicy?: "orphan" | "delete" };
   readonly source: SourceLocation;
   /** True only for the managed ConfigMap a handler `Output` compiles to. */
   readonly handlerOutput?: true;
@@ -433,7 +434,7 @@ export class Domain {
     const id = dnsLabel(optionalId(rawOptions.id, "manage.id") ?? definition.id ??
       derivedObjectId(definition.kind.toLowerCase(), namespace, name, this.#state.options.namespace), 63, "manage.id");
     const prune = this.#state.options.prune && !DATA_OWNERS.has(`${definition.apiVersion}/${definition.kind}`);
-    const deletionPolicy = rawOptions.deletionPolicy === undefined ? (prune ? "delete" : "orphan") : enumValue(rawOptions.deletionPolicy, ["orphan", "delete"] as const, "manage.deletionPolicy");
+    const deletionPolicy = rawOptions.deletionPolicy === undefined ? (prune ? "delete" : undefined) : enumValue(rawOptions.deletionPolicy, ["orphan", "delete"] as const, "manage.deletionPolicy");
     const force = optionalBoolean(rawOptions.force, "manage.force") ?? this.#state.options.force ?? false;
     if (this.#state.resources.has(id)) throw new Error(`duplicate managed resource id: ${id}`);
     const identity = definition.apiResource === undefined
@@ -458,7 +459,7 @@ export class Domain {
       ...(clusterWide ? {} : { namespace }),
       desired,
       ...(force ? { force: true } : {}),
-      lifecycle: { deletionPolicy },
+      lifecycle: deletionPolicy === undefined ? {} : { deletionPolicy },
       source,
     });
     this.#state.resources.set(id, declaration);
@@ -575,7 +576,6 @@ export class Domain {
     if (identityOwner !== undefined) throw new Error(`output ${identity} aliases managed resource ${identityOwner}`);
     if (this.#state.resources.size >= this.#state.options.budgets.maxResources) throw new Error("domain maxResources budget exceeded");
     if (this.#state.resources.size >= this.#state.options.budgets.maxQueueDepth) throw new Error("domain maxQueueDepth cannot hold every managed resource");
-    const deletionPolicy = this.#state.options.prune ? "delete" : "orphan";
     const desired = canonical({
       apiVersion: "v1",
       kind: "ConfigMap",
@@ -583,7 +583,7 @@ export class Domain {
     }) as unknown as ResourceDeclaration["desired"];
     const resourceDeclaration: ResourceDeclaration = freeze({
       id, apiVersion: "v1", kind: "ConfigMap", name, namespace, desired,
-      lifecycle: { deletionPolicy }, source, handlerOutput: true,
+      lifecycle: this.#state.options.prune ? { deletionPolicy: "delete" } : {}, source, handlerOutput: true,
     });
     this.#state.resources.set(id, resourceDeclaration);
     this.#state.identities.set(identity, id);

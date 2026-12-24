@@ -231,6 +231,7 @@ impl Snapshots {
                     InputSnapshot::Available {
                         data,
                         authoritative_applied: false,
+                        version: None,
                     },
                 )
             })

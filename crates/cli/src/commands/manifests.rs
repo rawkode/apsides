@@ -203,11 +203,9 @@ fn static_objects(plan: &CompiledPlan) -> Result<Vec<&Value>> {
     {
         return Err("static manifests cannot implement observations, handlers or rollouts. Use aps build for this program".into());
     }
-    if ir
-        .resources
-        .iter()
-        .any(|r| r.force || r.lifecycle.deletion_policy == compiler_core::DeletionPolicy::Delete)
-    {
+    if ir.resources.iter().any(|r| {
+        r.force || r.lifecycle.deletion_policy == Some(compiler_core::DeletionPolicy::Delete)
+    }) {
         return Err(
             "static manifests cannot carry controller ownership takeover or deletion policies"
                 .into(),

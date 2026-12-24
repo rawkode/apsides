@@ -530,7 +530,7 @@ async fn delegated_roles(objects: &Objects, settings: &Settings<'_>, scope: &Dom
         .flat_map(|candidate| &candidate.plan.ir.resources)
     {
         let identity = deploy::resource_identity(resource)?;
-        let verbs: &[&str] = if resource.lifecycle.deletion_policy == DeletionPolicy::Delete {
+        let verbs: &[&str] = if resource.lifecycle.protected_policy() == DeletionPolicy::Delete {
             &["get", "delete"]
         } else {
             &["get"]

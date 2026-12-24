@@ -87,7 +87,7 @@ pub(super) fn project(plan: &TransitionPlan) -> Result<Declarations> {
                 .ok_or_else(|| invalid("review apply catalog is incomplete"))?
                 .to_vec(),
             lifecycle: ReviewLifecycle {
-                deletion_policy: match resource.lifecycle.deletion_policy {
+                deletion_policy: match resource.lifecycle.protected_policy() {
                     compiler_core::DeletionPolicy::Orphan => ReviewDeletionPolicy::Orphan,
                     compiler_core::DeletionPolicy::Delete => ReviewDeletionPolicy::Delete,
                 },

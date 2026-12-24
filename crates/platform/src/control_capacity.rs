@@ -96,7 +96,7 @@ pub(crate) fn control_object_ceilings(
         .map(|resource| {
             Ok((
                 crate::runtime::resource_identity(resource)?,
-                resource.lifecycle.deletion_policy,
+                resource.lifecycle.protected_policy(),
             ))
         })
         .collect::<Result<Vec<_>>>()?;

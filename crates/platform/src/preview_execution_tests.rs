@@ -18,7 +18,7 @@ fn resource() -> Resource {
         force: false,
         desired: json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"owned","namespace":"workload"},"data":{"private":"value"}}),
         lifecycle: compiler_core::Lifecycle {
-            deletion_policy: compiler_core::DeletionPolicy::Orphan,
+            deletion_policy: Some(compiler_core::DeletionPolicy::Orphan),
         },
         source: compiler_core::SourceLocation {
             file: "source.tsx".into(),
@@ -48,7 +48,7 @@ fn handler_output_resource() -> Resource {
         force: false,
         desired: json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"flags","namespace":"workload","labels":{"apsides.dev/handler-output":"output-flags"}}}),
         lifecycle: compiler_core::Lifecycle {
-            deletion_policy: compiler_core::DeletionPolicy::Orphan,
+            deletion_policy: Some(compiler_core::DeletionPolicy::Orphan),
         },
         source: compiler_core::SourceLocation {
             file: "source.tsx".into(),

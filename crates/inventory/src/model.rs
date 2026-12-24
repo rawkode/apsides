@@ -56,7 +56,7 @@ impl TrackedResource {
             api_version: resource.api_version.clone(),
             kind: resource.kind.clone(),
             uid,
-            deletion_policy: resource.lifecycle.deletion_policy,
+            deletion_policy: resource.lifecycle.protected_policy(),
         }
     }
 }

@@ -40,6 +40,10 @@ pub enum InputSnapshot {
     Available {
         data: Value,
         authoritative_applied: bool,
+        /// Stands in for the values of a sensitive input when there is no
+        /// `RolloutKey` to hide them with. It changes with every write to the
+        /// object, so a write that changes no value restarts the target too.
+        version: Option<String>,
     },
     Missing,
     Unauthorized,
@@ -133,7 +137,6 @@ pub(crate) fn evaluate_validated_rollout(
                 .iter()
                 .find(|input| input.id == *id)
                 .ok_or_else(|| Error::Invalid("unresolved rollout input".into()))?;
-            sensitive |= input.sensitive;
             let blocked = |reason| {
                 Ok(RolloutOutcome::Blocked {
                     input_id: id.clone(),
@@ -141,11 +144,16 @@ pub(crate) fn evaluate_validated_rollout(
                 })
             };
             let snapshot = snapshots.get(id).unwrap_or(&InputSnapshot::Unavailable);
+            let mut by_version = None;
             let data = match snapshot {
                 InputSnapshot::Available {
                     data,
                     authoritative_applied,
+                    version,
                 } => {
+                    if input.sensitive && key.is_none() {
+                        by_version.clone_from(version);
+                    }
                     if input.mode == InputMode::Managed {
                         if !authoritative_applied {
                             return blocked(BlockReason::ManagedSourceNotApplied);
@@ -194,7 +202,9 @@ pub(crate) fn evaluate_validated_rollout(
             {
                 return blocked(BlockReason::Invalid);
             }
-            projections.insert(id.clone(), data);
+            sensitive |= input.sensitive && by_version.is_none();
+            let projection = by_version.map_or(data, |version| json!({"resourceVersion":version}));
+            projections.insert(id.clone(), projection);
         }
     }
     let reaction_ids: Vec<_> = reactions.iter().map(|reaction| &reaction.id).collect();

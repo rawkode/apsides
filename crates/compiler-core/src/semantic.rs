@@ -52,6 +52,7 @@ fn snapshots(plan: &CompiledPlan) -> BTreeMap<String, InputSnapshot> {
                 InputSnapshot::Available {
                     data,
                     authoritative_applied: true,
+                    version: None,
                 },
             )
         })
@@ -291,6 +292,7 @@ fn stimulated_outcome(
             InputSnapshot::Available {
                 data: json!({"fixture":value}),
                 authoritative_applied: true,
+                version: None,
             },
         );
     }

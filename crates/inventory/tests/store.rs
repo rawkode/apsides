@@ -125,7 +125,7 @@ fn projection_excludes_private_values_and_rejects_unknown_fields() -> TestResult
         namespace: "test".into(),
         desired: serde_json::json!({"data":{"password":"private-value-canary"},"metadata":{"annotations":{"private":"annotation-canary"}}}),
         lifecycle: compiler_core::Lifecycle {
-            deletion_policy: DeletionPolicy::Orphan,
+            deletion_policy: Some(DeletionPolicy::Orphan),
         },
         source: compiler_core::SourceLocation {
             file: "private-path-canary".into(),

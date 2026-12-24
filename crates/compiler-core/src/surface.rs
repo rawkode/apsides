@@ -281,7 +281,7 @@ fn resources(plan: &CompiledPlan) -> Vec<SurfaceResource> {
             kind: resource.kind.clone(),
             namespace: resource.namespace.clone(),
             name: resource.name.clone(),
-            deletion_policy: resource.lifecycle.deletion_policy,
+            deletion_policy: resource.lifecycle.protected_policy(),
             force: resource.force,
         })
         .collect();

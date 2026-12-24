@@ -39,7 +39,7 @@ pub fn review_documents(plan: &CompiledPlan) -> BTreeMap<&'static str, Value> {
         .iter()
         .map(|r| {
             json!({
-                "domain":ir.domain.id,"resource":r.id,"deletionPolicy":r.lifecycle.deletion_policy,
+                "domain":ir.domain.id,"resource":r.id,"deletionPolicy":r.lifecycle.protected_policy(),
                 "fieldManager":format!("apsides-{}",ir.domain.id),
             })
         })

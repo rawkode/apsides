@@ -49,7 +49,7 @@ async fn apply_then_delete(
             && removed.iter().any(|resource| resource.namespace.is_empty())
             && removed
                 .iter()
-                .all(|resource| resource.lifecycle.deletion_policy == DeletionPolicy::Delete),
+                .all(|resource| resource.lifecycle.protected_policy() == DeletionPolicy::Delete),
         "the cluster-wide pair is not a bounded removal",
     )?;
     let policy = pair::removal_policy(&full.plan, &removed)?;

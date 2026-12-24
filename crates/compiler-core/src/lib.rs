@@ -6,6 +6,7 @@ mod handler_budgets;
 mod json;
 mod kubernetes_version;
 mod model;
+mod program;
 mod rbac;
 mod resource_api;
 mod review;
@@ -34,6 +35,10 @@ pub use kubernetes_version::{
     parse_server_version,
 };
 pub use model::*;
+pub use program::{
+    DELETION_POLICY_ANNOTATION, PROGRAM_LABEL, PROGRAM_NAMESPACE_LABEL, field_manager, kind_order,
+    mark_program_object, program_labels,
+};
 pub use rbac::rbac_rules;
 pub use resource_api::{ResolvedApiResource, builtin_api, resolve_api, resolve_resource_api};
 pub use review::review_documents;

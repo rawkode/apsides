@@ -15,7 +15,7 @@ fn resource(api_version: &str, kind: &str) -> Resource {
         namespace: "workload".into(),
         desired: json!({}),
         lifecycle: Lifecycle {
-            deletion_policy: DeletionPolicy::Orphan,
+            deletion_policy: Some(DeletionPolicy::Orphan),
         },
         source: SourceLocation {
             file: "fixture.tsx".into(),

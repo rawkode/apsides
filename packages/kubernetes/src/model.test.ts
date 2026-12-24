@@ -171,7 +171,7 @@ throws(() => new ApiResource(clusterDescriptor, { metadata: { name: "bad", names
   equal("namespace" in cluster!, false, "the IR omits the namespace of a cluster-wide object");
   equal(JSON.stringify((cluster!.desired as { rules?: unknown }).rules), "[]", "fields beside metadata need not be a spec");
   equal(cluster!.lifecycle.deletionPolicy, "delete", "prune covers cluster-wide objects");
-  equal(namespace!.lifecycle.deletionPolicy, "orphan", "prune never deletes a namespace");
+  equal(namespace!.lifecycle.deletionPolicy, undefined, "prune never deletes a namespace");
   throws(() => new ApiResource(role, { metadata: { name: "reader", namespace: "workload" } }), "cluster-wide object");
   throws(() => value.manage(new ApiResource(role, { metadata: { name: "a/b" } }), { source }), "metadata.name");
 }
@@ -635,7 +635,7 @@ const claim = (spec = {}) => new PersistentVolumeClaim({
     budgets, prune: true, provenance: { inputs: [{ path: "domain.ts", sha256: "0".repeat(64) }] },
   });
   storage.manage(claim(), { source });
-  equal(storage.toIR().resources[0]!.lifecycle.deletionPolicy, "orphan", "prune never deletes a claim");
+  equal(storage.toIR().resources[0]!.lifecycle.deletionPolicy, undefined, "prune never deletes a claim");
   storage.manage(new PersistentVolumeClaim({
     metadata: { name: "cache", namespace: "workload" },
     spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: "1Gi" } } },

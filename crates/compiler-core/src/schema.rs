@@ -141,6 +141,7 @@ fn reserved_annotations(
                 "handler checkpoint",
             ),
             (REVISION_ANNOTATION, "rollout annotation"),
+            (crate::DELETION_POLICY_ANNOTATION, "deletion policy"),
         ] {
             if map.contains_key(key) {
                 return Err(invalid(
@@ -218,6 +219,14 @@ pub(crate) fn validate_resource(resource: &Resource) -> Result<()> {
     for field in ["labels", "annotations"] {
         if let Some(map) = value["metadata"].get(field) {
             string_map(map, &format!("{source} metadata.{field}"))?;
+        }
+    }
+    for label in [crate::PROGRAM_LABEL, crate::PROGRAM_NAMESPACE_LABEL] {
+        if value["metadata"]["labels"].get(label).is_some() {
+            return Err(invalid(
+                &source,
+                &format!("label {label} is written by the controller"),
+            ));
         }
     }
     document(value, "", &source)?;

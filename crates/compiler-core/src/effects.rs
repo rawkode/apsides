@@ -91,7 +91,7 @@ pub(crate) fn risks(resource: &Resource, risks: &mut BTreeSet<String>) {
     if let Some(pod) = pod_spec(resource) {
         pod_risks(pod, &object, risks);
     }
-    let deletes = resource.lifecycle.deletion_policy == DeletionPolicy::Delete;
+    let deletes = resource.lifecycle.protected_policy() == DeletionPolicy::Delete;
     match (resource.api_version.as_str(), resource.kind.as_str()) {
         ("v1", "PersistentVolumeClaim") if deletes => {
             risks.insert("persistent-data-deletion".into());

@@ -171,6 +171,7 @@ fn expected_revision(plan: &CompiledPlan, data: Value) -> Result<String> {
         InputSnapshot::Available {
             data,
             authoritative_applied: true,
+            version: None,
         },
     )]);
     match evaluate_rollout(plan, "deployment-shop-reactive", &snapshots, None)? {

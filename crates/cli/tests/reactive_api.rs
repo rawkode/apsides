@@ -249,6 +249,7 @@ fn serve(plan: &CompiledPlan, output: &Path, owner: &mut Child, compare: bool) -
                 let snapshot = InputSnapshot::Available {
                     data: serde_json::to_value(data)?,
                     authoritative_applied: true,
+                    version: None,
                 };
                 let [reaction] = plan.ir.reactions.as_slice() else {
                     return Err("expected one rollout".into());

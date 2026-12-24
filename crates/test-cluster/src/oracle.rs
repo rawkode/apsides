@@ -256,6 +256,7 @@ mod tests {
                     InputSnapshot::Available {
                         data,
                         authoritative_applied: true,
+                        version: None,
                     },
                 )
             })
@@ -265,6 +266,7 @@ mod tests {
             InputSnapshot::Available {
                 data: json!({"LEVEL": "info"}),
                 authoritative_applied: true,
+                version: None,
             },
         );
         let key = RolloutKey {

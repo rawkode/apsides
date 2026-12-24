@@ -324,7 +324,7 @@ mod tests {
             namespace: "workload".into(),
             desired: json!({}),
             lifecycle: Lifecycle {
-                deletion_policy: DeletionPolicy::Orphan,
+                deletion_policy: Some(DeletionPolicy::Orphan),
             },
             source: SourceLocation {
                 file: "program.tsx".into(),

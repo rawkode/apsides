@@ -31,6 +31,7 @@ fn snapshots(id: &str, data: Value) -> BTreeMap<String, InputSnapshot> {
         InputSnapshot::Available {
             data,
             authoritative_applied: true,
+            version: None,
         },
     )])
 }
@@ -353,6 +354,7 @@ fn every_input_failure_blocks_without_encoding_projection_contents() -> TestResu
             InputSnapshot::Available {
                 data: json!({"password":{"malformed":"TOP-SECRET"}}),
                 authoritative_applied: true,
+                version: None,
             },
             BlockReason::Invalid,
         ),
@@ -462,6 +464,7 @@ fn managed_config_uses_authoritative_projection_only_after_successful_apply() ->
         InputSnapshot::Available {
             data: json!({}),
             authoritative_applied: false,
+            version: None,
         },
     )]);
     assert!(matches!(

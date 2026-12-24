@@ -141,7 +141,7 @@ impl CleanupPair {
             .partition(|resource| is_target(resource));
         ensure(
             matches!(removed.as_slice(), [backup]
-                if backup.lifecycle.deletion_policy == compiler_core::DeletionPolicy::Delete
+                if backup.lifecycle.protected_policy() == compiler_core::DeletionPolicy::Delete
                 && backup.namespace == WORKLOAD_NAMESPACE)
                 && retained.len() == successor.plan.ir.resources.len()
                 && retained

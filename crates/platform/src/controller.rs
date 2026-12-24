@@ -461,7 +461,7 @@ pub(crate) fn approved_claims(
             claim.state = ClaimState::Active;
             Ok(ApprovedClaim {
                 claim,
-                deletion_policy: resource.lifecycle.deletion_policy,
+                deletion_policy: resource.lifecycle.protected_policy(),
                 allow_create: true,
             })
         })

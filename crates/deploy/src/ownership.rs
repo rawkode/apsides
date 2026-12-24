@@ -177,7 +177,7 @@ pub fn restore_ownership_intents(
                 prior_managed_fields_digest: metadata.prior_managed_fields_digest.clone(),
                 permitted_apply: resource.desired.clone(),
                 permitted_runtime_fields: runtime_fields(target, resource),
-                deletion_policy: resource.lifecycle.deletion_policy,
+                deletion_policy: resource.lifecycle.protected_policy(),
                 prior_manager_conflicts: Vec::new(),
                 action: metadata.action.clone(),
             },
@@ -241,7 +241,7 @@ pub fn validate_ownership_intent(
         || approval.control_namespace != domain.control_namespace
         || approval.permitted_apply != resource.desired
         || approval.permitted_runtime_fields != runtime_fields(target, resource)
-        || approval.deletion_policy != resource.lifecycle.deletion_policy
+        || approval.deletion_policy != resource.lifecycle.protected_policy()
         || !approval.prior_manager_conflicts.is_empty()
     {
         return Err(Error::Plan(

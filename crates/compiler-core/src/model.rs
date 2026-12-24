@@ -77,7 +77,19 @@ pub enum DeletionPolicy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Lifecycle {
-    pub deletion_policy: DeletionPolicy,
+    /// Absent when neither the author nor the domain's `prune` default says
+    /// what happens to the object once the program drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion_policy: Option<DeletionPolicy>,
+}
+
+impl Lifecycle {
+    /// The policy of a protected deployment, which keeps an object unless the
+    /// program says otherwise.
+    #[must_use]
+    pub fn protected_policy(&self) -> DeletionPolicy {
+        self.deletion_policy.unwrap_or(DeletionPolicy::Orphan)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,21 +332,6 @@ pub struct CompiledPlan {
 /// The purpose of authority that is held only so that Kubernetes lets the
 /// controller write a role containing it. No request ever uses it directly.
 pub const HELD_FOR_ROLES: &str = "held-for-managed-roles";
-
-impl CompiledPlan {
-    /// The authority the controller's own requests need, leaving out what it
-    /// holds only for the roles it manages.
-    #[must_use]
-    pub fn exercised_capabilities(&self) -> Vec<Capability> {
-        let used: std::collections::BTreeSet<_> = self
-            .request_plan
-            .iter()
-            .filter(|request| request.purpose != HELD_FOR_ROLES)
-            .map(|request| request.capability.clone())
-            .collect();
-        used.into_iter().collect()
-    }
-}
 
 /// Independently supplied platform policy; never taken from the source IR.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

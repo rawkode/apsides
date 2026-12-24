@@ -68,7 +68,7 @@ const builtin = (): never => { throw new Error("Apsides components must be rende
 export const Controller = (_props: ControllerProps): ApsidesElement => { return builtin(); };
 export const ConfigMap = (_props: ConfigMapProps): ApsidesElement => { return builtin(); };
 export const Service = (_props: ServiceProps): ApsidesElement => { return builtin(); };
-/** `deletionPolicy` stays `orphan` unless it is set here: `prune` does not apply. */
+/** Kept when the program drops it, unless `deletionPolicy` is `delete`. `prune` does not apply. */
 export const PersistentVolumeClaim = (_props: PersistentVolumeClaimProps): ApsidesElement => { return builtin(); };
 export const Deployment = (_props: DeploymentProps): ApsidesElement => { return builtin(); };
 /** A Brigade-style event handler element; see {@link HandlerProps}. */

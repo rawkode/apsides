@@ -337,7 +337,7 @@ fn verify_claims(plan: &CompiledPlan, activation: &ActivationState) -> Result<()
             .iter()
             .find(|r| resource_identity(r).is_ok_and(|identity| identity == claim.identity))
             .ok_or_else(|| invalid("approved claim names an undeclared target"))?;
-        if resource.lifecycle.deletion_policy != approved.deletion_policy {
+        if resource.lifecycle.protected_policy() != approved.deletion_policy {
             return Err(invalid(
                 "approved claim lifecycle policy differs from compiled policy",
             ));

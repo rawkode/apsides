@@ -30,7 +30,7 @@ fn adoption_intent(request: &DeploymentRequest) -> OwnershipIntent {
             prior_managed_fields_digest: DIGEST.into(),
             permitted_apply: resource.desired.clone(),
             permitted_runtime_fields: vec![],
-            deletion_policy: resource.lifecycle.deletion_policy,
+            deletion_policy: resource.lifecycle.protected_policy(),
             prior_manager_conflicts: vec![],
             action: OwnershipAction::Adopt,
         },
