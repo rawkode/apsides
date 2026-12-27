@@ -1,8 +1,33 @@
 package cuenv
 
-import "github.com/cuenv/cuenv/schema"
+import (
+	"list"
+
+	"github.com/cuenv/cuenv/schema"
+)
 
 schema.#Project & {name: "apsides"}
+
+let _t = tasks
+
+// Credential-free CI pipelines for Tartan's x86_64 Linux runner. Docker/kind jobs
+// (fleet, operator-kind, reactor, acceptance), nightly container builds, fleet-deploy
+// and release signing remain on GitHub Actions.
+// Note: after draft PR #3 (Bun migration) lands, update ciCheck and ciQuint to use bun.
+ci: {
+	providers: ["tartan"]
+	pipelines: {
+		test: {
+			environment: "ci"
+			tasks: [_t.ciCheck]
+		}
+		quint: tasks: [_t.ciQuint]
+	}
+}
+
+let _nixpkgs = "github:NixOS/nixpkgs/02c087f3fe673c9e317f206a627cb6b910336dbe"
+let _ciCheckShell = ["shell", for tool in ["rustup", "gcc", "pkg-config", "deno", "python3", "git", "openssl"] {"\(_nixpkgs)#\(tool)"}, "-c", "bash", "-euo", "pipefail", "-c"]
+let _ciQuintShell = ["shell", for tool in ["nodejs_24", "jdk21_headless", "curl", "gnutar", "gzip"] {"\(_nixpkgs)#\(tool)"}, "-c", "bash", "-euo", "pipefail", "-c"]
 
 // cuenv runs tasks hermetically by default, in a directory holding only
 // their declared inputs. Every task here reads the whole checkout (the Cargo
@@ -249,4 +274,62 @@ tasks: {
 	// Cargo.lock, so every crate for every platform must be fetched, not only
 	// those this host builds.
 	build: {command: "sh", args: ["-c", "cargo fetch --locked && cargo build --locked -p cli"]}
+	// Flat CI tasks (no dependsOn chain) matching .github/workflows/check.yml's credential-free
+	// `check` and `quint` jobs. Kept flat to avoid cuenv evaluation timeouts on nested dependencies.
+	ciCheck: schema.#Task & {
+		description: "Build CLI, authoring/editor/diff checks, Rust unit tests and lints, and docs"
+		env: {
+			CARGO_INCREMENTAL:        "0"
+			CARGO_PROFILE_DEV_DEBUG:  "0"
+			CARGO_PROFILE_TEST_DEBUG: "0"
+			CI:                       "1"
+		}
+		command: "nix"
+		args: list.Concat([_ciCheckShell, ["""
+			rustup toolchain install
+			rustup show active-toolchain
+			cargo fetch --locked
+			cargo build --locked -p cli
+			deno install --frozen
+			deno run --allow-all packages/compiler/src/kubernetes.ts
+			deno task --filter @apsides/kubernetes typecheck
+			deno task --filter @apsides/kubernetes test
+			deno task --filter @apsides/compiler test
+			deno task --filter @apsides/compiler typecheck
+			python3 tests/run_authoring_editor.py --aps target/debug/aps
+			sh scripts/surface_diff_check.sh work/surface-diff-check
+			cargo test --locked -p deploy -p platform -p cli --features platform/deployer
+			cargo test --locked -p runtime
+			cargo test --locked -p release
+			cargo test --locked -p coordination
+			cargo test --locked -p inventory
+			cargo test --locked -p compiler-core
+			cargo test --locked -p container
+			cargo test --locked -p packaging
+			cargo test --locked -p test-cluster
+			cargo test --locked -p acceptance
+			cargo clippy --locked -p deploy -p platform -p cli --features platform/deployer --all-targets -- -D warnings
+			cargo clippy --locked -p runtime --all-targets -- -D warnings
+			cargo clippy --locked -p release --all-targets -- -D warnings
+			cargo clippy --locked -p coordination --all-targets -- -D warnings
+			cargo check --locked -p coordination --no-default-features
+			cargo clippy --locked -p inventory --all-targets -- -D warnings
+			cargo clippy --locked -p compiler-core --all-targets -- -D warnings
+			cargo clippy --locked -p container --all-targets -- -D warnings
+			cargo clippy --locked -p packaging --all-targets -- -D warnings
+			cargo clippy --locked -p test-cluster --all-targets -- -D warnings
+			cargo clippy --locked -p acceptance --all-targets -- -D warnings
+			deno task --cwd docs install
+			deno task --cwd docs prepare:content
+			deno task --cwd docs build
+			"""]])
+	}
+	ciQuint: schema.#Task & {
+		description: "Replay Quint examples, check bounded invariants and reject broken guards"
+		command:     "nix"
+		args: list.Concat([_ciQuintShell, ["""
+			npm ci --prefix verification --ignore-scripts --no-audit --no-fund
+			node verification/check.mjs
+			"""]])
+	}
 }
