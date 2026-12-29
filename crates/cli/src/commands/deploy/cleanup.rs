@@ -286,7 +286,8 @@ async fn delete_one(
     for _ in 0..ATTEMPTS {
         // A newer program may declare the object again.
         require_current(client, controller).await?;
-        let parameters = DeleteParams::default().preconditions(Preconditions {
+        // Unless told otherwise, Kubernetes leaves the pods of a Job running.
+        let parameters = DeleteParams::background().preconditions(Preconditions {
             uid: Some(found.uid().to_owned()),
             resource_version: resource_version.take(),
         });
@@ -552,9 +553,7 @@ pub(super) mod tests {
         let deletions = requests
             .iter()
             .filter(|(asked, _)| asked.starts_with("DELETE"));
-        Ok(deletions
-            .map(|(_, body)| body["preconditions"].clone())
-            .collect())
+        Ok(deletions.map(|(_, body)| body.clone()).collect())
     }
 
     #[tokio::test]
@@ -572,12 +571,22 @@ pub(super) mod tests {
         let uid = old.uid().to_owned();
         let items = delete(&client, &controller, vec![old], MANAGER).await?;
         assert_eq!(items[0].outcome, Outcome::Deleted);
+        let deletions = deletions(&requests)?;
+        let versions: Vec<_> = deletions
+            .iter()
+            .map(|body| body["preconditions"].clone())
+            .collect();
         assert_eq!(
-            deletions(&requests)?,
+            versions,
             [
                 json!({"uid": uid, "resourceVersion": "7"}),
                 json!({"uid": uid, "resourceVersion": "8"}),
             ]
+        );
+        assert!(
+            deletions
+                .iter()
+                .all(|body| body["propagationPolicy"] == "Background")
         );
         Ok(())
     }

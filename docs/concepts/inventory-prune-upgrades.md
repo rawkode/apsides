@@ -15,7 +15,8 @@ not enough, because Kubernetes records who applied an object.
 
 `--cleanup audit`, the default, reports dropped objects and changes none of them.
 `--cleanup enforce` deletes them in the reverse of the order they are applied in,
-and waits for each to be gone. It keeps, and reports:
+and waits for each to be gone. What an object created, such as the pods of a Job,
+is deleted with it, in the background. It keeps, and reports:
 
 - an object whose policy is `orphan`; and
 - a `Namespace`, `PersistentVolumeClaim` or `CustomResourceDefinition`, whose

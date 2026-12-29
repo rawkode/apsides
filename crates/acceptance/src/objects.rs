@@ -32,6 +32,7 @@ const KINDS: &[(&str, &str, &str, bool)] = &[
     ("v1", "Event", "events", true),
     ("v1", "Node", "nodes", false),
     ("apps/v1", "Deployment", "deployments", true),
+    ("batch/v1", "Job", "jobs", true),
     ("apps/v1", "ReplicaSet", "replicasets", true),
     ("rbac.authorization.k8s.io/v1", "Role", "roles", true),
     (

@@ -9,12 +9,16 @@ use acceptance::{
     objects::{Objects, text},
     pair::{CONTROL_NAMESPACE, Candidate},
     scenario::{self, Scenario, note},
+    wait,
 };
 use compiler_core::Resource;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 const SECOND: &str = "apsides-acceptance-second";
+const JOB: &str = "dropped";
+/// Runs until it is told to stop. The kind node image holds it.
+const PAUSE_IMAGE: &str = "registry.k8s.io/pause:3.10";
 
 /// Deploy `programs/cluster-wide`, then its reduced form with each cleanup
 /// mode, then the first one again.
@@ -64,6 +68,11 @@ async fn audit_then_enforce(
     let copy = json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {
         "name": "copied", "namespace": SECOND, "labels": removed_map["metadata"]["labels"]}});
     objects.apply(&copy, "someone-else").await?;
+    let job = json!({"apiVersion": "batch/v1", "kind": "Job", "metadata": {
+            "name": JOB, "namespace": SECOND, "labels": removed_map["metadata"]["labels"]},
+        "spec": {"template": {"spec": {"restartPolicy": "Never",
+            "containers": [{"name": "wait", "image": PAUSE_IMAGE}]}}}});
+    run_job(&objects, &job, domain).await?;
 
     let (kept, removed): (Vec<_>, Vec<_>) = full.plan.ir.resources.iter().partition(|resource| {
         let mut remaining = reduced.plan.ir.resources.iter();
@@ -72,6 +81,7 @@ async fn audit_then_enforce(
     let dropped = |outcome: &str| {
         let labels = removed.iter().map(|resource| label(resource));
         labels
+            .chain([format!("Job/{SECOND}/{JOB}")])
             .map(|label| (label, outcome.to_owned()))
             .collect::<BTreeSet<_>>()
     };
@@ -103,6 +113,12 @@ async fn audit_then_enforce(
             format!("{} outlived its removal", label(resource)),
         )?;
     }
+    wait::until(
+        "the pod of the deleted Job to stop",
+        Duration::from_secs(60),
+        async || Ok(job_pods(&objects).await?.is_empty().then_some(())),
+    )
+    .await?;
     let after = applied(&objects, &reduced.plan.ir.resources, domain).await?;
     ensure(
         after
@@ -126,6 +142,33 @@ async fn audit_then_enforce(
         }),
     );
     Ok(())
+}
+
+/// Apply a Job as the program's controller would have for an earlier release,
+/// and wait until its pod runs.
+async fn run_job(objects: &Objects, job: &Value, domain: &str) -> Result {
+    objects
+        .apply(job, &compiler_core::field_manager(domain))
+        .await?;
+    wait::until(
+        "the Job's pod to run",
+        Duration::from_secs(60),
+        async || {
+            let pods = job_pods(objects).await?;
+            let running = pods
+                .iter()
+                .any(|pod| text(pod, "/status/phase") == "Running");
+            Ok(running.then_some(()))
+        },
+    )
+    .await
+}
+
+async fn job_pods(objects: &Objects) -> Result<Vec<Value>> {
+    let selector = format!("batch.kubernetes.io/job-name={JOB}");
+    objects
+        .list("v1", "Pod", Some(SECOND), Some(&selector))
+        .await
 }
 
 async fn deploy(
