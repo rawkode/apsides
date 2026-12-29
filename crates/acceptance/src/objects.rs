@@ -66,6 +66,7 @@ const KINDS: &[(&str, &str, &str, bool)] = &[
         false,
     ),
     ("acceptance.apsides.dev/v1", "Widget", "widgets", true),
+    ("acceptance.apsides.dev/v1", "Gadget", "gadgets", true),
     ("postgresql.cnpg.io/v1", "Cluster", "clusters", true),
     ("postgresql.cnpg.io/v1", "Backup", "backups", true),
     (

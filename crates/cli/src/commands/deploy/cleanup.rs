@@ -187,8 +187,12 @@ fn dropped(plan: &CompiledPlan, found: Vec<Found>) -> Result<(Vec<Found>, Kept)>
         .collect();
     let manager = field_manager(&plan.ir.domain.id);
     let mut seen = HashSet::new();
+    let mut needed = HashSet::new();
     let (mut to_delete, mut kept) = (Vec::new(), Vec::new());
     for found in found {
+        if declared_uids.contains(found.uid()) {
+            needed.extend(containers(&found));
+        }
         let owned = found
             .object
             .metadata
@@ -203,11 +207,43 @@ fn dropped(plan: &CompiledPlan, found: Vec<Found>) -> Result<(Vec<Found>, Kept)>
             continue;
         }
         match reason_to_keep(&found) {
-            Some(reason) => kept.push((found, reason)),
+            Some(reason) => {
+                needed.extend(containers(&found));
+                kept.push((found, reason));
+            }
             None => to_delete.push(found),
         }
     }
+    let (holding, to_delete) = to_delete.into_iter().partition(|found| {
+        let resource = &found.served.resource;
+        needed.contains(&(
+            resource.group.clone(),
+            resource.kind.clone(),
+            found.name().to_owned(),
+        ))
+    });
+    let holding: Vec<Found> = holding;
+    let reason = "deleting it would also delete an object that stays";
+    kept.extend(holding.into_iter().map(|found| (found, reason)));
     Ok((to_delete, kept))
+}
+
+/// The group, kind and name of what an object cannot outlive: its namespace
+/// and, for a custom resource, its definition.
+fn containers(found: &Found) -> [(String, String, String); 2] {
+    let resource = &found.served.resource;
+    [
+        (
+            String::new(),
+            "Namespace".into(),
+            found.namespace().to_owned(),
+        ),
+        (
+            "apiextensions.k8s.io".into(),
+            "CustomResourceDefinition".into(),
+            format!("{}.{}", resource.plural, resource.group),
+        ),
+    ]
 }
 
 fn reason_to_keep(found: &Found) -> Option<&'static str> {
@@ -496,6 +532,63 @@ pub(super) mod tests {
         assert_eq!(names(&to_delete), ["delete", "cache"]);
         let kept: Vec<_> = kept.iter().map(|(found, _)| found.name()).collect();
         assert_eq!(kept, ["orphan", "data", "team", "widgets.example.dev"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_custom_resource_is_deleted_unless_it_is_protected() -> Result<()> {
+        let policy = |value: &str| json!({ DELETION_POLICY_ANNOTATION: value });
+        let database = |metadata| found("postgresql.cnpg.io/v1", "Cluster", "clusters", &metadata);
+        let objects = vec![
+            database(json!({"name": "scratch", "namespace": "workload"}))?,
+            database(json!({"name": "orders", "namespace": "workload",
+                "annotations": policy("orphan")}))?,
+        ];
+        let (to_delete, kept) = dropped(&plan()?, objects)?;
+        assert_eq!(names(&to_delete), ["scratch"]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0.name(), "orders");
+        Ok(())
+    }
+
+    #[test]
+    fn what_holds_an_object_that_stays_is_kept() -> Result<()> {
+        let delete = json!({ DELETION_POLICY_ANNOTATION: "delete" });
+        let namespace = |name: &str| {
+            let metadata = json!({"name": name, "annotations": delete});
+            found("v1", "Namespace", "namespaces", &metadata)
+        };
+        let definition = |name: &str| {
+            found(
+                "apiextensions.k8s.io/v1",
+                "CustomResourceDefinition",
+                "customresourcedefinitions",
+                &json!({"name": name, "annotations": delete}),
+            )
+        };
+        let objects = vec![
+            namespace("data")?,
+            namespace("workload")?,
+            namespace("empty")?,
+            definition("clusters.postgresql.cnpg.io")?,
+            definition("clusters.example.dev")?,
+            found(
+                "postgresql.cnpg.io/v1",
+                "Cluster",
+                "clusters",
+                &json!({"name": "orders", "namespace": "data",
+                    "annotations": {DELETION_POLICY_ANNOTATION: "orphan"}}),
+            )?,
+            // The program still declares this one.
+            config(json!({"name": "config"}))?,
+        ];
+        let (to_delete, kept) = dropped(&plan()?, objects)?;
+        assert_eq!(names(&to_delete), ["empty", "clusters.example.dev"]);
+        let kept: Vec<_> = kept.iter().map(|(found, _)| found.name()).collect();
+        assert_eq!(
+            kept,
+            ["orders", "data", "workload", "clusters.postgresql.cnpg.io"]
+        );
         Ok(())
     }
 

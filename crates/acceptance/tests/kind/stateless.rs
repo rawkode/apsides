@@ -11,12 +11,14 @@ use acceptance::{
     scenario::{self, Scenario, note},
     wait,
 };
-use compiler_core::Resource;
+use compiler_core::{DELETION_POLICY_ANNOTATION, Resource};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
 
 const SECOND: &str = "apsides-acceptance-second";
 const JOB: &str = "dropped";
+const GADGET_API: &str = "acceptance.apsides.dev/v1";
+const GADGETS: &str = "gadgets.acceptance.apsides.dev";
 /// Runs until it is told to stop. The kind node image holds it.
 const PAUSE_IMAGE: &str = "registry.k8s.io/pause:3.10";
 
@@ -61,18 +63,7 @@ async fn audit_then_enforce(
         stored.is_empty(),
         format!("the deployment stored something on the cluster: {stored:?}"),
     )?;
-    // The same labels on an object the program never applied.
-    let removed_map = objects
-        .require("v1", "ConfigMap", Some(SECOND), "removed")
-        .await?;
-    let copy = json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {
-        "name": "copied", "namespace": SECOND, "labels": removed_map["metadata"]["labels"]}});
-    objects.apply(&copy, "someone-else").await?;
-    let job = json!({"apiVersion": "batch/v1", "kind": "Job", "metadata": {
-            "name": JOB, "namespace": SECOND, "labels": removed_map["metadata"]["labels"]},
-        "spec": {"template": {"spec": {"restartPolicy": "Never",
-            "containers": [{"name": "wait", "image": PAUSE_IMAGE}]}}}});
-    run_job(&objects, &job, domain).await?;
+    add_other_objects(&objects, domain).await?;
 
     let (kept, removed): (Vec<_>, Vec<_>) = full.plan.ir.resources.iter().partition(|resource| {
         let mut remaining = reduced.plan.ir.resources.iter();
@@ -81,8 +72,18 @@ async fn audit_then_enforce(
     let dropped = |outcome: &str| {
         let labels = removed.iter().map(|resource| label(resource));
         labels
-            .chain([format!("Job/{SECOND}/{JOB}")])
+            .chain([
+                format!("Job/{SECOND}/{JOB}"),
+                format!("Gadget/{SECOND}/scratch"),
+            ])
             .map(|label| (label, outcome.to_owned()))
+            .chain([
+                (format!("Gadget/{SECOND}/protected"), "kept".to_owned()),
+                (
+                    format!("CustomResourceDefinition//{GADGETS}"),
+                    "kept".to_owned(),
+                ),
+            ])
             .collect::<BTreeSet<_>>()
     };
 
@@ -126,9 +127,7 @@ async fn audit_then_enforce(
             .all(|(label, uid)| before.get(label) == Some(uid)),
         "an object the program still declares was replaced",
     )?;
-    objects
-        .require("v1", "ConfigMap", Some(SECOND), "copied")
-        .await?;
+    require_untouched(&objects).await?;
 
     note("going back to the first program");
     deploy(scenario, full, "enforce", "deploy-full-again").await?;
@@ -141,6 +140,77 @@ async fn audit_then_enforce(
             "restored": restored.len(),
         }),
     );
+    Ok(())
+}
+
+/// Add what the two programs do not cover: a copy of the program's labels, and
+/// objects of an earlier release.
+async fn add_other_objects(objects: &Objects, domain: &str) -> Result {
+    // The same labels on an object the program never applied.
+    let removed_map = objects
+        .require("v1", "ConfigMap", Some(SECOND), "removed")
+        .await?;
+    let copy = json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {
+        "name": "copied", "namespace": SECOND, "labels": removed_map["metadata"]["labels"]}});
+    objects.apply(&copy, "someone-else").await?;
+    let job = json!({"apiVersion": "batch/v1", "kind": "Job", "metadata": {
+            "name": JOB, "namespace": SECOND, "labels": removed_map["metadata"]["labels"]},
+        "spec": {"template": {"spec": {"restartPolicy": "Never",
+            "containers": [{"name": "wait", "image": PAUSE_IMAGE}]}}}});
+    run_job(objects, &job, domain).await?;
+    apply_gadgets(objects, &removed_map["metadata"]["labels"], domain).await
+}
+
+/// Require the copy and the protected object, neither of them being deleted.
+async fn require_untouched(objects: &Objects) -> Result {
+    objects
+        .require("v1", "ConfigMap", Some(SECOND), "copied")
+        .await?;
+    let protected = objects
+        .require(GADGET_API, "Gadget", Some(SECOND), "protected")
+        .await?;
+    ensure(
+        protected["metadata"]["deletionTimestamp"].is_null(),
+        "a protected custom resource is being deleted",
+    )
+}
+
+/// Apply a definition and two objects of it as an earlier release would have:
+/// one protected and one not. The definition's own policy allows deleting it,
+/// which would take the protected object with it.
+async fn apply_gadgets(objects: &Objects, labels: &Value, domain: &str) -> Result {
+    let manager = compiler_core::field_manager(domain);
+    let policy = |policy: &str| json!({ DELETION_POLICY_ANNOTATION: policy });
+    let definition = json!({
+        "apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+        "metadata": {"name": GADGETS, "labels": labels, "annotations": policy("delete")},
+        "spec": {
+            "group": "acceptance.apsides.dev", "scope": "Namespaced",
+            "names": {"kind": "Gadget", "listKind": "GadgetList",
+                "plural": "gadgets", "singular": "gadget"},
+            "versions": [{"name": "v1", "served": true, "storage": true,
+                "schema": {"openAPIV3Schema": {"type": "object"}}}],
+        },
+    });
+    objects.apply(&definition, &manager).await?;
+    wait::until(
+        "the Gadget type",
+        Duration::from_secs(30),
+        async || match objects.list(GADGET_API, "Gadget", Some(SECOND), None).await {
+            Ok(_) => Ok(Some(())),
+            Err(Error::Kube(kube::Error::Api(status))) if status.code == 404 => Ok(None),
+            Err(error) => Err(error),
+        },
+    )
+    .await?;
+    let gadget = |name: &str| {
+        json!({"apiVersion": GADGET_API, "kind": "Gadget",
+            "metadata": {"name": name, "namespace": SECOND, "labels": labels}})
+    };
+    let mut protected = gadget("protected");
+    protected["metadata"]["annotations"] = policy("orphan");
+    objects.apply(&protected, &manager).await?;
+    objects.apply(&gadget("scratch"), &manager).await?;
     Ok(())
 }
 

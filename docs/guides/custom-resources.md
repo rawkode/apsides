@@ -66,6 +66,10 @@ import { Cluster } from "./.aps/crds/cnpg.ts";
 />
 ```
 
+`deletionPolicy="orphan"` protects the database. Without it, `aps deploy --cleanup
+enforce` deletes the `Cluster` once it leaves the program. See
+[protect data](/concepts/inventory-prune-upgrades/#protect-data).
+
 Completion works inside the component's `spec` and nested objects such as
 `storage`. You can also import the spec type when extracting configuration:
 

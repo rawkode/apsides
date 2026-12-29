@@ -18,9 +18,28 @@ not enough, because Kubernetes records who applied an object.
 and waits for each to be gone. What an object created, such as the pods of a Job,
 is deleted with it, in the background. It keeps, and reports:
 
-- an object whose policy is `orphan`; and
+- an object whose policy is `orphan`;
 - a `Namespace`, `PersistentVolumeClaim` or `CustomResourceDefinition`, whose
-  deletion destroys data, unless its own policy is `delete`.
+  deletion destroys data, unless its own policy is `delete`; and
+- a `Namespace` or `CustomResourceDefinition` whose deletion would take an object
+  that stays with it, whatever its policy.
+
+### Protect data
+
+Every other object is deleted, custom resources included. A dropped CloudNativePG
+`Cluster` is a whole database, and enforce deletes it unless you protect it:
+
+```tsx
+<Cluster
+  metadata={{ name: "orders", namespace: "shop" }}
+  deletionPolicy="orphan"
+  spec={{ instances: 3, storage: { size: "20Gi" } }}
+/>
+```
+
+Deploy the policy before you remove the object. Cleanup reads it from the object
+on the cluster, so a policy that was never deployed protects nothing. Set it on
+each object: leaving the Controller's `prune` off does not protect anything here.
 
 The cluster is read again every time, so an object that an audit reported or an
 interrupted job left is found by the next deployment. An object applied before
