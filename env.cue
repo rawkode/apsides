@@ -18,7 +18,7 @@ ci: {
 	pipelines: {
 		test: {
 			environment: "ci"
-			tasks: [_t.ciCheck]
+			tasks: [_t.ciCheck, _t.ciDocs]
 		}
 		quint: tasks: [_t.ciQuint]
 	}
@@ -28,6 +28,7 @@ let _nixpkgs = "github:NixOS/nixpkgs/02c087f3fe673c9e317f206a627cb6b910336dbe"
 // The nixpkgs above has an older Bun, so both tasks add the version that package.json pins.
 let _ciBun = "bun=$(nix build --no-link --print-out-paths --file scripts/ci/bun.nix)\nexport PATH=\"$bun/bin:$PATH\"\n"
 let _ciCheckShell = ["shell", for tool in ["rustup", "gcc", "pkg-config", "python3", "git", "openssl"] {"\(_nixpkgs)#\(tool)"}, "-c", "bash", "-euo", "pipefail", "-c"]
+let _ciDocsShell = ["shell", "\(_nixpkgs)#git", "-c", "bash", "-euo", "pipefail", "-c"]
 let _ciQuintShell = ["shell", for tool in ["jdk21_headless", "curl", "gnutar", "gzip"] {"\(_nixpkgs)#\(tool)"}, "-c", "bash", "-euo", "pipefail", "-c"]
 
 // cuenv runs tasks hermetically by default, in a directory holding only
@@ -287,15 +288,39 @@ tasks: {
 	// The CLI build embeds the controller lock. Fetch all platforms here so
 	// native builds and tests can run frozen metadata and vendoring offline.
 	build: {command: "sh", args: ["-c", "cargo fetch --locked && cargo build --locked -p cli"]}
+	// A push starts a CI task only when it changes one of the task's `inputs`, so a missing
+	// path means a check that is silently skipped: add a path when in doubt. Each list was
+	// checked against the files a full run of the task opens. Leave out CUE files at the
+	// root, because a change to those starts every task.
+	//
 	// Flat CI tasks (no dependsOn chain) matching .github/workflows/check.yml's credential-free
 	// `check` and `quint` jobs. Kept flat to avoid cuenv evaluation timeouts on nested dependencies.
 	ciCheck: schema.#Task & {
-		description: "Formatting, CLI build, authoring/editor/diff checks, Rust unit tests and lints, and docs"
+		description: "Formatting, CLI build, authoring/editor/diff checks, Rust unit tests and lints"
+		inputs: [
+			"crates",
+			"packages",
+			"examples",
+			"tests",
+			"scripts",
+			// The Argo renderer and fixtures some Rust tests name.
+			"compatibility",
+			"Cargo.toml",
+			"Cargo.lock",
+			"rust-toolchain.toml",
+			"package.json",
+			"bun.lock",
+			"bunfig.toml",
+			"tsconfig.json",
+			// Not in the repository today. The tools read them once they are.
+			".cargo/**",
+			"{clippy,.clippy,rustfmt,.rustfmt}.toml",
+			"{.npmrc,.env*}",
+		]
 		env: {
 			CARGO_INCREMENTAL:        "0"
 			CARGO_PROFILE_DEV_DEBUG:  "0"
 			CARGO_PROFILE_TEST_DEBUG: "0"
-			ASTRO_TELEMETRY_DISABLED: "1"
 			CI:                       "1"
 		}
 		command: "nix"
@@ -334,6 +359,40 @@ tasks: {
 			cargo clippy --locked -p packaging --all-targets -- -D warnings
 			cargo clippy --locked -p test-cluster --all-targets -- -D warnings
 			cargo clippy --locked -p acceptance --all-targets -- -D warnings
+			"""]])
+	}
+	ciDocs: schema.#Task & {
+		description: "Build the documentation and check its links, also those to files of this repository"
+		inputs: [
+			"docs",
+			// The build fails when a page links to a file that is gone, and pages link into
+			// all of these.
+			".github",
+			"compatibility",
+			"crates",
+			"examples",
+			"packages",
+			"scripts",
+			"tests",
+			"verification",
+			"README.md",
+			"AGENTS.md",
+			"LICENSE",
+			"Cargo.toml",
+			"Cargo.lock",
+			"rust-toolchain.toml",
+			"package.json",
+			"bun.lock",
+			"bunfig.toml",
+			"tsconfig.json",
+			"{.npmrc,.env*}",
+		]
+		env: {
+			ASTRO_TELEMETRY_DISABLED: "1"
+			CI:                       "1"
+		}
+		command: "nix"
+		args: list.Concat([_ciDocsShell, [_ciBun + """
 			bun install --cwd docs --frozen-lockfile --ignore-scripts
 			bun --cwd docs run prepare:content
 			bun --cwd docs run build
@@ -341,7 +400,17 @@ tasks: {
 	}
 	ciQuint: schema.#Task & {
 		description: "Replay Quint examples, check bounded invariants and reject broken guards"
-		command:     "nix"
+		inputs: [
+			"verification",
+			"scripts/ci",
+			"packages/*/package.json",
+			"package.json",
+			"bun.lock",
+			"bunfig.toml",
+			"tsconfig.json",
+			"{.npmrc,.env*}",
+		]
+		command: "nix"
 		args: list.Concat([_ciQuintShell, [_ciBun + """
 			bun install --cwd verification --frozen-lockfile --ignore-scripts
 			bun verification/check.mjs
