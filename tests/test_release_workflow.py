@@ -170,7 +170,7 @@ class ReleaseTests(unittest.TestCase):
             "replacement-processes-fresh-input-without-rollout",
         }
         self.assertEqual(gate.SCENARIOS["reactive-shop"], expected)
-        self.assertEqual(len(gate.SCENARIOS), 10)
+        self.assertEqual(len(gate.SCENARIOS), 11)
         report = results / "reactive-shop/report.json"
         value = json.loads(report.read_bytes())
         for name in expected:
