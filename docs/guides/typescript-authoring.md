@@ -343,10 +343,14 @@ program shows, such as by binding `cluster-admin`.
 ## Keeping data
 
 `PersistentVolumeClaim` accepts `accessModes`, `storageClassName` and a storage
-request. Removing it from the program leaves the claim
-and its data in the cluster. The Controller's `prune` default does not change
-that. Set `deletionPolicy="delete"` on the claim itself to have it deleted, and
-expect the review to report `persistent-data-deletion`.
+request. Once the claim leaves the program, `aps deploy --cleanup enforce`
+deletes it and its data. Set `deletionPolicy="orphan"` on the claim, and deploy
+that before removing it, to keep them. See
+[protect data](/concepts/inventory-prune-upgrades/#protect-data).
+
+`aps fleet` keeps a claim unless its own policy is `delete`, which the review
+reports as `persistent-data-deletion`. The Controller's `prune` default does not
+apply to claims.
 
 A `ReadWriteOnce` claim attaches to one node. Give its Deployment
 `strategy: { type: "Recreate" }` so that the old Pod releases the claim before
@@ -571,7 +575,6 @@ Controller `force` and `prune` options set defaults. Resources may override
 takeover subject to policy; it does not bypass adoption or UID checks. A removed
 resource's previous deletion policy controls whether cleanup deletes or orphans it.
 Without either option, `aps deploy --cleanup enforce` deletes a dropped object
-unless it is a `PersistentVolumeClaim`, `Namespace` or `CustomResourceDefinition`,
 and `aps fleet` orphans it.
 
 ## Compiler-owned metadata

@@ -206,12 +206,11 @@ fn dropped(plan: &CompiledPlan, found: Vec<Found>) -> Result<(Vec<Found>, Kept)>
         {
             continue;
         }
-        match reason_to_keep(&found) {
-            Some(reason) => {
-                needed.extend(containers(&found));
-                kept.push((found, reason));
-            }
-            None => to_delete.push(found),
+        if is_protected(&found) {
+            needed.extend(containers(&found));
+            kept.push((found, "its deletionPolicy is orphan"));
+        } else {
+            to_delete.push(found);
         }
     }
     let (holding, to_delete) = to_delete.into_iter().partition(|found| {
@@ -246,20 +245,11 @@ fn containers(found: &Found) -> [(String, String, String); 2] {
     ]
 }
 
-fn reason_to_keep(found: &Found) -> Option<&'static str> {
+fn is_protected(found: &Found) -> bool {
     let annotations = found.object.metadata.annotations.as_ref();
-    let policy = annotations.and_then(|annotations| annotations.get(DELETION_POLICY_ANNOTATION));
-    let resource = &found.served.resource;
-    match policy.map(String::as_str) {
-        Some("delete") => None,
-        Some(_) => Some("its deletionPolicy is orphan"),
-        None => matches!(
-            (resource.group.as_str(), resource.kind.as_str()),
-            ("", "Namespace" | "PersistentVolumeClaim")
-                | ("apiextensions.k8s.io", "CustomResourceDefinition")
-        )
-        .then_some("deleting it also deletes data; set its deletionPolicy to delete to allow that"),
-    }
+    annotations
+        .and_then(|annotations| annotations.get(DELETION_POLICY_ANNOTATION))
+        .is_some_and(|policy| policy != "delete")
 }
 
 /// Delete in the reverse of the order objects are applied in, waiting for each
@@ -504,58 +494,40 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn data_and_orphaned_objects_are_kept() -> Result<()> {
-        let policy = |value: &str| json!({ DELETION_POLICY_ANNOTATION: value });
-        let claim = |metadata| {
-            found(
-                "v1",
-                "PersistentVolumeClaim",
-                "persistentvolumeclaims",
-                &metadata,
-            )
-        };
-        let objects = vec![
-            config(json!({"name": "orphan", "annotations": policy("orphan")}))?,
-            config(json!({"name": "delete", "annotations": policy("delete")}))?,
-            claim(json!({"name": "data", "namespace": "workload"}))?,
-            claim(json!({"name": "cache", "namespace": "workload",
-                "annotations": policy("delete")}))?,
-            found("v1", "Namespace", "namespaces", &json!({"name": "team"}))?,
-            found(
+    fn every_kind_is_deleted_unless_it_is_protected() -> Result<()> {
+        let kinds = [
+            ("v1", "ConfigMap", "configmaps"),
+            ("v1", "PersistentVolumeClaim", "persistentvolumeclaims"),
+            ("v1", "Namespace", "namespaces"),
+            (
                 "apiextensions.k8s.io/v1",
                 "CustomResourceDefinition",
                 "customresourcedefinitions",
-                &json!({"name": "widgets.example.dev"}),
-            )?,
+            ),
+            ("postgresql.cnpg.io/v1", "Cluster", "clusters"),
         ];
-        let (to_delete, kept) = dropped(&plan()?, objects)?;
-        assert_eq!(names(&to_delete), ["delete", "cache"]);
-        let kept: Vec<_> = kept.iter().map(|(found, _)| found.name()).collect();
-        assert_eq!(kept, ["orphan", "data", "team", "widgets.example.dev"]);
-        Ok(())
-    }
-
-    #[test]
-    fn a_custom_resource_is_deleted_unless_it_is_protected() -> Result<()> {
-        let policy = |value: &str| json!({ DELETION_POLICY_ANNOTATION: value });
-        let database = |metadata| found("postgresql.cnpg.io/v1", "Cluster", "clusters", &metadata);
-        let objects = vec![
-            database(json!({"name": "scratch", "namespace": "workload"}))?,
-            database(json!({"name": "orders", "namespace": "workload",
-                "annotations": policy("orphan")}))?,
-        ];
-        let (to_delete, kept) = dropped(&plan()?, objects)?;
-        assert_eq!(names(&to_delete), ["scratch"]);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].0.name(), "orders");
+        for (api_version, kind, plural) in kinds {
+            let object = |name: &str, annotations: Value| {
+                let metadata = json!({"name": name, "annotations": annotations});
+                found(api_version, kind, plural, &metadata)
+            };
+            let objects = vec![
+                object("plain", json!({}))?,
+                object("delete", json!({DELETION_POLICY_ANNOTATION: "delete"}))?,
+                object("orphan", json!({DELETION_POLICY_ANNOTATION: "orphan"}))?,
+            ];
+            let (to_delete, kept) = dropped(&plan()?, objects)?;
+            assert_eq!(names(&to_delete), ["plain", "delete"], "{kind}");
+            assert_eq!(kept.len(), 1, "{kind}");
+            assert_eq!(kept[0].0.name(), "orphan", "{kind}");
+        }
         Ok(())
     }
 
     #[test]
     fn what_holds_an_object_that_stays_is_kept() -> Result<()> {
-        let delete = json!({ DELETION_POLICY_ANNOTATION: "delete" });
         let namespace = |name: &str| {
-            let metadata = json!({"name": name, "annotations": delete});
+            let metadata = json!({"name": name});
             found("v1", "Namespace", "namespaces", &metadata)
         };
         let definition = |name: &str| {
@@ -563,7 +535,7 @@ pub(super) mod tests {
                 "apiextensions.k8s.io/v1",
                 "CustomResourceDefinition",
                 "customresourcedefinitions",
-                &json!({"name": name, "annotations": delete}),
+                &json!({"name": name}),
             )
         };
         let objects = vec![

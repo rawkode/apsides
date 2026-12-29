@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
 
 const SECOND: &str = "apsides-acceptance-second";
+const DROPPED_NAMESPACE: &str = "apsides-acceptance-dropped";
 const JOB: &str = "dropped";
 const GADGET_API: &str = "acceptance.apsides.dev/v1";
 const GADGETS: &str = "gadgets.acceptance.apsides.dev";
@@ -75,6 +76,8 @@ async fn audit_then_enforce(
             .chain([
                 format!("Job/{SECOND}/{JOB}"),
                 format!("Gadget/{SECOND}/scratch"),
+                format!("Namespace//{DROPPED_NAMESPACE}"),
+                format!("PersistentVolumeClaim/{DROPPED_NAMESPACE}/data"),
             ])
             .map(|label| (label, outcome.to_owned()))
             .chain([
@@ -158,7 +161,19 @@ async fn add_other_objects(objects: &Objects, domain: &str) -> Result {
         "spec": {"template": {"spec": {"restartPolicy": "Never",
             "containers": [{"name": "wait", "image": PAUSE_IMAGE}]}}}});
     run_job(objects, &job, domain).await?;
-    apply_gadgets(objects, &removed_map["metadata"]["labels"], domain).await
+    let labels = &removed_map["metadata"]["labels"];
+    let namespace = json!({"apiVersion": "v1", "kind": "Namespace",
+        "metadata": {"name": DROPPED_NAMESPACE, "labels": labels}});
+    let claim = json!({"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+        "metadata": {"name": "data", "namespace": DROPPED_NAMESPACE, "labels": labels},
+        "spec": {"accessModes": ["ReadWriteOnce"],
+            "resources": {"requests": {"storage": "1Mi"}}}});
+    for object in [&namespace, &claim] {
+        objects
+            .apply(object, &compiler_core::field_manager(domain))
+            .await?;
+    }
+    apply_gadgets(objects, labels, domain).await
 }
 
 /// Require the copy and the protected object, neither of them being deleted.
@@ -176,14 +191,13 @@ async fn require_untouched(objects: &Objects) -> Result {
 }
 
 /// Apply a definition and two objects of it as an earlier release would have:
-/// one protected and one not. The definition's own policy allows deleting it,
-/// which would take the protected object with it.
+/// one protected and one not. Deleting the definition would take the protected
+/// object with it.
 async fn apply_gadgets(objects: &Objects, labels: &Value, domain: &str) -> Result {
     let manager = compiler_core::field_manager(domain);
-    let policy = |policy: &str| json!({ DELETION_POLICY_ANNOTATION: policy });
     let definition = json!({
         "apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
-        "metadata": {"name": GADGETS, "labels": labels, "annotations": policy("delete")},
+        "metadata": {"name": GADGETS, "labels": labels},
         "spec": {
             "group": "acceptance.apsides.dev", "scope": "Namespaced",
             "names": {"kind": "Gadget", "listKind": "GadgetList",
@@ -208,7 +222,7 @@ async fn apply_gadgets(objects: &Objects, labels: &Value, domain: &str) -> Resul
             "metadata": {"name": name, "namespace": SECOND, "labels": labels}})
     };
     let mut protected = gadget("protected");
-    protected["metadata"]["annotations"] = policy("orphan");
+    protected["metadata"]["annotations"] = json!({ DELETION_POLICY_ANNOTATION: "orphan" });
     objects.apply(&protected, &manager).await?;
     objects.apply(&gadget("scratch"), &manager).await?;
     Ok(())

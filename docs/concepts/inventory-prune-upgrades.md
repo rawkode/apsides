@@ -18,16 +18,16 @@ not enough, because Kubernetes records who applied an object.
 and waits for each to be gone. What an object created, such as the pods of a Job,
 is deleted with it, in the background. It keeps, and reports:
 
-- an object whose policy is `orphan`;
-- a `Namespace`, `PersistentVolumeClaim` or `CustomResourceDefinition`, whose
-  deletion destroys data, unless its own policy is `delete`; and
+- an object whose policy is `orphan`; and
 - a `Namespace` or `CustomResourceDefinition` whose deletion would take an object
-  that stays with it, whatever its policy.
+  that stays with it.
 
 ### Protect data
 
-Every other object is deleted, custom resources included. A dropped CloudNativePG
-`Cluster` is a whole database, and enforce deletes it unless you protect it:
+Every other object is deleted, whatever its kind. A dropped volume claim is a
+disk and a dropped CloudNativePG `Cluster` is a whole database, and deleting a
+namespace deletes everything in it, including what other programs put there.
+Protect what must outlive the program:
 
 ```tsx
 <Cluster
